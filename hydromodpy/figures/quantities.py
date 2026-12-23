@@ -28,7 +28,29 @@ GRAMS_PER_DAY = 86_400_000.0  # kg/s to g/day
 
 @dataclass(frozen=True)
 class Shown:
-    """How the values of a quantity are drawn."""
+    """How the values of a quantity are drawn.
+
+    Parameters
+    ----------
+    unit : str, optional
+        Unit as matplotlib writes it, empty for a number without unit.
+    factor : float, optional
+        Multiplier from SI to `unit`.
+    colours : str, optional
+        Colour map of matplotlib, or one of `figure_style.Ramps`.
+    log : bool, optional
+        True for a logarithmic colour scale.
+    signed : bool, optional
+        True when both signs mean something, so zero is in the middle of the colours.
+    per_area : bool, optional
+        True for a flow per cell, drawn over the area of the cell.
+    layers : Literal['top', 'sum'], optional
+        One value per column, the first active layer with "top" or the sum with "sum".
+    label : str, optional
+        Name written on the figure.
+    classes : tuple[tuple[int, str], ...], optional
+        Values of a category and their names.
+    """
 
     unit: str = ""  # as matplotlib writes it, empty for a number without unit
     factor: float = 1.0  # SI to `unit`
@@ -79,7 +101,20 @@ SHOWN = {
 
 
 def colour_map(name: str, ramps: Ramps = Ramps()) -> Colormap:
-    """The colour map of a name of `ramps` or of matplotlib."""
+    """The colour map of a name of `ramps` or of matplotlib.
+
+    Parameters
+    ----------
+    name : str
+        Name of a colour map of `ramps` or of matplotlib.
+    ramps : Ramps, optional
+        Colour ramps of the style.
+
+    Returns
+    -------
+    Colormap
+        Colour map.
+    """
     if name not in Ramps.model_fields:
         return colormaps[name]
     base, low, high, white = getattr(ramps, name)
@@ -89,7 +124,18 @@ def colour_map(name: str, ramps: Ramps = Ramps()) -> Colormap:
 
 
 def written_unit(unit: str) -> str:
-    """A unit as matplotlib writes it: `m3/s` reads m$^3$ s$^{-1}$, and `-` is no unit."""
+    """A unit as matplotlib writes it: `m3/s` reads m$^3$ s$^{-1}$, and `-` is no unit.
+
+    Parameters
+    ----------
+    unit : str
+        Unit such as `m3/s`, `-` for none.
+
+    Returns
+    -------
+    str
+        Same unit as matplotlib writes it, with powers as superscripts.
+    """
     above, _, below = unit.partition("/")
     # a number is a power, and in a formula between brackets, mg(NO3), it counts atoms
     above = re.sub(
@@ -105,7 +151,23 @@ def written_unit(unit: str) -> str:
 
 
 def shown(variable: str) -> Shown:
-    """How a field or a series is drawn, by its name in `FIELDS` or `SERIES`."""
+    """How a field or a series is drawn, by its name in `FIELDS` or `SERIES`.
+
+    Parameters
+    ----------
+    variable : str
+        Name of a field in FIELDS or of a series in SERIES.
+
+    Returns
+    -------
+    Shown
+        How the variable is drawn, with its own label and classes.
+
+    Raises
+    ------
+    DisplayError
+        When no field and no series has this name.
+    """
     row = FIELDS.get(variable) or SERIES.get(variable)
     if row is None:
         raise DisplayError(
@@ -120,6 +182,18 @@ def shown(variable: str) -> Shown:
 
 
 def _known(variable: str | None) -> str | None:
+    """Refuse a variable that names no field and no series.
+
+    Parameters
+    ----------
+    variable : str | None
+        Name given by an option, None when unset.
+
+    Returns
+    -------
+    str | None
+        Same name.
+    """
     if variable is not None:
         shown(variable)
     return variable
@@ -136,6 +210,29 @@ def norm_of(
 
     Without `limits` the scale goes from the smallest to the largest value. A log scale leaves out
     what is not positive. A signed quantity has zero in the middle of the colours.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Values to colour, in the shown unit.
+    how : Shown
+        How the quantity is drawn.
+    limits : tuple[float, float] | None
+        Ends of the colour scale in the shown unit, None for the smallest and largest value.
+    log : bool
+        True for a logarithmic scale, which leaves out what is not positive.
+
+    Returns
+    -------
+    norm : Normalize
+        Scale of the colours.
+    extend : str
+        "both", "min", "max" or "neither", the ends of the bar that hold values beyond `limits`.
+
+    Raises
+    ------
+    DisplayError
+        When no value can be drawn, or a log scale starts at or below zero.
     """
     held = values[np.isfinite(values)]
     if log:

@@ -89,7 +89,22 @@ class SeaLevelData(Window):
 
 @source("sea_level", "constant", kind="files", period="required")
 def sea_level_constant(spec: SeaLevelConstant, request: Request, call: Call) -> Loaded:
-    """One value on every day from the first to the last day of the run."""
+    """One value on every day from the first to the last day of the run.
+
+    Parameters
+    ----------
+    spec : SeaLevelConstant
+        Source entry of `[data.sea_level]`, with the constant level.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record with the same value on every day of the period, in m.
+    """
     import pandas as pd
 
     days = pd.date_range(start=request.start, end=request.end, freq="D")
@@ -113,6 +128,20 @@ def sea_level_file(spec: SeaLevelFile, request: Request, call: Call) -> Loaded:
 
     The sea level is an optional boundary: a gauge lies on the coast, so an empty
     result inside the basin warns and answers empty instead of refusing.
+
+    Parameters
+    ----------
+    spec : SeaLevelFile
+        Source entry of `[data.sea_level]`, a folder of chronicles or one file.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Chronicles of the gauges in m, empty when no gauge is kept.
     """
     return read_chronicles(
         spec,
@@ -128,13 +157,38 @@ def sea_level_file(spec: SeaLevelFile, request: Request, call: Call) -> Loaded:
 
 
 def _get(call: Call, path: str):
-    """The answer of one request to the SHOM service, `path` under its address."""
+    """The answer of one request to the SHOM service, `path` under its address.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    path : str
+        Path and query of the request, appended to the address of the SHOM service.
+
+    Returns
+    -------
+    dict or list or None
+        Decoded JSON answer.
+    """
     network = http.network_of(call)
     url = f"{network.addresses.shom_tides}/{path}"
     return http.get_json(call, url, timeout=network.station_time_limit)
 
 
 def _gauges(call: Call):
+    """Fetch the list of SHOM tide gauges.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per tide gauge, empty when the service answers nothing.
+    """
     import pandas as pd
 
     found = _get(call, "service/tidegauges")
@@ -142,6 +196,26 @@ def _gauges(call: Call):
 
 
 def _gauge_by_id(gauges, station_id: str) -> str:
+    """Check that a tide gauge id exists and return it.
+
+    Parameters
+    ----------
+    gauges : pd.DataFrame
+        Tide gauges with a shom_id column, from `data.oceanic._gauges`.
+    station_id : str
+        Gauge id asked, an item of `stations` in `[data.sea_level]`. Set in
+        `data.oceanic._one_gauge`.
+
+    Returns
+    -------
+    str
+        Id as the service writes it.
+
+    Raises
+    ------
+    DataError
+        When no gauge has this id.
+    """
     match = gauges[gauges["shom_id"].astype(str) == str(station_id)]
     if match.empty:
         raise DataError(f"no SHOM tide gauge with id {station_id!r}. Check stations", code="E204")
@@ -149,7 +223,29 @@ def _gauge_by_id(gauges, station_id: str) -> str:
 
 
 def _find_nearest(gauges, *, lat: float, lon: float, radius_km: float | None) -> str:
-    """The gauge nearest to a WGS84 point, by great-circle distance (haversine)."""
+    """The gauge nearest to a WGS84 point, by great-circle distance (haversine).
+
+    Parameters
+    ----------
+    gauges : pd.DataFrame
+        Tide gauges with shom_id, longitude and latitude, from `data.oceanic._gauges`.
+    lat : float
+        Latitude of the search point, WGS84 degrees. Set in `data.oceanic.sea_level_shom`.
+    lon : float
+        Longitude of the search point, WGS84 degrees. Set in `data.oceanic.sea_level_shom`.
+    radius_km : float | None
+        Farthest distance accepted in km, None for no limit. Set in `data.oceanic._one_gauge`.
+
+    Returns
+    -------
+    str
+        Id of the nearest gauge.
+
+    Raises
+    ------
+    DataError
+        When no gauge lies within `radius_km`.
+    """
     gauges = gauges.copy()
     gauges["_dist_km"] = [
         haversine_km(lon, lat, float(row.longitude), float(row.latitude))
@@ -166,7 +262,24 @@ def _find_nearest(gauges, *, lat: float, lon: float, radius_km: float | None) ->
 
 
 def _download(call: Call, gauge: str, start: datetime, end: datetime):
-    """The hourly series of a gauge in parts of `sea_level_request_days`, on the vertical reference."""
+    """The hourly series of a gauge in parts of `sea_level_request_days`, on the vertical reference.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    gauge : str
+        SHOM id of the tide gauge. Set in `data.oceanic._one_gauge`.
+    start : datetime
+        First day asked.
+    end : datetime
+        Last day asked, included.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns timestamp and value, the water level in m above the vertical reference.
+    """
     import pandas as pd
 
     info = _get(call, f"service/completetidegauge/{gauge}")
@@ -196,14 +309,66 @@ def _download(call: Call, gauge: str, start: datetime, end: datetime):
 def _one_gauge(
     call: Call, spec: SeaLevelShom, request: Request, gauge: str | None, point
 ) -> tuple[Record | None, Path | None]:
-    """The series of one gauge: from its file in the data folder, else from the service."""
+    """The series of one gauge: from its file in the data folder, else from the service.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    spec : SeaLevelShom
+        SHOM source entry of `[data.sea_level]`.
+    request : Request
+        Cache folder and period asked, from `pipeline.data._request_of`.
+    gauge : str | None
+        SHOM id of the gauge, None to search the one nearest to `point`. Set in
+        `data.oceanic.sea_level_shom`.
+    point : tuple[float, float] or None
+        Search point (longitude, latitude) in WGS84, None for a named gauge. Set in
+        `data.oceanic.sea_level_shom`.
+
+    Returns
+    -------
+    record : Record | None
+        Series of the gauge in m, None when it has no observation.
+    path : Path | None
+        Cache file of the series, None when it has no observation.
+
+    Raises
+    ------
+    DataError
+        When there is no observation and `require_observations` is set.
+    """
     import pandas as pd
 
     def path_of(gauge_id: str) -> Path:
+        """Return the cache file of a gauge over the period.
+
+        Parameters
+        ----------
+        gauge_id : str
+            SHOM id of the gauge. Set in `data.oceanic._one_gauge`.
+
+        Returns
+        -------
+        Path
+            CSV file in the folder of the variable.
+        """
         name = f"sea_level_shom_{gauge_id}_{request.start:%Y%m%d}_{request.end:%Y%m%d}_H.csv"
         return request.folder / name
 
     def cached(gauge_id: str) -> bool:
+        """Tell whether the cache file of a gauge can be read.
+
+        Parameters
+        ----------
+        gauge_id : str
+            SHOM id of the gauge. Set in `data.oceanic._one_gauge`.
+
+        Returns
+        -------
+        bool
+            True when the file exists and no refresh is asked.
+        """
         return not spec.refresh and path_of(gauge_id).is_file()
 
     if gauge is None or not cached(gauge):
@@ -253,7 +418,27 @@ def _one_gauge(
     license="etalab-2.0",
 )
 def sea_level_shom(spec: SeaLevelShom, request: Request, call: Call) -> Loaded:
-    """Named gauges, else the gauge nearest to the centre of the mask, in WGS84."""
+    """Named gauges, else the gauge nearest to the centre of the mask, in WGS84.
+
+    Parameters
+    ----------
+    spec : SeaLevelShom
+        Source entry of `[data.sea_level]`, with the named gauges or the search radius.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record per gauge that has observations, in m above the vertical reference.
+
+    Raises
+    ------
+    DataError
+        When no gauge is named and the request holds neither a box nor a mask.
+    """
     point = None
     if not spec.stations:
         if request.bbox is None and request.mask is None:

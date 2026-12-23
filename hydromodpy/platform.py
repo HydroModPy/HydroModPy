@@ -43,6 +43,18 @@ FIRST_RETRY_S = 0.01
 
 
 def _is_windows(windows: bool | None) -> bool:
+    """Tell whether to take the Windows branch.
+
+    Parameters
+    ----------
+    windows : bool | None
+        Value forced by the caller, None for the system the code runs on.
+
+    Returns
+    -------
+    bool
+        True for the Windows branch.
+    """
     return os.name == "nt" if windows is None else windows
 
 
@@ -54,7 +66,18 @@ class TerminationRequested(KeyboardInterrupt):
 
 
 def long_path(value: str) -> str:
-    """Give an absolute Windows path the `\\\\?\\` prefix that lifts the 260 limit."""
+    """Add the extended-length prefix of Windows, which lifts the 260 character limit, to a path.
+
+    Parameters
+    ----------
+    value : str
+        Absolute Windows path. Set in `platform.native_path`.
+
+    Returns
+    -------
+    str
+        Path with the prefix, unchanged when it has it already.
+    """
     if value.startswith("\\\\?\\"):
         return value
     if value.startswith("\\\\"):
@@ -66,6 +89,18 @@ def native_path(path: Path | str, *, windows: bool | None = None) -> str:
     """The path as a string for a library that opens files itself (Zarr, DuckDB, pyarrow).
 
     On Windows it is resolved and carries the long path prefix. Elsewhere it is resolved.
+
+    Parameters
+    ----------
+    path : Path | str
+        Path to resolve. Set in `io.write_parquet`.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+
+    Returns
+    -------
+    str
+        Resolved path as a string.
     """
     value = str(Path(path).resolve())
     return long_path(value) if _is_windows(windows) else value
@@ -75,6 +110,18 @@ def check_root_length(root: Path | str, *, windows: bool | None = None) -> None:
     """Refuse a project folder that is too long for the paths a run writes on Windows.
 
     mf6 and DuckDB open no path over `WINDOWS_PATH_LIMIT`. Elsewhere nothing is refused.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder. From `Call.root`.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+
+    Raises
+    ------
+    ConfigError
+        When on Windows the folder leaves too little room under `WINDOWS_PATH_LIMIT`.
     """
     if not _is_windows(windows):
         return
@@ -103,6 +150,15 @@ def retry_when_in_use(
 
     The wait doubles from 10 ms. The error of the last try is raised. Elsewhere a
     `PermissionError` is permanent and raised at once.
+
+    Parameters
+    ----------
+    action : Callable[[], None]
+        Function to call, with no argument.
+    attempts : int, optional
+        Number of tries.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
     """
     if not _is_windows(windows):
         action()
@@ -120,7 +176,15 @@ def retry_when_in_use(
 
 
 def unlink_when_free(path: Path | str, *, windows: bool | None = None) -> None:
-    """Remove a file, an absent one included, waiting on Windows while a reader holds it."""
+    """Remove a file, an absent one included, waiting on Windows while a reader holds it.
+
+    Parameters
+    ----------
+    path : Path | str
+        File to remove. From `io._move_aside` or set in `io._take_back_if_stale`.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+    """
     retry_when_in_use(lambda: Path(path).unlink(missing_ok=True), windows=windows)
 
 
@@ -130,12 +194,22 @@ def replace_file(source: Path | str, target: Path | str, *, windows: bool | None
     On POSIX it is `Path.replace`. On Windows that fails while another handle is on
     the target, so the rename is then asked of the kernel with POSIX semantics, and both
     are retried as `retry_when_in_use` does.
+
+    Parameters
+    ----------
+    source : Path | str
+        File to rename.
+    target : Path | str
+        Name it takes, replaced when it exists.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
     """
     if not _is_windows(windows):
         Path(source).replace(target)
         return
 
     def rename() -> None:
+        """Rename with `Path.replace`, else with the POSIX semantics of the Windows kernel."""
         try:
             Path(source).replace(target)
         except PermissionError:
@@ -145,7 +219,15 @@ def replace_file(source: Path | str, target: Path | str, *, windows: bool | None
 
 
 def fsync_directory(directory: Path | str, *, windows: bool | None = None) -> None:
-    """Flush a directory entry to disk. Windows cannot open a directory, so it does nothing."""
+    """Flush a directory entry to disk. Windows cannot open a directory, so it does nothing.
+
+    Parameters
+    ----------
+    directory : Path | str
+        Folder whose entry is flushed.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+    """
     if _is_windows(windows):
         return
     fd = os.open(directory, os.O_RDONLY)
@@ -156,7 +238,20 @@ def fsync_directory(directory: Path | str, *, windows: bool | None = None) -> No
 
 
 def _rename_posix_semantics(source: Path, target: Path) -> None:  # pragma: no cover
-    """Ask the Windows kernel for a rename(2)-shaped rename (Windows 10 1709, NTFS)."""
+    """Ask the Windows kernel for a rename(2)-shaped rename (Windows 10 1709, NTFS).
+
+    Parameters
+    ----------
+    source : Path
+        File to rename.
+    target : Path
+        Name it takes, replaced when it exists.
+
+    Raises
+    ------
+    WinError
+        When the kernel refuses to open or to rename the file.
+    """
     import ctypes
     from ctypes import wintypes
 
@@ -219,7 +314,13 @@ def _rename_posix_semantics(source: Path, target: Path) -> None:  # pragma: no c
 
 
 def host_name() -> str:
-    """The name of this host. A lock or a record writes it with its pid."""
+    """The name of this host. A lock or a record writes it with its pid.
+
+    Returns
+    -------
+    str
+        Name of this host.
+    """
     return socket.gethostname()
 
 
@@ -227,6 +328,18 @@ def process_is_alive(pid: int, *, windows: bool | None = None) -> bool:
     """Whether a process of this host still runs.
 
     Windows is probed by handle, because `os.kill(pid, 0)` sends a Ctrl+C event there.
+
+    Parameters
+    ----------
+    pid : int
+        Process id on this host.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+
+    Returns
+    -------
+    bool
+        True when the process still runs.
     """
     if _is_windows(windows):  # pragma: no cover
         return _windows_process_is_alive(pid)
@@ -243,11 +356,35 @@ def death_is_proven(host: str | None, pid: int | None) -> bool:
     """Whether a recorded process is gone: it ran on this host and its pid is absent.
 
     A process of another host is never judged dead.
+
+    Parameters
+    ----------
+    host : str | None
+        Host the process ran on, None when unknown.
+    pid : int | None
+        Process id, None when unknown.
+
+    Returns
+    -------
+    bool
+        True when the process ran on this host and its pid is absent.
     """
     return host == host_name() and pid is not None and not process_is_alive(pid)
 
 
 def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover
+    """Tell whether a process still runs, probed by handle on Windows.
+
+    Parameters
+    ----------
+    pid : int
+        Process id on this host.
+
+    Returns
+    -------
+    bool
+        True when the process still runs, under another account too.
+    """
     import ctypes
     from ctypes import wintypes
 
@@ -280,7 +417,18 @@ ONE_THREAD = {
 
 
 def group_options(*, windows: bool | None = None) -> dict[str, Any]:
-    """The `subprocess.Popen` options that put a child in a process group of its own."""
+    """The `subprocess.Popen` options that put a child in a process group of its own.
+
+    Parameters
+    ----------
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keyword arguments of `subprocess.Popen`.
+    """
     if _is_windows(windows):
         return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
     return {"start_new_session": True}
@@ -292,6 +440,13 @@ def kill_process_tree(pid: int, *, windows: bool | None = None) -> None:
     Windows has no group to signal, so `taskkill /T` walks the tree. Elsewhere the process
     leads a group of its own (`group_options`) and the whole group gets SIGKILL. A process
     that is already gone is not an error.
+
+    Parameters
+    ----------
+    pid : int
+        Process id of the leader of the tree.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
     """
     if _is_windows(windows):
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
@@ -316,6 +471,20 @@ def terminate_as_interrupt() -> Iterator[None]:
         return
 
     def raise_it(signum: int, frame: FrameType | None) -> None:
+        """Raise `TerminationRequested` with the number of the signal.
+
+        Parameters
+        ----------
+        signum : int
+            Number of the signal received.
+        frame : FrameType | None
+            Stack frame at the signal, not used.
+
+        Raises
+        ------
+        TerminationRequested
+            Always.
+        """
         raise TerminationRequested(f"signal {signum}")
 
     previous = signal.signal(signal.SIGTERM, raise_it)
@@ -329,20 +498,50 @@ def terminate_as_interrupt() -> Iterator[None]:
 
 
 def env(name: str, default: str | None = None) -> str | None:
-    """Read one environment variable of `ENVIRONMENT`. An unlisted name is refused."""
+    """Read one environment variable of `ENVIRONMENT`. An unlisted name is refused.
+
+    Parameters
+    ----------
+    name : str
+        Name of a variable listed in `ENVIRONMENT`.
+    default : str | None, optional
+        Value when the variable is not set.
+
+    Returns
+    -------
+    str | None
+        Value of the variable, else `default`.
+
+    Raises
+    ------
+    ValueError
+        When the name is not listed.
+    """
     if name not in ENVIRONMENT:
         raise ValueError(f"HMPY.E000: {name} is not in platform.ENVIRONMENT, add its line there")
     return os.environ.get(name, default)
 
 
 def container_image() -> dict[str, str]:
-    """The tag and the digest of the container image, empty outside a container."""
+    """The tag and the digest of the container image, empty outside a container.
+
+    Returns
+    -------
+    dict[str, str]
+        `tag` and `digest` of the image, for the ones that are set.
+    """
     found = {"tag": env("HMP_IMAGE_TAG"), "digest": env("HMP_IMAGE_DIGEST")}
     return {name: value for name, value in found.items() if value}
 
 
 def cache_dir() -> Path:
-    """The cache of the library: downloads and the data cache."""
+    """The cache of the library: downloads and the data cache.
+
+    Returns
+    -------
+    Path
+        `HMP_CACHE_DIR`, else `~/.cache/hydromodpy-cible`.
+    """
     return Path(env("HMP_CACHE_DIR") or Path.home() / ".cache" / "hydromodpy-cible").expanduser()
 
 
@@ -351,13 +550,34 @@ BINARIES_RELEASE = "30.0"
 
 
 def bin_dir() -> Path:
-    """The folder of the solver binaries. Each release has its own, so an update breaks no run."""
+    """The folder of the solver binaries. Each release has its own, so an update breaks no run.
+
+    Returns
+    -------
+    Path
+        `HMP_BIN`, else the folder of the release under `~/.cache/hydromodpy-cible`.
+    """
     own = Path.home() / ".cache" / "hydromodpy-cible" / f"bin-{BINARIES_RELEASE}"
     return Path(env("HMP_BIN") or own).expanduser()
 
 
 def binary_name(stem: str, *, library: bool = False, system: str | None = None) -> str:
-    """The file name of a program or a shared library on a system: `linux`, `darwin` or `win`."""
+    """The file name of a program or a shared library on a system: `linux`, `darwin` or `win`.
+
+    Parameters
+    ----------
+    stem : str
+        Name of the program or library without suffix.
+    library : bool, optional
+        True for a shared library.
+    system : str | None, optional
+        `linux`, `darwin` or `win`, None for the system the code runs on.
+
+    Returns
+    -------
+    str
+        File name on that system.
+    """
     system = system or ("win" if sys.platform.startswith("win") else sys.platform)
     system = "darwin" if system == "darwin" else "win" if system.startswith("win") else "linux"
     if library:
@@ -373,7 +593,20 @@ _VERSION_LINE = re.compile(r"\d+(\.\d+)+")
 
 
 def make_executable(path: Path | str, *, windows: bool | None = None) -> Path:
-    """Give an installed executable its execute bits on POSIX, from its read bits. Windows: nothing."""
+    """Give an installed executable its execute bits on POSIX, from its read bits. Windows: nothing.
+
+    Parameters
+    ----------
+    path : Path | str
+        Installed executable. Set in `api.binaries.install`.
+    windows : bool | None, optional
+        True or False to force the branch, None for the system the code runs on.
+
+    Returns
+    -------
+    Path
+        The same path.
+    """
     exe = Path(path)
     if _is_windows(windows) or not exe.is_file():
         return exe
@@ -397,6 +630,18 @@ def binary_version(exe: Path | str, *, timeout_s: float = BINARY_VERSION_TIMEOUT
 
     One short subprocess, no input file, in a folder of its own: MODPATH writes a log
     where it starts. A program that hangs or crashes answers None.
+
+    Parameters
+    ----------
+    exe : Path | str
+        Executable to run with `-v`. Set in `api.doctor._binaries`.
+    timeout_s : float, optional
+        Longest wait, in seconds.
+
+    Returns
+    -------
+    str | None
+        Version printed, None when it prints none, hangs, crashes or is absent.
     """
     exe = Path(exe).resolve()
     if not exe.is_file():
@@ -432,7 +677,18 @@ _BUNDLING_PACKAGES = ("rasterio", "pyogrio", "fiona")
 
 
 def proj_layout_minor(db: Path) -> int | None:
-    """The minor layout version of a PROJ database, or None when it does not read."""
+    """The minor layout version of a PROJ database, or None when it does not read.
+
+    Parameters
+    ----------
+    db : Path
+        PROJ database file.
+
+    Returns
+    -------
+    int | None
+        Minor layout version, None when the file does not read.
+    """
     import sqlite3
 
     keys = ("DATABASE.LAYOUT.VERSION.MAJOR", "DATABASE.LAYOUT.VERSION.MINOR")
@@ -453,7 +709,20 @@ def proj_layout_minor(db: Path) -> int | None:
 
 
 def choose_proj_dir(candidates: Iterable[Path], min_minor: int) -> Path | None:
-    """The first folder whose `proj.db` has a layout of at least `min_minor`."""
+    """The first folder whose `proj.db` has a layout of at least `min_minor`.
+
+    Parameters
+    ----------
+    candidates : Iterable[Path]
+        Folders to try, in their order. Set in `platform.bootstrap_proj`.
+    min_minor : int
+        Lowest minor layout version accepted. Set in `platform.bootstrap_proj`.
+
+    Returns
+    -------
+    Path | None
+        First folder that fits, None when none does.
+    """
     seen: set[Path] = set()
     for candidate in candidates:
         if candidate in seen:
@@ -466,6 +735,13 @@ def choose_proj_dir(candidates: Iterable[Path], min_minor: int) -> Path | None:
 
 
 def _bundled_proj_dirs() -> list[Path]:
+    """List the PROJ folders that the installed wheels carry.
+
+    Returns
+    -------
+    list[Path]
+        Folders that hold a `proj.db`.
+    """
     from importlib.util import find_spec
 
     found: list[Path] = []
@@ -493,6 +769,11 @@ def bootstrap_proj() -> Path | None:
     the database it came with. A PROJ_DATA that already points inside the environment, with a
     recent enough layout, stays. Returns the folder chosen, or None when pyproj is absent or
     nothing fits.
+
+    Returns
+    -------
+    Path | None
+        Folder chosen, None when pyproj is absent, its refusal cannot be read or nothing fits.
     """
     import warnings
 

@@ -31,7 +31,26 @@ BREACH_REACH = 100
 
 
 def _shift(values: np.ndarray, drow: int, dcol: int, fill: float) -> np.ndarray:
-    """Each cell seen from its (drow, dcol) neighbour, `fill` outside the grid."""
+    """Each cell seen from its (drow, dcol) neighbour, `fill` outside the grid.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Grid (rows, columns). Set in `terrain.numpy_d8._receivers` or `terrain.numpy_d8._steepest`.
+    drow : int
+        Row offset of the neighbour, positive to the south. Set in `terrain.numpy_d8._receivers` or
+        `terrain.numpy_d8._steepest`.
+    dcol : int
+        Column offset of the neighbour. Set in `terrain.numpy_d8._receivers` or
+        `terrain.numpy_d8._steepest`.
+    fill : float
+        Value where the neighbour is outside the grid.
+
+    Returns
+    -------
+    np.ndarray
+        Grid that holds in each cell the value of that neighbour.
+    """
     rows, cols = values.shape
     out = np.full(values.shape, fill, dtype=values.dtype)
     src_rows = slice(max(drow, 0), rows + min(drow, 0))
@@ -43,8 +62,23 @@ def _shift(values: np.ndarray, drow: int, dcol: int, fill: float) -> np.ndarray:
 
 
 def breach_length_cells(max_distance: float, cell: float) -> int:
-    """The breach length in whole cells: `max_distance` m never breached shorter, so the
-    count of cells is rounded up and never below one."""
+    """Count the breach length in whole cells.
+
+    `max_distance` m is never breached shorter, so the count of cells is rounded up and never below
+    one.
+
+    Parameters
+    ----------
+    max_distance : float
+        Longest breach path, in m.
+    cell : float
+        Cell size, in m. Set in `terrain.numpy_d8.condition`.
+
+    Returns
+    -------
+    int
+        Number of cells.
+    """
     return max(1, ceil(round(max_distance / cell, 9)))
 
 
@@ -59,7 +93,32 @@ def condition(
 
     `fill` raises each depression to its spill level. `breach` digs a channel through its
     barrier (Lindsay 2016). `capped_breach` digs the channels that remove at most `max_depth` m
-    of ground over at most `max_distance` m, then fills the depressions that are left."""
+    of ground over at most `max_distance` m, then fills the depressions that are left.
+
+    Parameters
+    ----------
+    dem : Raster
+        DEM to route, elevations in m.
+    method : str
+        `fill`, `breach` or `capped_breach`, from `[site]` conditioning.
+    work : Path
+        Work folder of the terrain engine, not used here.
+    max_depth : float | None, optional
+        Largest total lowering of one breach path, summed over its cells, in m, for the
+        `capped_breach` method only.
+    max_distance : float | None, optional
+        Longest breach path, in m, for the `capped_breach` method only.
+
+    Returns
+    -------
+    Raster
+        Conditioned DEM, float64 with NaN on no-data.
+
+    Raises
+    ------
+    TerrainError
+        When the method is unknown, the DEM holds no valid cell or `capped_breach` lacks a limit.
+    """
     from hydromodpy.terrain import depressions
 
     if method not in ("fill", "breach", "capped_breach"):
@@ -96,9 +155,25 @@ def condition(
 
 
 def _steepest(dem: np.ndarray, dx: float, dy: float) -> np.ndarray:
-    """The D8 code of each valid cell (O'Callaghan and Mark 1984), 0 when no neighbour
-    is lower, NODATA elsewhere. The drop is divided by the true distance to the
-    neighbour, so a diagonal wins only when it is steeper per metre."""
+    """Compute the D8 code of each valid cell (O'Callaghan and Mark 1984).
+
+    The code is 0 when no neighbour is lower and NODATA on invalid cells. The drop is divided by the
+    true distance to the neighbour, so a diagonal wins only when it is steeper per metre.
+
+    Parameters
+    ----------
+    dem : np.ndarray
+        Elevations in m, (rows, columns), NaN on no-data. From `Raster.values`.
+    dx : float
+        Width of a cell, in m. Set in `terrain.numpy_d8.d8_pointer`.
+    dy : float
+        Height of a cell, in m. Set in `terrain.numpy_d8.d8_pointer`.
+
+    Returns
+    -------
+    np.ndarray
+        D8 codes, int64.
+    """
     # float64, so equal slopes compare exactly and a tie breaks on the code order
     valid = np.isfinite(dem)
     codes = np.full(dem.shape, NODATA, dtype=np.int64)
@@ -118,15 +193,43 @@ def _steepest(dem: np.ndarray, dx: float, dy: float) -> np.ndarray:
 
 
 def d8_pointer(dem: Raster, work: Path) -> Raster:
-    """The D8 pointer of a conditioned DEM (O'Callaghan and Mark 1984), int16 in the
-    d8_wbt codes, `NODATA` on no-data cells, 0 on a cell with no lower neighbour."""
+    """Compute the D8 pointer of a conditioned DEM (O'Callaghan and Mark 1984).
+
+    The pointer is int16 in the d8_wbt codes, `NODATA` on no-data cells and 0 on a cell with no
+    lower neighbour.
+
+    Parameters
+    ----------
+    dem : Raster
+        Conditioned DEM.
+    work : Path
+        Work folder of the terrain engine, not used here.
+
+    Returns
+    -------
+    Raster
+        D8 pointer on the grid of the DEM.
+    """
     a, _, _, _, e, _ = dem.transform
     codes = _steepest(dem.values, abs(float(a)), abs(float(e)))
     return Raster(codes.astype(np.int16), dem.transform, dem.crs, float(NODATA))
 
 
 def _receivers(pointer: Raster) -> tuple[np.ndarray, np.ndarray]:
-    """Flat index of the cell each cell drains to (-1 for none), and the valid mask."""
+    """Flat index of the cell each cell drains to (-1 for none), and the valid mask.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes, from `terrain.numpy_d8.d8_pointer`.
+
+    Returns
+    -------
+    receiver : np.ndarray
+        Flat index of the cell each cell drains to, -1 for none.
+    valid : np.ndarray
+        Mask of the cells with data, (rows, columns).
+    """
     codes = pointer.values
     valid = codes != NODATA
     if pointer.nodata is not None:
@@ -148,7 +251,26 @@ def _receivers(pointer: Raster) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _sweep(receiver: np.ndarray, weight: np.ndarray) -> np.ndarray:
-    """Weight of each cell plus the weight of every cell that drains through it."""
+    """Weight of each cell plus the weight of every cell that drains through it.
+
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Flat index of the receiver of each cell, -1 for none. From `terrain.numpy_d8._receivers`.
+    weight : np.ndarray
+        Own weight of each cell, flat, cast to int64. Set in `terrain.numpy_d8.accumulation` or
+        `terrain.numpy_d8.trace_downstream`.
+
+    Returns
+    -------
+    np.ndarray
+        Accumulated weight of each cell, flat.
+
+    Raises
+    ------
+    TerrainError
+        When the pointer holds a cycle.
+    """
     from hydromodpy.terrain import drainage
 
     total, circling = drainage.accumulate(receiver, weight.astype(np.int64))
@@ -162,9 +284,31 @@ def _sweep(receiver: np.ndarray, weight: np.ndarray) -> np.ndarray:
 
 
 def accumulation(pointer: Raster, work: Path, units: str = "cells", log: bool = True) -> Raster:
-    """The upstream count of each cell, itself included: in cells, or in m2 when `units`
-    is "m2" (the count times the cell area), float32, logarithm when `log`, `NODATA` on
-    no-data cells."""
+    """Count the cells upstream of each cell, itself included.
+
+    The values are float32, `NODATA` on no-data cells.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes, from `terrain.numpy_d8.d8_pointer`.
+    work : Path
+        Work folder of the terrain engine, not used here.
+    units : str, optional
+        `cells` for a count, `m2` for the count times the cell area.
+    log : bool, optional
+        True to return the natural logarithm.
+
+    Returns
+    -------
+    Raster
+        Flow accumulation on the grid of the pointer.
+
+    Raises
+    ------
+    TerrainError
+        When `units` is neither `cells` nor `m2`, or the pointer holds a cycle.
+    """
     if units not in ("cells", "m2"):
         raise TerrainError(
             f"numpy_d8 accumulates in 'cells' or 'm2', not {units!r}. Pick one", code="E1001"
@@ -182,8 +326,27 @@ def accumulation(pointer: Raster, work: Path, units: str = "cells", log: bool = 
 
 
 def streams(accumulation: Raster, threshold: float, work: Path) -> Raster:
-    """The stream raster: 1 on the cells whose accumulation is above `threshold`
-    cells, int16, `NODATA` off the valid cells."""
+    """Mark the stream cells, those whose accumulation is above a threshold.
+
+    Parameters
+    ----------
+    accumulation : Raster
+        Flow accumulation in cells, not in logarithm, from `terrain.numpy_d8.accumulation`.
+    threshold : float
+        Accumulation above which a cell is a stream, in cells.
+    work : Path
+        Work folder of the terrain engine, not used here.
+
+    Returns
+    -------
+    Raster
+        int16 raster, 1 on stream cells, 0 on the other valid cells, `NODATA` elsewhere.
+
+    Raises
+    ------
+    TerrainError
+        When the threshold is not positive.
+    """
     if not threshold > 0.0:
         raise TerrainError(f"a stream threshold is {threshold}. Use a value above 0", code="E1003")
     values = accumulation.values
@@ -195,9 +358,35 @@ def streams(accumulation: Raster, threshold: float, work: Path) -> Raster:
 def _snap_window(
     ranked: Raster, outlet: tuple[float, float], distance: float, stream: bool
 ) -> tuple[int, int]:
-    """The cell the outlet snaps to inside a square window of `distance` m around it:
-    the cell of the largest accumulation, ties to the nearest; on a stream raster, the
-    nearest stream cell."""
+    """Find the cell the outlet snaps to inside a square window.
+
+    The cell is the one of largest accumulation, ties to the nearest. On a stream raster it is the
+    nearest stream cell.
+
+    Parameters
+    ----------
+    ranked : Raster
+        Flow accumulation, or stream raster when `stream` is True. Set in
+        `terrain.numpy_d8.delineate`.
+    outlet : tuple[float, float]
+        Outlet (x, y) before snapping, in m.
+    distance : float
+        Full side of the square window, in m.
+    stream : bool
+        True when `ranked` is a stream raster. Set in `terrain.numpy_d8.delineate`.
+
+    Returns
+    -------
+    row : int
+        Row of the snapped cell.
+    col : int
+        Column of the snapped cell.
+
+    Raises
+    ------
+    TerrainError
+        When the window holds no eligible cell.
+    """
     from rasterio.transform import Affine, rowcol
 
     x, y = outlet
@@ -235,8 +424,35 @@ def delineate(
     work: Path,
     streams: Raster | None = None,
 ) -> tuple[tuple[float, float], np.ndarray]:
-    """Snap an outlet inside a square window of `distance` m, then the mask of the cells
-    that drain to the snapped cell. Returns the snapped (x, y) and the basin mask."""
+    """Snap an outlet, then mask the cells that drain to it.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes, from `terrain.numpy_d8.d8_pointer`.
+    accumulation : Raster
+        Flow accumulation, which ranks the cells of the window.
+    outlet : tuple[float, float]
+        Outlet (x, y) before snapping, in m, from `[site]`.
+    distance : float
+        Full side of the square snap window, in m, from `[site]` snap_window.
+    work : Path
+        Work folder of the terrain engine, not used here.
+    streams : Raster | None, optional
+        Stream raster the outlet snaps onto, None to snap onto the largest accumulation.
+
+    Returns
+    -------
+    xy : tuple[float, float]
+        Snapped outlet (x, y), in m.
+    mask : np.ndarray
+        Boolean mask of the catchment, (rows, columns).
+
+    Raises
+    ------
+    TerrainError
+        When the distance is not positive or the window holds no eligible cell.
+    """
     from hydromodpy.terrain import drainage
 
     if not distance > 0.0:
@@ -254,9 +470,29 @@ def delineate(
 def mass_flux(
     dem: Raster, loading: Raster, efficiency: Raster, absorption: Raster, work: Path
 ) -> Raster:
-    """The D8 mass flux of a loading: each cell passes (loading - absorption) times the
-    efficiency on to its receiver along the D8 pointer, float32, the DEM no-data
-    outside. An efficiency raster whose largest value is above 1 is read as percentages."""
+    """Route a loading down the D8 pointer with losses.
+
+    Each cell passes its loading, minus its absorption, times its efficiency on to its receiver. The
+    result is float32, with the DEM no-data outside.
+
+    Parameters
+    ----------
+    dem : Raster
+        Conditioned DEM that gives the flow directions.
+    loading : Raster
+        Quantity each cell produces.
+    efficiency : Raster
+        Share each cell passes on. A raster whose largest value is above 1 is read as percentages.
+    absorption : Raster
+        Quantity each cell removes, in the unit of `loading`.
+    work : Path
+        Work folder of the terrain engine, not used here.
+
+    Returns
+    -------
+    Raster
+        Quantity held by each cell, its own loading included.
+    """
     pointer = d8_pointer(dem, work)
     receiver, valid = _receivers(pointer)
     flat_valid = valid.ravel()
@@ -282,8 +518,22 @@ def mass_flux(
 
 
 def trace_downstream(pointer: Raster, seeds: Raster, work: Path) -> Raster:
-    """The number of seed paths that pass through each cell, downstream along the D8
-    pointer, int32, `NODATA` off every path."""
+    """Count the seed paths that pass through each cell downstream.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes, from `terrain.numpy_d8.d8_pointer`.
+    seeds : Raster
+        Raster whose positive cells start a path.
+    work : Path
+        Work folder of the terrain engine, not used here.
+
+    Returns
+    -------
+    Raster
+        int32 raster of path counts, `NODATA` off every path.
+    """
     receiver, valid = _receivers(pointer)
     flat_valid = valid.ravel()
     seed = (np.nan_to_num(seeds.values, nan=0.0) > 0.0).ravel() & flat_valid

@@ -41,6 +41,28 @@ def fao56(
     ``ru > 0`` (else ``min(wet, demand)``); excess overflows above ``ru``.
     ``alpha`` is the share of RU above which ETR runs at the full rate, i.e.
     ``alpha = 1 - p`` with ``p`` the FAO-56 readily available share of Allen et al. (1998).
+
+    Parameters
+    ----------
+    soil : np.ndarray
+        Water in the soil store at the start of the day, in mm.
+    inflow : np.ndarray
+        Water entering the store, in mm over the day.
+    demand : np.ndarray
+        Evapotranspiration asked for, in mm over the day.
+    ru : np.ndarray
+        Capacity of the store, in mm.
+    alpha : float
+        Share of `ru` above which ETR runs at the full rate.
+
+    Returns
+    -------
+    etr : np.ndarray
+        Actual evapotranspiration, in mm.
+    soil_end : np.ndarray
+        Water in the store at the end of the day, in mm.
+    excess : np.ndarray
+        Water overflowing the store, in mm.
     """
     wet = soil + inflow
     has_store = ru > 0
@@ -59,6 +81,28 @@ def thornthwaite(
 
     ``etr = min(soil + inflow, demand)``; water above ``ru`` overflows as ``excess``.
     ``alpha`` is not read by this law.
+
+    Parameters
+    ----------
+    soil : np.ndarray
+        Water in the soil store at the start of the day, in mm.
+    inflow : np.ndarray
+        Water entering the store, in mm over the day.
+    demand : np.ndarray
+        Evapotranspiration asked for, in mm over the day.
+    ru : np.ndarray
+        Capacity of the store, in mm.
+    alpha : float
+        Not read by this law.
+
+    Returns
+    -------
+    etr : np.ndarray
+        Actual evapotranspiration, in mm.
+    soil_end : np.ndarray
+        Water in the store at the end of the day, in mm.
+    excess : np.ndarray
+        Water overflowing the store, in mm.
     """
     del alpha
     wet = soil + inflow
@@ -76,6 +120,28 @@ def dingman(
     Wet day (``inflow >= demand``): ``soil_end = min(soil + inflow - demand, ru)`` with overflow.
     Dry day: ``soil_end = soil * exp((inflow - demand) / ru)`` (0 if ``ru = 0``), ``excess = 0``.
     ``alpha`` is not read by this law.
+
+    Parameters
+    ----------
+    soil : np.ndarray
+        Water in the soil store at the start of the day, in mm.
+    inflow : np.ndarray
+        Water entering the store, in mm over the day.
+    demand : np.ndarray
+        Evapotranspiration asked for, in mm over the day.
+    ru : np.ndarray
+        Capacity of the store, in mm.
+    alpha : float
+        Not read by this law.
+
+    Returns
+    -------
+    etr : np.ndarray
+        Actual evapotranspiration, in mm.
+    soil_end : np.ndarray
+        Water in the store at the end of the day, in mm.
+    excess : np.ndarray
+        Water overflowing the store, in mm.
     """
     del alpha
     wet_day = inflow >= demand
@@ -96,6 +162,28 @@ def edijatno_michel(
     With ``level = soil / ru``, wet days fill by ``ru * (level + tanh(P_n / ru)) / (1 + level * tanh(P_n / ru))``
     and dry days empty by ``ru * level * (1 - tanh(E_n / ru)) / (1 + (1 - level) * tanh(E_n / ru))``.
     ``alpha`` is not read by this law.
+
+    Parameters
+    ----------
+    soil : np.ndarray
+        Water in the soil store at the start of the day, in mm.
+    inflow : np.ndarray
+        Water entering the store, in mm over the day.
+    demand : np.ndarray
+        Evapotranspiration asked for, in mm over the day.
+    ru : np.ndarray
+        Capacity of the store, in mm.
+    alpha : float
+        Not read by this law.
+
+    Returns
+    -------
+    etr : np.ndarray
+        Actual evapotranspiration, in mm.
+    soil_end : np.ndarray
+        Water in the store at the end of the day, in mm.
+    excess : np.ndarray
+        Water overflowing the store, in mm.
     """
     del alpha
     has_store = ru > 0
@@ -116,16 +204,41 @@ def edijatno_michel(
 
 
 def _retention_of_cn(cn: float | np.ndarray) -> np.ndarray:
-    """SCS potential retention ``S = 25400 / CN - 254`` mm (``1000 / CN - 10`` inches, SCS 1972)."""
+    """SCS potential retention ``S = 25400 / CN - 254`` mm (``1000 / CN - 10`` inches, SCS 1972).
+
+    Parameters
+    ----------
+    cn : float | np.ndarray
+        SCS curve number. Set in `model.soil_laws.retention_mm`.
+
+    Returns
+    -------
+    np.ndarray
+        Potential retention in mm.
+    """
     return TEN_INCH_MM * (100.0 / cn - 1.0)
 
 
 def retention_mm(cn: float | np.ndarray, wetness: np.ndarray) -> np.ndarray:
-    """SCS retention ``S`` (mm) interpolated linearly from AMC I (``wetness = 0``) to AMC III (``wetness = 1``).
+    """Interpolate the SCS retention ``S`` between AMC I and AMC III.
+
+    ``S`` (mm) goes linearly from AMC I (``wetness = 0``) to AMC III (``wetness = 1``).
 
     The dry and wet curve numbers are the AMC conversions of Chow, Maidment and Mays (1988),
     Table 10.1, of the tabulated AMC-II ``cn``: ``CN-I = 4.2 CN / (10 - 0.058 CN)`` and
     ``CN-III = 23 CN / (10 + 0.13 CN)``, each with ``S = 25400 / CN - 254`` mm.
+
+    Parameters
+    ----------
+    cn : float | np.ndarray
+        Curve number at the mean antecedent moisture (AMC II). From `SoilParameters.curve_number`.
+    wetness : np.ndarray
+        Soil wetness from 0, dry, to 1, wet. Set in `model.soil.soil_step`.
+
+    Returns
+    -------
+    np.ndarray
+        Retention S in mm.
     """
     cn_dry = CN_I_NUMERATOR * cn / (10.0 - CN_I_SLOPE * cn)
     cn_wet = CN_III_NUMERATOR * cn / (10.0 + CN_III_SLOPE * cn)
@@ -140,6 +253,20 @@ def curve_number_runoff(
     """SCS-CN runoff (mm/day): ``(P - a S)^2 / (P + (1 - a) S)`` above ``a S``, else 0.
 
     ``a`` is the initial abstraction, a share of the retention ``S``: 0.2 in SCS (1972).
+
+    Parameters
+    ----------
+    precipitation : np.ndarray
+        Rain of the day, in mm. Set in `model.soil.soil_step`.
+    retention : np.ndarray
+        Potential retention S in mm, from `model.soil_laws.retention_mm`.
+    initial_abstraction : float
+        Share of S the ground keeps before any runoff, from `[model.soil]`.
+
+    Returns
+    -------
+    np.ndarray
+        Runoff in mm/day.
     """
     excess = precipitation - initial_abstraction * retention
     return np.where(excess > 0.0, excess * excess / (excess + retention), 0.0)
@@ -151,7 +278,26 @@ def curve_number_runoff(
 def route_linear_reservoir(
     inflow: np.ndarray, storage_mm: np.ndarray, time_constant_days: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact 1-day integration of ``dS/dt = I - S / k`` under constant daily ``inflow`` (mm/day)."""
+    """Exact 1-day integration of ``dS/dt = I - S / k`` under constant daily ``inflow`` (mm/day).
+
+    Parameters
+    ----------
+    inflow : np.ndarray
+        Constant inflow over the day, in mm/day. Set in `model.soil.soil_step`.
+    storage_mm : np.ndarray
+        Water in the reservoir at the start of the day, in mm. From `SoilState.transit_mm` or set in
+        `model.soil.soil_step`.
+    time_constant_days : float
+        Time constant k of the reservoir, in days. From `SoilParameters.runoff_time_days` or
+        `SoilParameters.transit_time_days`.
+
+    Returns
+    -------
+    outflow : np.ndarray
+        Water leaving the reservoir over the day, in mm.
+    new_storage : np.ndarray
+        Water in the reservoir at the end of the day, in mm.
+    """
     k = time_constant_days
     new_storage = inflow * k + (storage_mm - inflow * k) * np.exp(-1.0 / k)
     return inflow - (new_storage - storage_mm), new_storage
@@ -164,6 +310,21 @@ def apply_runoff_lag(
 
     ``history_mm`` holds the ``(T_h, N)`` runoff preceding day 0 (a spin-up cycle), so the
     delayed series starts on the water already in transit instead of zeros.
+
+    Parameters
+    ----------
+    series_mm : np.ndarray
+        Runoff per day and column in mm, (T, N).
+    lag_days : float
+        Delay in days, whole or not. From `SoilParameters.runoff_lag_days`.
+    history_mm : np.ndarray | None, optional
+        Runoff before day 0 in mm, (T_h, N), None to start with nothing in transit. Set in
+        `model.soil.column_balance` or `model.soil_budget.basin_water`.
+
+    Returns
+    -------
+    np.ndarray
+        Delayed runoff, (T, N).
     """
     if lag_days == 0.0:
         return series_mm
@@ -171,6 +332,18 @@ def apply_runoff_lag(
     whole, frac = int(np.floor(lag_days)), lag_days - np.floor(lag_days)
 
     def shifted(k: int) -> np.ndarray:
+        """Delay the series by a whole number of days.
+
+        Parameters
+        ----------
+        k : int
+            Delay in days. Set in `model.soil_laws.apply_runoff_lag`.
+
+        Returns
+        -------
+        np.ndarray
+            Series with the first k days read from the history, or zeros.
+        """
         if k == 0:
             return series_mm
         avail = 0 if history_mm is None else history_mm.shape[0]
@@ -188,6 +361,18 @@ def transit_in_history(history_mm: np.ndarray, lag_days: float) -> np.ndarray:
 
     The pure delay holds the part of the history runoff that has not left yet; running the store
     recurrence ``S(t) = S(t-1) + inflow - outflow`` over the history gives exactly that store.
+
+    Parameters
+    ----------
+    history_mm : np.ndarray
+        Runoff of the spin-up cycle in mm, (T_h, N). Set in `model.soil.column_balance`.
+    lag_days : float
+        Delay in days. From `SoilParameters.runoff_lag_days`.
+
+    Returns
+    -------
+    np.ndarray
+        Water still in transit at the end of the history, in mm per column, (N,).
     """
     lagged = apply_runoff_lag(history_mm, lag_days)
     return np.cumsum(history_mm - lagged, axis=0)[-1]

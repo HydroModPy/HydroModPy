@@ -54,12 +54,27 @@ from hydromodpy.terrain.hand import height_above_stream
 
 @dataclass(frozen=True, eq=False)
 class PixelRegion:
-    """The pixels of `grid` a threshold selected, as a boolean array, row 0 at the north."""
+    """The pixels of `grid` a threshold selected, as a boolean array, row 0 at the north.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        True on the selected pixels, (nrow, ncol), row 0 at the north.
+    grid : RasterGrid
+        DEM grid the mask is drawn on, from `pipeline.mesh.raster_grid`.
+    """
 
     mask: np.ndarray
     grid: RasterGrid
 
     def __post_init__(self) -> None:
+        """Store a read-only boolean copy of the mask.
+
+        Raises
+        ------
+        MeshError
+            When the shape of the mask differs from that of the grid.
+        """
         mask = np.array(self.mask, dtype=bool, copy=True)
         if mask.shape != (self.grid.nrow, self.grid.ncol):
             raise MeshError(
@@ -78,7 +93,20 @@ class PixelRegion:
 
 @dataclass(frozen=True)
 class SizeTerm:
-    """A size on a region, growing back to the background outside it."""
+    """A size on a region, growing back to the background outside it.
+
+    Parameters
+    ----------
+    name : str
+        Label of the term, used in the notes.
+    region : object
+        Shapely geometry or `PixelRegion` where the size applies.
+    size_m : float
+        Target cell size on the region, in m.
+    ramp_m : float
+        Distance over which the size grows back to the background, in m, 0 for the steepest slope
+        allowed.
+    """
 
     name: str
     region: object  # shapely geometry or PixelRegion
@@ -88,7 +116,18 @@ class SizeTerm:
 
 @dataclass(frozen=True)
 class OutsideCoarsening:
-    """Coarser cells outside the catchment: `factor` times `h0` past the transition."""
+    """Coarser cells outside the catchment: `factor` times `h0` past the transition.
+
+    Parameters
+    ----------
+    region : object
+        Catchment polygon (shapely), from `MeshInputs.catchment`.
+    factor : float
+        Ratio of the outer cell size to `h0`, from `[mesh]` outside_factor.
+    transition_m : float
+        Distance from the catchment over which the outer size is reached, in m, from `[mesh]`
+        transition_distance.
+    """
 
     region: object  # shapely geometry
     factor: float
@@ -108,6 +147,28 @@ def build_size_field(
     Outside the catchment the background grows from `h0` to `factor * h0` over the transition,
     which is lengthened when it would be steeper than `max_slope`. A term of ramp `ramp_m` reaches
     `h0` at that distance, or further when `max_slope` holds it back.
+
+    Parameters
+    ----------
+    grid : RasterGrid
+        DEM grid of the field, from `pipeline.mesh.raster_grid`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger.
+    h_floor : float
+        Smallest cell size in m, from `mesh.inputs.pixel_size`.
+    terms : Sequence[SizeTerm]
+        Sizes asked on regions, from `mesh.sizing.refinement_terms` and
+        `mesh.sizing.line_gap_terms`.
+    outside : OutsideCoarsening | None
+        Coarsening outside the catchment, None for a single background size, from
+        `mesh.sizing.outside_coarsening`.
+    max_slope : float
+        Largest growth of the cell size per metre of distance, from `[mesh]` max_slope.
+
+    Returns
+    -------
+    SizeField
+        Target cell size in m at each pixel centre of the grid.
     """
     factor = 1.0 if outside is None else float(outside.factor)
     values = np.full((grid.nrow, grid.ncol), float(h0))
@@ -131,7 +192,26 @@ def build_size_field(
 
 
 def _distance_to(region: object, grid: RasterGrid) -> np.ndarray | None:
-    """The distance in m of each pixel centre to `region`, None when it touches no pixel."""
+    """The distance in m of each pixel centre to `region`, None when it touches no pixel.
+
+    Parameters
+    ----------
+    region : object
+        Shapely geometry or `PixelRegion` to measure from. From `OutsideCoarsening.region` or set in
+        `mesh.sizing.build_size_field`.
+    grid : RasterGrid
+        DEM grid of the size field, from `pipeline.mesh.raster_grid`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Distances in m, (nrow, ncol), None when the region selects no pixel.
+
+    Raises
+    ------
+    MeshError
+        When a `PixelRegion` lies on another grid.
+    """
     from rasterio.features import rasterize
     from scipy.ndimage import distance_transform_edt
 
@@ -160,7 +240,25 @@ def _distance_to(region: object, grid: RasterGrid) -> np.ndarray | None:
 
 
 def _size_field(values: np.ndarray, grid: RasterGrid) -> SizeField:
-    """The field of the checked values: one per pixel, finite and above 0 m."""
+    """The field of the checked values: one per pixel, finite and above 0 m.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Target cell size at each pixel, in m, (nrow, ncol). Set in `mesh.sizing.build_size_field`.
+    grid : RasterGrid
+        DEM grid of the values, from `pipeline.mesh.raster_grid`.
+
+    Returns
+    -------
+    SizeField
+        Field holding a read-only float64 copy of the values.
+
+    Raises
+    ------
+    MeshError
+        When the shape differs from that of the grid, or a value is not finite or not above 0.
+    """
     values = np.array(values, dtype="<f8", copy=True, order="C")
     if values.shape != (grid.nrow, grid.ncol):
         raise MeshError(
@@ -178,7 +276,24 @@ def _size_field(values: np.ndarray, grid: RasterGrid) -> SizeField:
 
 
 def floor_notes(terms: Sequence[SizeTerm], h0: float, h_floor: float) -> tuple[str, ...]:
-    """One note per term that asks a size finer than the floor, which clips it."""
+    """One note per term that asks a size finer than the floor, which clips it.
+
+    Parameters
+    ----------
+    terms : Sequence[SizeTerm]
+        Size terms of the plan, from `mesh.sizing.refinement_terms` and
+        `mesh.sizing.line_gap_terms`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+    h_floor : float
+        Smallest cell size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Notes, empty when no term finer than `h0` falls under the floor.
+    """
     return tuple(
         f"size term {term.name!r} asks {term.size_m:.2f} m, finer than the {h_floor:.2f} m "
         f"floor (DEM pixel): the cells there are {h_floor:.2f} m at best"
@@ -197,7 +312,27 @@ def refinement_terms(
     h0: float,
     pixel: float,
 ) -> list[SizeTerm]:
-    """The refinement terms: barrier corners, rivers, lake shore and interior, structures, zones."""
+    """The refinement terms: barrier corners, rivers, lake shore and interior, structures, zones.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Geometries of the planner, from `mesh.plan.prepare_inputs`.
+    families : Sequence[LineFamily]
+        Line families to mesh, from `mesh.linework.requested_families`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    list[SizeTerm]
+        Size terms, those of the gaps between lines excluded.
+    """
     import shapely
 
     terms = barrier_corner_terms(families, h0, pixel, options.lines.corner_angle)
@@ -232,7 +367,25 @@ def refinement_terms(
 def river_terms(
     options: MeshOptions, families: Sequence[LineFamily], h0: float, pixel: float
 ) -> list[SizeTerm]:
-    """The term of the rivers, none when no river family is planned."""
+    """The term of the rivers, none when no river family is planned.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    families : Sequence[LineFamily]
+        Line families to mesh, from `mesh.linework.requested_families`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    list[SizeTerm]
+        List of one term, or an empty list.
+    """
     import shapely
 
     rivers = next((family for family in families if family.name == "rivers"), None)
@@ -249,13 +402,40 @@ def river_terms(
 
 
 def river_size_m(options: MeshOptions, pixel: float) -> float:
-    """Cell size along the rivers: `rivers.cell_size`, else the pixel, never finer."""
+    """Cell size along the rivers: `rivers.cell_size`, else the pixel, never finer.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    float
+        Cell size in m.
+    """
     size = options.rivers.cell_size if options.rivers is not None else None
     return max(size or pixel, pixel)
 
 
 def river_band_m(options: MeshOptions, h0: float) -> float:
-    """Distance over which the size grows back from a river: `rivers.band`, else `2 * h0`."""
+    """Distance over which the size grows back from a river: `rivers.band`, else `2 * h0`.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+
+    Returns
+    -------
+    float
+        Distance in m.
+    """
     band = options.rivers.band if options.rivers is not None else None
     return band if band is not None else 2.0 * h0
 
@@ -266,7 +446,25 @@ def barrier_corner_terms(
     pixel: float,
     corner_angle: float = LineNumbers().corner_angle,
 ) -> list[SizeTerm]:
-    """One term per barrier line with a stretch between two corners shorter than `h0`."""
+    """One term per barrier line with a stretch between two corners shorter than `h0`.
+
+    Parameters
+    ----------
+    families : Sequence[LineFamily]
+        Line families to mesh, from `mesh.linework.requested_families`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+    pixel : float
+        DEM pixel size in m, stretches shorter than it are ignored, from `mesh.inputs.pixel_size`.
+    corner_angle : float, optional
+        Turn in degrees above which a barrier has a corner, from `[mesh.lines]`.
+
+    Returns
+    -------
+    list[SizeTerm]
+        Terms with the length of the shortest such stretch as size.
+    """
     import shapely
 
     barrier = next((family for family in families if family.name == BARRIERS), None)
@@ -281,7 +479,20 @@ def barrier_corner_terms(
 
 
 def outside_coarsening(options: MeshOptions, inputs: MeshInputs) -> OutsideCoarsening | None:
-    """The outside coarsening, when a catchment is known and the factor coarsens."""
+    """The outside coarsening, when a catchment is known and the factor coarsens.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Geometries of the planner, from `mesh.plan.prepare_inputs`.
+
+    Returns
+    -------
+    OutsideCoarsening | None
+        Coarsening, None without a catchment or when `outside_factor` is 1 or less.
+    """
     if inputs.catchment is None or options.outside_factor <= 1.0:
         return None
     return OutsideCoarsening(
@@ -301,7 +512,28 @@ _BLOCK = 20_000
 def line_gap_terms(
     options: MeshOptions, families: Sequence[LineFamily], domain, h0: float, pixel: float
 ) -> list[SizeTerm]:
-    """The terms of the gaps between the face lines and the domain outline."""
+    """The terms of the gaps between the face lines and the domain outline.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    families : Sequence[LineFamily]
+        Line families, of which those with intent "face" are read, from
+        `mesh.linework.requested_families`.
+    domain : shapely Polygon
+        Domain to mesh, whose rings count as lines. Set in `mesh.plan.plan`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    list[SizeTerm]
+        One term per level of size, empty when `gap_cells` is 0.
+    """
     if options.gap_cells == 0.0:
         return []
     lines = [line for family in families if family.intent == "face" for line in family.lines]
@@ -334,6 +566,30 @@ def gap_terms(
     levels, one term per level, rounded down so that a gap never holds fewer cells than asked,
     except where that takes cells under the DEM pixel. `touch` is the distance in m under which
     two lines touch.
+
+    Parameters
+    ----------
+    lines : Sequence
+        Lines between which the gaps are measured (shapely). Set in `mesh.sizing.line_gap_terms`.
+    domain : shapely Polygon
+        Domain to mesh, whose rings count as lines. Set in `mesh.plan.plan`.
+    h0 : float
+        Background cell size in m, the `[mesh]` cell_size or the DEM pixel if larger. Set in
+        `mesh.plan._sizing`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+    cells_across : float
+        Number of cells kept across a gap, from `[mesh]` gap_cells.
+    touch : float
+        Distance in m under which two lines touch, `[mesh.lines]` cleanup times the pixel. Set in
+        `mesh.sizing.line_gap_terms`.
+    numbers : GapNumbers, optional
+        Settings of the gap search, from `[mesh.gaps]`.
+
+    Returns
+    -------
+    list[SizeTerm]
+        One term per level of size, empty when no gap asks for less than `h0`.
     """
     import shapely
 
@@ -388,7 +644,20 @@ def gap_terms(
 
 
 def _distinct(lines: list, touch: float) -> list:
-    """The lines without the ones that lie along an earlier line, within `touch` m."""
+    """The lines without the ones that lie along an earlier line, within `touch` m.
+
+    Parameters
+    ----------
+    lines : list
+        Lines to filter (shapely), in order of priority. Set in `mesh.sizing.gap_terms`.
+    touch : float
+        Distance in m under which a line lies along another. Set in `mesh.sizing.line_gap_terms`.
+
+    Returns
+    -------
+    list
+        Lines kept, in their order.
+    """
     kept: list = []
     for line in lines:
         if not any(
@@ -401,7 +670,25 @@ def _distinct(lines: list, touch: float) -> list:
 
 @dataclass(frozen=True, eq=False)
 class _Segments:
-    """Every segment of the lines, with its line and the arc length at its start."""
+    """Every segment of the lines, with its line and the arc length at its start.
+
+    Parameters
+    ----------
+    start : np.ndarray
+        Start point of each segment, (n, 2).
+    end : np.ndarray
+        End point of each segment, (n, 2).
+    line : np.ndarray
+        Index of the line of each segment.
+    arc : np.ndarray
+        Arc length along its line at the start of each segment.
+    length : np.ndarray
+        Length of each line.
+    closed : np.ndarray
+        True for each line that is closed.
+    geoms : np.ndarray
+        Each segment as a shapely LineString.
+    """
 
     start: np.ndarray
     end: np.ndarray
@@ -413,7 +700,18 @@ class _Segments:
 
 
 def _segments(lines: Sequence) -> _Segments:
-    """The segments of all the lines, laid end to end, without the ones of zero length."""
+    """The segments of all the lines, laid end to end, without the ones of zero length.
+
+    Parameters
+    ----------
+    lines : Sequence
+        Lines to cut into segments (shapely), from `mesh.sizing._distinct`.
+
+    Returns
+    -------
+    _Segments
+        Segments of all the lines.
+    """
     import shapely
 
     starts, ends, owner, arc = [], [], [], []
@@ -440,7 +738,24 @@ def _segments(lines: Sequence) -> _Segments:
 
 
 def _samples(lines: Sequence, step: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """A point at least every `step` m along each line: its place, its line and its arc length."""
+    """A point at least every `step` m along each line: its place, its line and its arc length.
+
+    Parameters
+    ----------
+    lines : Sequence
+        Lines to sample (shapely), from `mesh.sizing._distinct`.
+    step : float
+        Largest distance between two points along a line, in m. Set in `mesh.sizing.gap_terms`.
+
+    Returns
+    -------
+    points : np.ndarray
+        Coordinates of the points, (n, 2).
+    line : np.ndarray
+        Index of the line of each point.
+    arc : np.ndarray
+        Arc length of each point along its line, in m.
+    """
     import shapely
 
     points, owner, arcs = [], [], []
@@ -457,7 +772,23 @@ def _samples(lines: Sequence, step: float) -> tuple[np.ndarray, np.ndarray, np.n
 
 @dataclass(frozen=True, eq=False)
 class _Pairs:
-    """Sample and segment pairs: the nearest point of the segment, its distance, the way."""
+    """Sample and segment pairs: the nearest point of the segment, its distance, the way.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Sample point of each pair, (n, 2).
+    line : np.ndarray
+        Index of the line of the sample.
+    other : np.ndarray
+        Index of the line of the segment.
+    nearest : np.ndarray
+        Point of the segment nearest to the sample, (n, 2).
+    distance : np.ndarray
+        Distance from the sample to that point.
+    along : np.ndarray
+        Way between them along the line, meaningful when both are on the same line.
+    """
 
     points: np.ndarray
     line: np.ndarray
@@ -474,6 +805,25 @@ def _pairs(
 
     `along` is the way from one to the other along the line, for a segment of the same line. On a
     closed line it is the shorter of the two ways.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Sample points, (n, 2), from `mesh.sizing._samples`.
+    line : np.ndarray
+        Index of the line of each sample, from `mesh.sizing._samples`.
+    arc : np.ndarray
+        Arc length of each sample along its line, from `mesh.sizing._samples`.
+    segment : np.ndarray
+        Index of the segment paired with each sample, from a spatial tree query. Set in
+        `mesh.sizing.gap_terms`.
+    segments : _Segments
+        Segments of all the lines, from `mesh.sizing._segments`.
+
+    Returns
+    -------
+    _Pairs
+        One row per pair.
     """
     start = segments.start[segment]
     step = segments.end[segment] - start
@@ -496,10 +846,37 @@ def _touching_places(lines: Sequence, touch: float) -> Callable:
     """A function that gives where two lines touch, None when they are more than `touch` m apart.
 
     Each pair of lines is worked out once.
+
+    Parameters
+    ----------
+    lines : Sequence
+        Lines to test two by two (shapely), from `mesh.sizing._distinct`.
+    touch : float
+        Distance in m under which two lines touch. Set in `mesh.sizing.line_gap_terms`.
+
+    Returns
+    -------
+    Callable
+        Function of two line indices.
     """
     places: dict[tuple[int, int], object] = {}
 
     def place(first: int, second: int):
+        """Give the place where two lines touch.
+
+        Parameters
+        ----------
+        first : int
+            Index of one line.
+        second : int
+            Index of the other line.
+
+        Returns
+        -------
+        object
+            Part of the line of lower index within `touch` of the other, None when they do not
+            touch.
+        """
         key = (min(first, second), max(first, second))
         if key not in places:
             one, two = (lines[index] for index in key)
@@ -522,6 +899,27 @@ def _across(
     junction, where there is no gap. They count only when the way along the lines is more than
     `detour` times the straight distance. On two lines, that way goes straight to the place
     where they touch, then straight to the other point. The chord must also stay in the domain (`room`).
+
+    Parameters
+    ----------
+    pairs : _Pairs
+        Sample and segment pairs, from `mesh.sizing._pairs`.
+    sample : np.ndarray
+        Index of the sample of each pair. Set in `mesh.sizing.gap_terms`.
+    touch : float
+        Distance in m under which two points or lines touch. Set in `mesh.sizing.line_gap_terms`.
+    place_of : Callable
+        Function that gives where two lines touch, from `mesh.sizing._touching_places`.
+    room : shapely geometry
+        Domain widened by `touch`, which must cover each chord. Set in `mesh.sizing.gap_terms`.
+    detour : float
+        Ratio of the way along the lines to the straight distance above which a pair counts, from
+        `[mesh.gaps]`.
+
+    Returns
+    -------
+    np.ndarray
+        Indices of the rows of `pairs` kept.
     """
     import shapely
 
@@ -556,7 +954,20 @@ def _across(
 
 
 def gap_notes(terms: Sequence[SizeTerm], gap_cells: float) -> tuple[str, ...]:
-    """One note when the size follows a gap: at how many points, down to which size."""
+    """One note when the size follows a gap: at how many points, down to which size.
+
+    Parameters
+    ----------
+    terms : Sequence[SizeTerm]
+        Gap terms, from `mesh.sizing.line_gap_terms`.
+    gap_cells : float
+        Number of cells kept across a gap, from `[mesh]` gap_cells.
+
+    Returns
+    -------
+    tuple[str, ...]
+        One note, or an empty tuple without terms.
+    """
     import shapely
 
     if not terms:
@@ -578,7 +989,17 @@ MM_PER_DAY_PER_M_PER_S = 1000.0 * 86400.0
 
 @dataclass(frozen=True)
 class ZoneRegion:
-    """A region meshed at `cell_size_m`, the size ramping back over `ramp_m` outside it."""
+    """A region meshed at `cell_size_m`, the size ramping back over `ramp_m` outside it.
+
+    Parameters
+    ----------
+    region : object
+        Shapely geometry or `PixelRegion` of the zone.
+    cell_size_m : float
+        Cell size inside the region, in m.
+    ramp_m : float
+        Distance over which the size grows back outside it, in m.
+    """
 
     region: object  # shapely geometry or PixelRegion
     cell_size_m: float
@@ -587,7 +1008,21 @@ class ZoneRegion:
 
 @dataclass(frozen=True, eq=False)
 class RunField:
-    """The extremes over time of one field of an earlier run, per cell of its mesh."""
+    """The extremes over time of one field of an earlier run, per cell of its mesh.
+
+    Parameters
+    ----------
+    run : str
+        Name of the earlier run.
+    vertices : np.ndarray
+        Node coordinates of the mesh of that run, from `Run.grid`.
+    cells : np.ndarray
+        Node indices of each cell of that mesh, from `Run.grid`.
+    minimum : np.ndarray
+        Least value over time per cell, in m for the water table depth, in m/s for the seepage.
+    maximum : np.ndarray
+        Largest value over time per cell, in the unit of `minimum`.
+    """
 
     run: str
     vertices: np.ndarray
@@ -596,7 +1031,21 @@ class RunField:
     maximum: np.ndarray
 
     def passing(self, below: float | None, above: float | None) -> np.ndarray:
-        """The cells whose field went below `below`, or above `above`, at some time step."""
+        """The cells whose field went below `below`, or above `above`, at some time step.
+
+        Parameters
+        ----------
+        below : float | None
+            Threshold the field must go under, in the unit of the field, None to test `above`.
+        above : float | None
+            Threshold the field must exceed, in the unit of the field, read only when `below` is
+            None.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean per cell, False where the extreme is not finite.
+        """
         minimum = np.asarray(self.minimum, dtype=float).reshape(-1)
         maximum = np.asarray(self.maximum, dtype=float).reshape(-1)
         with np.errstate(invalid="ignore"):
@@ -617,6 +1066,27 @@ def refinement_regions(
     A `polygon` zone reads its vector layer, an `above_stream` zone the pixels of the DEM
     low above the traced rivers, a `run` zone the cells of the run where its field passes
     the threshold, outlined in polygons. Without a DEM an `above_stream` zone is left out.
+
+    Parameters
+    ----------
+    zones : Sequence[ZoneOptions]
+        Zones to draw, from `[[mesh.zones]]`.
+    grid : RasterGrid
+        DEM grid of the site, from `pipeline.mesh.raster_grid`.
+    dem : np.ndarray | None, optional
+        Elevations on the grid, row 0 at the north, from `Site.dem`, None to leave out
+        `above_stream` zones.
+    streams : Sequence | None, optional
+        Traced river lines, from `terrain.streams.river_trace`.
+    run_fields : Mapping[tuple[str, str], RunField] | None, optional
+        Fields of earlier runs keyed by (run name, field name), from `pipeline.mesh.run_field_of`.
+
+    Returns
+    -------
+    regions : tuple[ZoneRegion, ...]
+        One region per zone drawn.
+    notes : tuple[str, ...]
+        Notes of the zones.
     """
     regions: list[ZoneRegion] = []
     notes: list[str] = []
@@ -640,7 +1110,28 @@ def refinement_regions(
 
 
 def _polygon_zone(zone: ZoneOptions, grid: RasterGrid, width: float):
-    """The polygons of the layer of the zone. A line or a point is widened by `width` m."""
+    """The polygons of the layer of the zone. A line or a point is widened by `width` m.
+
+    Parameters
+    ----------
+    zone : ZoneOptions
+        Zone with a `polygon` layer, from `[[mesh.zones]]`.
+    grid : RasterGrid
+        DEM grid, whose CRS the layer is projected to, from `pipeline.mesh.raster_grid`.
+    width : float
+        Buffer in m applied to the points and lines of the layer. Set in
+        `mesh.sizing.refinement_regions`.
+
+    Returns
+    -------
+    tuple
+        The region as a shapely geometry, and the notes.
+
+    Raises
+    ------
+    MeshError
+        When the layer has no usable geometry or gives an empty region.
+    """
     import geopandas as gpd
     import shapely
 
@@ -675,7 +1166,24 @@ def _polygon_zone(zone: ZoneOptions, grid: RasterGrid, width: float):
 def _low_ground_zone(
     zone: ZoneOptions, height: np.ndarray, grid: RasterGrid
 ) -> tuple[PixelRegion, tuple[str, ...]]:
-    """The pixels less than `above_stream` m above the stream they drain to."""
+    """The pixels less than `above_stream` m above the stream they drain to.
+
+    Parameters
+    ----------
+    zone : ZoneOptions
+        Zone with `above_stream`, from `[[mesh.zones]]`.
+    height : np.ndarray
+        Height of each pixel above its stream in m, from `mesh.sizing._height_from_streams`.
+    grid : RasterGrid
+        DEM grid of the heights, from `pipeline.mesh.raster_grid`.
+
+    Returns
+    -------
+    region : PixelRegion
+        Selected pixels.
+    notes : tuple[str, ...]
+        A note when no pixel is selected, else empty.
+    """
     with np.errstate(invalid="ignore"):
         mask = np.isfinite(height) & (height < zone.above_stream)
     label = _zone_label(zone)
@@ -686,7 +1194,29 @@ def _low_ground_zone(
 def _height_from_streams(
     dem: np.ndarray, streams: Sequence | None, grid: RasterGrid, fill_rise: float
 ) -> np.ndarray:
-    """The height in m of each pixel above the stream it drains to, NaN where it reaches none."""
+    """The height in m of each pixel above the stream it drains to, NaN where it reaches none.
+
+    Parameters
+    ----------
+    dem : np.ndarray
+        Elevations on the grid, row 0 at the north, from `Site.dem`.
+    streams : Sequence | None
+        Traced river lines, from `terrain.streams.river_trace`.
+    grid : RasterGrid
+        DEM grid of the site, from `pipeline.mesh.raster_grid`.
+    fill_rise : float
+        Rise in m between two pixels of a filled hollow, from `[[mesh.zones]]` fill_rise.
+
+    Returns
+    -------
+    np.ndarray
+        Heights in m, (nrow, ncol).
+
+    Raises
+    ------
+    MeshError
+        When no river line is given.
+    """
     if not streams:
         raise MeshError(
             "[[mesh.zones]] above_stream measures the ground against the river network "
@@ -698,7 +1228,20 @@ def _height_from_streams(
 
 
 def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
-    """The pixels of `grid` the stream `lines` run through, row 0 at the north."""
+    """The pixels of `grid` the stream `lines` run through, row 0 at the north.
+
+    Parameters
+    ----------
+    lines : Sequence
+        Stream lines (shapely), in the CRS of the grid. Set in `pipeline.mesh.mesh_inputs`.
+    grid : RasterGrid
+        DEM grid to draw them on. From `pipeline.mesh.raster_grid`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array (nrow, ncol), True on the stream pixels.
+    """
     from rasterio.features import rasterize
 
     shapes = [(line, 1) for line in lines if not line.is_empty]
@@ -723,6 +1266,23 @@ def _run_zone(
     The minimum over time says whether the field ever went below `below`, the maximum
     whether it ever went above `above`, so the seepage front of a wet winter counts even
     when the run ends in a dry summer.
+
+    Parameters
+    ----------
+    zone : ZoneOptions
+        Zone with `run`, from `[[mesh.zones]]`.
+    run_fields : Mapping[tuple[str, str], RunField]
+        Fields of earlier runs keyed by (run name, field name), from `pipeline.mesh.run_field_of`.
+
+    Returns
+    -------
+    tuple
+        The union of the selected cells as a shapely geometry, and the notes.
+
+    Raises
+    ------
+    MeshError
+        When the run and field of the zone are not in `run_fields`.
     """
     import shapely
 
@@ -747,7 +1307,18 @@ def _run_zone(
 
 
 def _zone_label(zone: ZoneOptions) -> str:
-    """The zone in a few words, for a note of the plan."""
+    """The zone in a few words, for a note of the plan.
+
+    Parameters
+    ----------
+    zone : ZoneOptions
+        Zone with `above_stream` or `run`, from `[[mesh.zones]]`.
+
+    Returns
+    -------
+    str
+        Label, a seepage rate being shown in mm/d.
+    """
     if zone.above_stream is not None:
         return f"height above the stream below {zone.above_stream:g} m"
     side, value = ("below", zone.below) if zone.below is not None else ("above", zone.above)
@@ -761,7 +1332,21 @@ def _zone_label(zone: ZoneOptions) -> str:
 
 @dataclass(frozen=True)
 class LakeStructure:
-    """A hydraulic structure of a lake that the mesh refines around."""
+    """A hydraulic structure of a lake that the mesh refines around.
+
+    Parameters
+    ----------
+    kind : str
+        Type of structure, "cutoff_wall", "sill" or "dam_outlet".
+    name : str | None
+        Lake id, or the two ids of a sill, None for the outlet.
+    geometry : object
+        Shapely geometry of the structure.
+    size_m : float
+        Cell size asked on it, in m.
+    buffer_m : float
+        Distance over which it is refined, in m.
+    """
 
     kind: str
     name: str | None
@@ -786,6 +1371,22 @@ def lake_structures(
     A cutoff wall takes `dam_cell_size`. For each pair of lakes, the land between them (the sill)
     takes a share of the gap, so it holds a few cells, and `dam_cell_size` at most. The outlet takes a disk of
     `dam_cell_size`, unless a wall already refines it.
+
+    Parameters
+    ----------
+    walls : Mapping[str, object]
+        Cutoff wall line of each lake id, from `pipeline.mesh.structures_of`.
+    footprints : Mapping[str, object]
+        Polygon of each lake id, from `pipeline.mesh.structures_of`.
+    outlet : shapely Point or None
+        Declared outlet, from `[site]` outlet.
+    lake : LakesOptions | None
+        Lake refinement options, from `[mesh.lakes]`.
+
+    Returns
+    -------
+    tuple[LakeStructure, ...]
+        Walls, then sills, then the outlet disk.
     """
     if lake is None:
         return ()
@@ -826,7 +1427,26 @@ def sill_zone(
     sill_size: float,
     simplify: float = SillNumbers().simplify,
 ):
-    """The overlap of the two lakes dilated by `margin`, from simplified outlines."""
+    """The overlap of the two lakes dilated by `margin`, from simplified outlines.
+
+    Parameters
+    ----------
+    first : shapely geometry
+        Outline of one lake. Set in `mesh.sizing.lake_structures`.
+    second : shapely geometry
+        Outline of the other lake. Set in `mesh.sizing.lake_structures`.
+    margin : float
+        Distance in m by which each lake is widened. Set in `mesh.sizing.lake_structures`.
+    sill_size : float
+        Cell size on the sill, in m. Set in `mesh.sizing.lake_structures`.
+    simplify : float, optional
+        Simplification tolerance as a share of `sill_size`, from `[mesh.lakes.sill]`.
+
+    Returns
+    -------
+    shapely geometry
+        Refined zone, empty when the widened lakes do not overlap.
+    """
     tolerance = simplify * float(sill_size)
     dilated = [
         geometry.simplify(tolerance, preserve_topology=True).buffer(margin)
@@ -841,7 +1461,15 @@ def sill_zone(
 
 @dataclass(frozen=True)
 class FollowedShores:
-    """The lake outlines the mesh follows, one per lake, and a note per lake that moved."""
+    """The lake outlines the mesh follows, one per lake, and a note per lake that moved.
+
+    Parameters
+    ----------
+    polygons : tuple
+        Outline to follow, one per lake.
+    notes : tuple[str, ...]
+        One note per lake that moved.
+    """
 
     polygons: tuple
     notes: tuple[str, ...]
@@ -869,6 +1497,26 @@ def shore_rings(
 
     `size_at` maps points (k, 2) to the local cell size in m. `finest` is the finest
     size of the field: the shores are sampled every `sample` of it.
+
+    Parameters
+    ----------
+    lakes : Sequence
+        Lake polygons, from `mesh.linework.lake_shapes`.
+    size_at : Callable[[np.ndarray], np.ndarray]
+        Function giving the local cell size in m at points (k, 2).
+    finest : float
+        Finest size of the field, in m, from `mesh.sizing.build_size_field`.
+    barriers : Sequence, optional
+        Barrier lines, cutoff walls included, from `mesh.linework.barrier_shapes`.
+    rivers : Sequence, optional
+        River lines, from `terrain.streams.river_trace`.
+    numbers : ShoreNumbers, optional
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    FollowedShores
+        Outlines and notes.
     """
     import shapely
 
@@ -899,7 +1547,22 @@ def shore_rings(
 
 
 def _shore_size(lake, size_at: Callable[[np.ndarray], np.ndarray], step: float) -> float:
-    """The largest local cell size along the rings of `lake`, sampled every `step` m."""
+    """The largest local cell size along the rings of `lake`, sampled every `step` m.
+
+    Parameters
+    ----------
+    lake : shapely geometry
+        Lake outline. Set in `mesh.sizing.shore_rings`.
+    size_at : Callable[[np.ndarray], np.ndarray]
+        Function giving the local cell size in m at points (k, 2).
+    step : float
+        Distance between two samples of the shore, in m. Set in `mesh.sizing.shore_rings`.
+
+    Returns
+    -------
+    float
+        Largest size, in m.
+    """
     import shapely
 
     samples = []
@@ -911,7 +1574,26 @@ def _shore_size(lake, size_at: Callable[[np.ndarray], np.ndarray], step: float) 
 
 
 def _smoothed(lake, radius: float, barriers: Sequence, rivers, numbers: ShoreNumbers):
-    """One lake without what is narrower than twice `radius`, the river banks around it kept."""
+    """One lake without what is narrower than twice `radius`, the river banks around it kept.
+
+    Parameters
+    ----------
+    lake : shapely geometry
+        Lake outline, from `mesh.linework.lake_shapes`.
+    radius : float
+        Smoothing radius in m. Set in `mesh.sizing.shore_rings`.
+    barriers : Sequence
+        Barrier lines, from `mesh.linework.barrier_shapes`.
+    rivers : shapely geometry or None
+        River lines outside the lake. Set in `mesh.sizing.shore_rings`.
+    numbers : ShoreNumbers
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Smoothed outline, possibly empty.
+    """
     simple = lake.simplify(numbers.simplify * radius, preserve_topology=True)
     shaped = _opened(simple, radius, numbers)
     shaped = _opened(_closed(shaped, radius, numbers), radius, numbers)
@@ -925,19 +1607,66 @@ def _smoothed(lake, radius: float, barriers: Sequence, rivers, numbers: ShoreNum
 
 
 def _opened(geometry, radius: float, numbers: ShoreNumbers):
-    """Shrunk by `radius` then grown back: an arm narrower than twice `radius` goes."""
+    """Shrunk by `radius` then grown back: an arm narrower than twice `radius` goes.
+
+    Parameters
+    ----------
+    geometry : shapely geometry
+        Polygons to open.
+    radius : float
+        Buffer distance in m. Set in `mesh.sizing.shore_rings`.
+    numbers : ShoreNumbers
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Polygons left.
+    """
     eroded = geometry.buffer(-radius, quad_segs=numbers.arc_segments)
     return _polygonal(eroded.buffer(radius, quad_segs=numbers.arc_segments))
 
 
 def _closed(geometry, radius: float, numbers: ShoreNumbers):
-    """Grown by `radius` then shrunk back: a gap narrower than twice `radius` fills."""
+    """Grown by `radius` then shrunk back: a gap narrower than twice `radius` fills.
+
+    Parameters
+    ----------
+    geometry : shapely geometry
+        Polygons to close. Set in `mesh.sizing._smoothed`.
+    radius : float
+        Buffer distance in m. Set in `mesh.sizing.shore_rings`.
+    numbers : ShoreNumbers
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Polygons obtained.
+    """
     grown = geometry.buffer(radius, quad_segs=numbers.arc_segments)
     return _polygonal(grown.buffer(-radius, quad_segs=numbers.arc_segments))
 
 
 def _changes_that_count(lake, shaped, radius: float, smallest_change: float):
-    """The lake with only the changes of `shaped` larger than a rounded corner."""
+    """The lake with only the changes of `shaped` larger than a rounded corner.
+
+    Parameters
+    ----------
+    lake : shapely geometry
+        Original lake outline. Set in `mesh.sizing.shore_rings`.
+    shaped : shapely geometry
+        Smoothed outline. Set in `mesh.sizing._smoothed`.
+    radius : float
+        Smoothing radius in m. Set in `mesh.sizing.shore_rings`.
+    smallest_change : float
+        Area under which a change is ignored, in units of `radius` squared, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Outline with the large changes only.
+    """
     import shapely
 
     if shaped.is_empty:
@@ -952,7 +1681,22 @@ def _changes_that_count(lake, shaped, radius: float, smallest_change: float):
 
 
 def _parts_apart(geometry, radius: float, numbers: ShoreNumbers):
-    """The parts of a lake at least twice `radius` apart: the smaller part gives up the strip."""
+    """The parts of a lake at least twice `radius` apart: the smaller part gives up the strip.
+
+    Parameters
+    ----------
+    geometry : shapely geometry
+        Parts of one smoothed lake. Set in `mesh.sizing._smoothed`.
+    radius : float
+        Smoothing radius in m. Set in `mesh.sizing.shore_rings`.
+    numbers : ShoreNumbers
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Polygons whose parts are kept apart.
+    """
     import shapely
     from shapely.geometry import Polygon
 
@@ -977,7 +1721,26 @@ def _apart(
     radius: float,
     numbers: ShoreNumbers,
 ):
-    """The `later` lake without the strip closer than about a cell to the `earlier` one."""
+    """The `later` lake without the strip closer than about a cell to the `earlier` one.
+
+    Parameters
+    ----------
+    later : shapely geometry
+        Smoothed outline that gives up the strip. Set in `mesh.sizing.shore_rings`.
+    earlier : shapely geometry
+        Smoothed outline kept as it is. Set in `mesh.sizing.shore_rings`.
+    size_at : Callable[[np.ndarray], np.ndarray]
+        Function giving the local cell size in m at points (k, 2).
+    radius : float
+        Smoothing radius of the `later` lake, in m. Set in `mesh.sizing.shore_rings`.
+    numbers : ShoreNumbers
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Outline of the `later` lake.
+    """
     from shapely.ops import nearest_points
 
     if later.is_empty or earlier.is_empty:
@@ -992,7 +1755,26 @@ def _apart(
 
 
 def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence, numbers: ShoreNumbers):
-    """`shaped` with the outline of the lake itself, within `radius` of a wall laid on the shore."""
+    """`shaped` with the outline of the lake itself, within `radius` of a wall laid on the shore.
+
+    Parameters
+    ----------
+    shaped : shapely geometry
+        Smoothed outline. Set in `mesh.sizing._smoothed`.
+    lake : shapely geometry
+        Original lake outline. Set in `mesh.sizing.shore_rings`.
+    radius : float
+        Half-width in m of the band around the walls. Set in `mesh.sizing.shore_rings`.
+    barriers : Sequence
+        Barrier lines, from `mesh.linework.barrier_shapes`.
+    numbers : ShoreNumbers
+        Settings of the smoothing, from `[mesh.shores]`.
+
+    Returns
+    -------
+    shapely geometry
+        Outline with that of the lake near the walls.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -1016,7 +1798,20 @@ def _with_barrier_outline(shaped, lake, radius: float, barriers: Sequence, numbe
 
 
 def _without_crumbs(geometry, radius: float):
-    """The geometry without its parts and its holes smaller than the square of `radius`."""
+    """The geometry without its parts and its holes smaller than the square of `radius`.
+
+    Parameters
+    ----------
+    geometry : shapely geometry
+        Polygons to clean. From `mesh.sizing._opened` or set in `mesh.sizing._smoothed`.
+    radius : float
+        Length in m whose square is the least area kept. Set in `mesh.sizing.shore_rings`.
+
+    Returns
+    -------
+    shapely geometry
+        Polygons left, possibly empty.
+    """
     import shapely
     from shapely.geometry import Polygon
 
@@ -1031,7 +1826,18 @@ def _without_crumbs(geometry, radius: float):
 
 
 def _polygonal(geometry):
-    """The polygons of a geometry, without the lines and points an intersection can leave."""
+    """The polygons of a geometry, without the lines and points an intersection can leave.
+
+    Parameters
+    ----------
+    geometry : shapely geometry
+        Any geometry.
+
+    Returns
+    -------
+    shapely geometry
+        A Polygon or MultiPolygon, empty when there is no area.
+    """
     import shapely
     from shapely.geometry import MultiPolygon, Polygon
 

@@ -94,7 +94,20 @@ CROSSWALKS = {
 
 
 def pivot_of(code: str, crosswalk: dict[str, int]) -> int | None:
-    """The CCI class of `code`. OCS GE codes nest, so the longest key that starts it wins."""
+    """The CCI class of `code`. OCS GE codes nest, so the longest key that starts it wins.
+
+    Parameters
+    ----------
+    code : str
+        Class code of the land cover legend. Set in `data.landcover.curve_number_grid`.
+    crosswalk : dict[str, int]
+        Legend code to CCI class, from `data.landcover.crosswalk_of`.
+
+    Returns
+    -------
+    int | None
+        CCI class, 0 for a class left out, None when the code has no entry.
+    """
     if code in crosswalk:
         return crosswalk[code]
     if not code.startswith("CS"):
@@ -104,12 +117,41 @@ def pivot_of(code: str, crosswalk: dict[str, int]) -> int | None:
 
 
 def crosswalk_of(nomenclature: str, classes: dict[str, int]) -> dict[str, int]:
-    """The crosswalk of `nomenclature` with the rows of the section written over it."""
+    """The crosswalk of `nomenclature` with the rows of the section written over it.
+
+    Parameters
+    ----------
+    nomenclature : str
+        Legend of the land cover, a key of `CROSSWALKS`. Any other name starts empty.
+    classes : dict[str, int]
+        Rows that override the built-in ones, from the `classes` key of `[data.curve_number]`.
+
+    Returns
+    -------
+    dict[str, int]
+        Legend code to CCI class.
+    """
     return {**CROSSWALKS.get(nomenclature, {}), **classes}
 
 
 def coded(values: np.ndarray, nodata: Any) -> tuple[np.ndarray, list[str]]:
-    """The pixels of a class grid as indices into their distinct codes, -1 at nodata."""
+    """The pixels of a class grid as indices into their distinct codes, -1 at nodata.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Class grid of a land cover. From `data.landcover.worldcover_classes` or set in
+        `data.landcover.curve_number_land_cover.covers`.
+    nodata : Any
+        Value of the cells without class, None when every cell is valid.
+
+    Returns
+    -------
+    classes : np.ndarray
+        Index of each pixel in the codes, -1 at no-data.
+    labels : list[str]
+        Distinct codes as text.
+    """
     valid = np.ones(values.shape, dtype=bool) if nodata is None else values != nodata
     codes, inverse = np.unique(values[valid], return_inverse=True)
     classes = np.full(values.shape, -1, dtype=np.int64)
@@ -123,6 +165,27 @@ def soil_groups(
     """The column (0 for A to 3 for D) of each pixel of a grid, -1 where the group is unknown.
 
     A dual group of HYSOGs (A/D to D/D) is D, or its first letter when the soils are `drained`.
+
+    Parameters
+    ----------
+    shape : tuple[int, int]
+        Rows and columns of the grid. Set in `data.landcover._curve_map.build`.
+    transform : Affine
+        Affine transform of the grid. Set in `data.landcover._curve_map.build`.
+    crs : str
+        CRS of the grid. Set in `data.landcover._curve_map.build`.
+    hsg : str | None
+        One soil group, A to D, for every pixel, None to read the raster.
+    hsg_path : Path | None
+        HYSOGs250m raster, read when `hsg` is None.
+    drained : bool, optional
+        True to read a dual group (A/D to D/D) as its first letter instead of D. Set in
+        `data.landcover._curve_map.build`.
+
+    Returns
+    -------
+    np.ndarray
+        Column of each pixel, 0 (group A) to 3 (group D), -1 where unknown.
     """
     if hsg is not None:
         return np.full(shape, SOIL_GROUPS.index(hsg), dtype=np.int8)
@@ -152,6 +215,21 @@ def curve_numbers_of(path: Path | None) -> dict[int, tuple[float, float, float, 
 
     The file holds the columns cci, A, B, C, D. It replaces the whole table. A row with four
     empty cells gives a class no curve number, as water or snow.
+
+    Parameters
+    ----------
+    path : Path | None
+        CSV file with the columns cci, A, B, C, D, None for the built-in table.
+
+    Returns
+    -------
+    dict[int, tuple[float, float, float, float] | None]
+        Curve numbers of each CCI class for groups A to D, None for a class without one.
+
+    Raises
+    ------
+    DataError
+        When a column is missing or a row cannot be read.
     """
     if path is None:
         return CCI_CURVE_NUMBERS
@@ -186,7 +264,33 @@ def curve_numbers_of(path: Path | None) -> dict[int, tuple[float, float, float, 
 def curve_number_grid(
     classes, labels, crosswalk, groups, *, section: str, curve_numbers: dict = CCI_CURVE_NUMBERS
 ) -> np.ndarray:
-    """The curve number of each pixel, NODATA where its class or soil group gives none."""
+    """The curve number of each pixel, NODATA where its class or soil group gives none.
+
+    Parameters
+    ----------
+    classes : np.ndarray
+        Class index of each pixel, -1 at no-data. Set in `data.landcover._curve_map.build`.
+    labels : list[str]
+        Legend code of each class index. Set in `data.landcover._curve_map.build`.
+    crosswalk : dict[str, int]
+        Legend code to CCI class, from `data.landcover.crosswalk_of`.
+    groups : np.ndarray
+        Soil group column of each pixel, from `data.landcover.soil_groups`.
+    section : str
+        Table name written in the refusals.
+    curve_numbers : dict, optional
+        Curve numbers by CCI class, from `data.landcover.curve_numbers_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Curve number of each pixel, float32, -1 where class or soil group gives none.
+
+    Raises
+    ------
+    DataError
+        When a class of the area has no CCI class or no row in the table.
+    """
     counts = np.bincount(classes[classes >= 0], minlength=len(labels))
     pivots = [pivot_of(label, crosswalk) for label in labels]
     unmatched = [i for i, pivot in enumerate(pivots) if pivot is None and counts[i] > 0]
@@ -218,7 +322,20 @@ def curve_number_grid(
 
 
 def ratio_of(code: str, ratios: dict[str, float]) -> float | None:
-    """The ratio of cover `code`: the longest key that starts it, None when no key does."""
+    """The ratio of cover `code`: the longest key that starts it, None when no key does.
+
+    Parameters
+    ----------
+    code : str
+        Cover code of the OCS GE.
+    ratios : dict[str, float]
+        Ratio by cover code or start of code, from `[data.infiltration_ratio]`.
+
+    Returns
+    -------
+    float | None
+        Ratio of the longest key that starts the code, None when none does.
+    """
     keys = [key for key in ratios if code.startswith(key)]
     return ratios[max(keys, key=len)] if keys else None
 
@@ -231,13 +348,46 @@ BUILT_UP_CLASS = 50
 
 
 def ocsge_editions(listing: str, code: str) -> dict[int, str]:
-    """The OCS GE 2.0 editions of department `code` in the listing page, year to package."""
+    """The OCS GE 2.0 editions of department `code` in the listing page, year to package.
+
+    Parameters
+    ----------
+    listing : str
+        Text of the listing page of the download service.
+    code : str
+        Department code. Set in `data.landcover.department_archives`.
+
+    Returns
+    -------
+    dict[int, str]
+        Package name of each year.
+    """
     pattern = re.compile(rf"<title>(OCS-GE_2-0__GPKG_LAMB93_D{code}_(\d{{4}})-\d\d-\d\d)</title>")
     return {int(year): name for name, year in pattern.findall(listing)}
 
 
 def ocsge_edition(listing: str, code: str, year: int | None) -> str:
-    """The package of the latest edition of `code` not after `year`, or the latest."""
+    """The package of the latest edition of `code` not after `year`, or the latest.
+
+    Parameters
+    ----------
+    listing : str
+        Text of the listing page of the download service.
+    code : str
+        Department code. Set in `data.landcover.department_archives`.
+    year : int | None
+        Latest year accepted, None for the latest edition.
+
+    Returns
+    -------
+    str
+        Name of the package.
+
+    Raises
+    ------
+    DataError
+        When no edition exists up to this year.
+    """
     served = ocsge_editions(listing, code)
     held = [y for y in served if year is None or y <= year]
     if not held:
@@ -250,7 +400,18 @@ def ocsge_edition(listing: str, code: str, year: int | None) -> str:
 
 
 def editions_of(path: Path) -> str | None:
-    """The OCS GE editions a built map carries in its `ocsge_editions` tag, None when it has none."""
+    """The OCS GE editions a built map carries in its `ocsge_editions` tag, None when it has none.
+
+    Parameters
+    ----------
+    path : Path
+        Built map. Set in `data.landcover._land_source.wrap.run`.
+
+    Returns
+    -------
+    str | None
+        OCS GE package names of the tag, None without tag.
+    """
     import rasterio
 
     with rasterio.open(str(path)) as dataset:
@@ -258,7 +419,27 @@ def editions_of(path: Path) -> str | None:
 
 
 def cover_polygons(archive: Path, bbox, covers=None):
-    """The cover polygons of an archive inside `bbox`, EPSG:2154, with their `code_cs`."""
+    """The cover polygons of an archive inside `bbox`, EPSG:2154, with their `code_cs`.
+
+    Parameters
+    ----------
+    archive : Path
+        OCS GE archive of one department, from `data.landcover.department_archives`.
+    bbox : tuple
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154.
+    covers : tuple[str, ...] or None, optional
+        Cover codes kept, None keeps all.
+
+    Returns
+    -------
+    GeoDataFrame
+        Polygons with their `code_cs`, in EPSG:2154.
+
+    Raises
+    ------
+    DataError
+        When the archive holds no cover layer.
+    """
     import geopandas as gpd
     import py7zr
 
@@ -278,7 +459,31 @@ def cover_polygons(archive: Path, bbox, covers=None):
 
 
 def department_archives(call: Call, bbox, year: int | None, variable: str, source_name: str):
-    """The archive of each department `bbox` meets, downloaded once, and its edition name."""
+    """The archive of each department `bbox` meets, downloaded once, and its edition name.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    bbox : tuple
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154.
+    year : int | None
+        Latest edition accepted, None for the latest.
+    variable : str
+        Kind of data, used in the refusal of a frozen run.
+    source_name : str
+        Source name, used in the refusal of a frozen run.
+
+    Returns
+    -------
+    tuple
+        List of archive paths and list of their edition names.
+
+    Raises
+    ------
+    DataError
+        When no French department meets the box.
+    """
     from filelock import FileLock
 
     codes = france.departments_in_bbox(bbox)
@@ -314,7 +519,20 @@ def department_archives(call: Call, bbox, year: int | None, variable: str, sourc
 
 
 def ocsge_grid(bbox, pixel: float | None = None):
-    """The grid of `bbox` (EPSG:2154) at `pixel` metres: its transform, height and width."""
+    """The grid of `bbox` (EPSG:2154) at `pixel` metres: its transform, height and width.
+
+    Parameters
+    ----------
+    bbox : tuple
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154.
+    pixel : float | None, optional
+        Pixel size in m, the default of the `pixel` option when None.
+
+    Returns
+    -------
+    tuple
+        Affine transform, height and width, the origin snapped to a multiple of the pixel.
+    """
     from rasterio.transform import from_origin
 
     pixel = _OcsgePixel.model_fields["pixel"].default if pixel is None else pixel
@@ -326,7 +544,27 @@ def ocsge_grid(bbox, pixel: float | None = None):
 
 
 def write_grid(target: Path, grid, transform, crs: str, tags: dict | None = None) -> Path:
-    """Write one float32 band with its tags through a part file, and return `target`."""
+    """Write one float32 band with its tags through a part file, and return `target`.
+
+    Parameters
+    ----------
+    target : Path
+        GeoTIFF to write.
+    grid : np.ndarray
+        Values, (rows, columns).
+    transform : Affine
+        Affine transform of the grid.
+    crs : str
+        CRS of the grid.
+    tags : dict | None, optional
+        Tags written in the file, None for none. Set in `data.landcover._curve_map.build` or
+        `data.landcover.burn_map`.
+
+    Returns
+    -------
+    Path
+        `target`.
+    """
     import rasterio
 
     part = target.with_name(f".{target.name}.{os.getpid()}.part")
@@ -344,7 +582,29 @@ def write_grid(target: Path, grid, transform, crs: str, tags: dict | None = None
 def burn_map(
     target: Path, bbox, shapes, *, fill: float, editions: list[str], pixel: float | None = None
 ) -> Path:
-    """Burn `(geometry, value)` pairs on the grid of `bbox` (EPSG:2154) at `pixel` metres."""
+    """Burn `(geometry, value)` pairs on the grid of `bbox` (EPSG:2154) at `pixel` metres.
+
+    Parameters
+    ----------
+    target : Path
+        GeoTIFF to write.
+    bbox : tuple
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154.
+    shapes : iterable
+        Pairs (geometry, value) in EPSG:2154. Set in `data.landcover.impervious_ocsge.build` or
+        `data.landcover.infiltration_ratio_ocsge.build`.
+    fill : float
+        Value of the pixels outside every geometry.
+    editions : list[str]
+        OCS GE package names written in the tag, from `data.landcover.department_archives`.
+    pixel : float | None, optional
+        Pixel size in m, the default of the `pixel` option when None.
+
+    Returns
+    -------
+    Path
+        `target`.
+    """
     from rasterio.features import rasterize
 
     transform, height, width = ocsge_grid(bbox, pixel)
@@ -358,7 +618,18 @@ def burn_map(
 
 
 def worldcover_tiles(bbox) -> list[str]:
-    """The names of the 3x3 degree WorldCover tiles that meet `bbox` (lon/lat)."""
+    """The names of the 3x3 degree WorldCover tiles that meet `bbox` (lon/lat).
+
+    Parameters
+    ----------
+    bbox : tuple
+        Box (lon min, lat min, lon max, lat max) in degrees.
+
+    Returns
+    -------
+    list[str]
+        Tile names such as N48W003.
+    """
     names = []
     lat0 = math.floor(bbox[1] / TILE_DEGREES) * TILE_DEGREES
     lon0 = math.floor(bbox[0] / TILE_DEGREES) * TILE_DEGREES
@@ -371,14 +642,49 @@ def worldcover_tiles(bbox) -> list[str]:
 
 
 def worldcover_url(name: str, year: int, server: str | None = None) -> str:
-    """The URL of one WorldCover map tile of `year` in the store `server`."""
+    """The URL of one WorldCover map tile of `year` in the store `server`.
+
+    Parameters
+    ----------
+    name : str
+        Tile name, from `data.landcover.worldcover_tiles`.
+    year : int
+        Year of the map, 2020 or 2021.
+    server : str | None, optional
+        Address of the store, the default service address when None.
+
+    Returns
+    -------
+    str
+        URL of the map tile.
+    """
     server = http.ServiceAddresses().worldcover if server is None else server
     version = WORLDCOVER_VERSIONS[year]
     return f"{server}/{version}/{year}/map/ESA_WorldCover_10m_{year}_{version}_{name}_Map.tif"
 
 
 def worldcover_classes(call: Call, bbox, year: int):
-    """The class of each 10 m pixel of `bbox` (EPSG:4326), 0 where none, and its transform."""
+    """The class of each 10 m pixel of `bbox` (EPSG:4326), 0 where none, and its transform.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    bbox : tuple
+        Box (xmin, ymin, xmax, ymax) in EPSG:4326.
+    year : int
+        Year of the map, 2020 or 2021.
+
+    Returns
+    -------
+    tuple
+        Class grid, 0 where there is none, and its affine transform.
+
+    Raises
+    ------
+    DataError
+        When a tile cannot be read or no tile covers the box.
+    """
     import rasterio
     from rasterio.errors import RasterioIOError
     from rasterio.merge import merge
@@ -626,7 +932,31 @@ class InfiltrationRatioData(DataSection):
 
 
 def _box(request: Request, crs: str) -> tuple[float, float, float, float]:
-    """The box of the request in `crs`."""
+    """The box of the request in `crs`.
+
+    Parameters
+    ----------
+    request : Request
+        Request with its box and CRS.
+    crs : str
+        CRS wanted.
+
+    Returns
+    -------
+    xmin : float
+        West edge in `crs`.
+    ymin : float
+        South edge in `crs`.
+    xmax : float
+        East edge in `crs`.
+    ymax : float
+        North edge in `crs`.
+
+    Raises
+    ------
+    DataError
+        When the request carries no box.
+    """
     if request.bbox is None:
         raise DataError(
             f"{request.variable} builds a map over the box of the watershed, and the request "
@@ -645,7 +975,25 @@ def _box(request: Request, crs: str) -> tuple[float, float, float, float]:
 
 
 def _hsg_path(spec: Any, call: Call) -> Path | None:
-    """The absolute, bounds-checked path of the HYSOGs raster of the entry, or None."""
+    """The absolute, bounds-checked path of the HYSOGs raster of the entry, or None.
+
+    Parameters
+    ----------
+    spec : Any
+        Curve number entry, with `hsg_path`.
+    call : Call
+        Run context that gives the root and the bounds.
+
+    Returns
+    -------
+    Path | None
+        Absolute path of the raster, None when the entry has none.
+
+    Raises
+    ------
+    ConfigError
+        When the path is out of bounds.
+    """
     if spec.hsg_path is None:
         return None
     path = spec.hsg_path if spec.hsg_path.is_absolute() else call.root / spec.hsg_path
@@ -657,7 +1005,20 @@ def _hsg_path(spec: Any, call: Call) -> Path | None:
 
 
 def _digest(*parts: Any, hsg_path: Path | None = None) -> str:
-    """A short digest of what a map is built from, the soil group file by size and date."""
+    """A short digest of what a map is built from, the soil group file by size and date.
+
+    Parameters
+    ----------
+    *parts : Any
+        Values the map is built from, hashed through their repr.
+    hsg_path : Path | None, optional
+        Soil group file, hashed by path, size and date, None for none.
+
+    Returns
+    -------
+    str
+        First 12 hexadecimal digits of the SHA-256.
+    """
     stamp = None
     if hsg_path is not None and hsg_path.exists():
         stat = hsg_path.stat()
@@ -667,7 +1028,20 @@ def _digest(*parts: Any, hsg_path: Path | None = None) -> str:
 
 
 def _changed(spec: Any, *keys: str) -> list:
-    """The keys of an entry that are not at their default. They go in the name of a built map."""
+    """The keys of an entry that are not at their default. They go in the name of a built map.
+
+    Parameters
+    ----------
+    spec : Any
+        Source entry.
+    *keys : str
+        Field names to look at.
+
+    Returns
+    -------
+    list
+        Pairs (key, value) of the keys that differ from their default.
+    """
     fields = type(spec).model_fields
     return [
         (key, getattr(spec, key))
@@ -677,7 +1051,22 @@ def _changed(spec: Any, *keys: str) -> list:
 
 
 def _cover_digest(spec: Any, call: Call, *parts: Any) -> str:
-    """The digest of a curve number map: its cover `parts`, its soil groups and its table."""
+    """The digest of a curve number map: its cover `parts`, its soil groups and its table.
+
+    Parameters
+    ----------
+    spec : Any
+        Curve number entry built from a land cover.
+    call : Call
+        Run context that gives the root and the bounds.
+    *parts : Any
+        Values that describe the land cover.
+
+    Returns
+    -------
+    str
+        Short digest.
+    """
     table = spec.curve_number_table
     extra = _changed(spec, "dual_soil_groups")
     if table is not None:
@@ -686,7 +1075,28 @@ def _cover_digest(spec: Any, call: Call, *parts: Any) -> str:
 
 
 def _answer(variable: str, name: str, target: Path, call: Call, build, force: bool) -> Loaded:
-    """The map at `target`, built by `build(target)` when it is not there. Frozen: not built."""
+    """The map at `target`, built by `build(target)` when it is not there. Frozen: not built.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    name : str
+        Source name.
+    target : Path
+        Map file in the cache folder.
+    call : Call
+        Run context that gives the lock.
+    build : Callable
+        Function that writes the map at the path it is given.
+    force : bool
+        True to build again, from the `refresh` option.
+
+    Returns
+    -------
+    Loaded
+        The map read as a raster, with its file.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
     if force or not target.exists():
         reject_frozen(
@@ -703,6 +1113,17 @@ def _version_editions(variable: str, name: str, target: Path, call: Call) -> Non
     """The OCS GE editions of a map as the `product_version` of its sidecar, once built.
 
     A frozen run records again: it checks the pin, and the sidecar keeps its content.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    name : str
+        Source name.
+    target : Path
+        Built map. Set in `data.landcover._land_source.wrap.run`.
+    call : Call
+        Run context that gives the lock and the data root.
     """
     version = editions_of(target)
     if version is None:
@@ -721,9 +1142,36 @@ def _version_editions(variable: str, name: str, target: Path, call: Call) -> Non
 
 
 def _user_file(variable: str):
-    """The `file` source of one raster variable, and the read behind its `url` source."""
+    """The `file` source of one raster variable, and the read behind its `url` source.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data of the raster source.
+
+    Returns
+    -------
+    tuple
+        The registered `file` source and the plain read function behind the `url` source.
+    """
 
     def read(spec: Any, request: Request, call: Call) -> RasterLoaded:
+        """Read the raster of the file entry as a user raster.
+
+        Parameters
+        ----------
+        spec : Any
+            Source entry of the raster, a file or a URL already downloaded.
+        request : Request
+            Variable, cache folder, box, CRS, mask and period asked.
+        call : Call
+            Run context that gives the root.
+
+        Returns
+        -------
+        RasterLoaded
+            One raster with the digest of its file.
+        """
         return read_user_raster(variable, spec, call)
 
     return source(variable, "file", kind="files")(read), read
@@ -734,7 +1182,20 @@ LICENCE = {"ocsge": "etalab-2.0", "worldcover": "CC-BY-4.0"}
 
 
 def _land_source(variable: str, name: str):
-    """The decorator of one land cover source that builds its map from a cover."""
+    """The decorator of one land cover source that builds its map from a cover.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    name : str
+        Source name, which also gives the licence.
+
+    Returns
+    -------
+    Callable
+        Decorator of a source that builds its map from a land cover.
+    """
     sealing = source(
         variable,
         name,
@@ -745,10 +1206,38 @@ def _land_source(variable: str, name: str):
     )
 
     def wrap(fn):
+        """Register one map builder as a source.
+
+        Parameters
+        ----------
+        fn : Callable
+            Source function `fn(spec, request, call)`.
+
+        Returns
+        -------
+        Callable
+            Wrapped source function.
+        """
         sealed = sealing(fn)
 
         @functools.wraps(fn)
         def run(spec: Any, request: Request, call: Call) -> Loaded:
+            """Run the source and version its sidecar with the OCS GE editions.
+
+            Parameters
+            ----------
+            spec : Any
+                Source entry of the map.
+            request : Request
+                Variable, cache folder, box, CRS, mask and period asked.
+            call : Call
+                Bounds, lock, data root and stop flag of the run.
+
+            Returns
+            -------
+            Loaded
+                Answer of the source.
+            """
             loaded = sealed(spec, request, call)
             _version_editions(variable, name, loaded.files[0], call)
             return loaded
@@ -766,10 +1255,42 @@ infiltration_ratio_file, _read_infiltration_ratio = _user_file("infiltration_rat
 def _curve_map(
     name: str, legend: str, spec, request: Request, call: Call, target: Path, covers, tags=None
 ):
-    """The curve number map at `target` from `covers()`: classes, labels, transform, crs, tags."""
+    """The curve number map at `target` from `covers()`: classes, labels, transform, crs, tags.
+
+    Parameters
+    ----------
+    name : str
+        Source name.
+    legend : str
+        Legend of the land cover, a key of `CROSSWALKS` or "custom".
+    spec : CurveNumberLandCover, CurveNumberWorldcover or CurveNumberOcsge
+        Curve number entry.
+    request : Request
+        Request of the curve number.
+    call : Call
+        Run context that gives the root, the bounds and the lock.
+    target : Path
+        Map file in the cache folder.
+    covers : Callable
+        Function that returns classes, labels, transform, CRS and tags.
+    tags : dict or None, optional
+        Further tags of the file.
+
+    Returns
+    -------
+    Loaded
+        The curve number raster with its file.
+    """
     hsg_path = _hsg_path(spec, call)
 
     def build(path: Path) -> None:
+        """Compute the curve number grid and write it.
+
+        Parameters
+        ----------
+        path : Path
+            File to write.
+        """
         curve_numbers = curve_numbers_of(spec.curve_number_table)
         classes, labels, transform, crs, extra = covers()
         groups = soil_groups(
@@ -795,7 +1316,27 @@ def _curve_map(
 
 @_land_source("curve_number", "land_cover")
 def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: Call) -> Loaded:
-    """The curve number of the user's land cover raster over the box of the request."""
+    """The curve number of the user's land cover raster over the box of the request.
+
+    Parameters
+    ----------
+    spec : CurveNumberLandCover
+        `land_cover` entry of `[data.curve_number]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Curve number raster on the grid of the land cover.
+
+    Raises
+    ------
+    NotFoundError
+        When the land cover path is not a file.
+    """
     import rasterio
     from rasterio.warp import transform_bounds
     from rasterio.windows import from_bounds
@@ -809,6 +1350,13 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
     target = request.folder / f"curve_number_land_cover_{digest}.tif"
 
     def covers():
+        """Read the window of the land cover raster over the box.
+
+        Returns
+        -------
+        tuple
+            Class indices, labels, transform, CRS and empty tags.
+        """
         with rasterio.open(str(path)) as src:
             crs = str(src.crs) if src.crs else (spec.crs or "EPSG:2154")
             window = from_bounds(*transform_bounds("EPSG:4326", crs, *bbox), src.transform)
@@ -823,12 +1371,34 @@ def curve_number_land_cover(spec: CurveNumberLandCover, request: Request, call: 
 
 @_land_source("curve_number", "worldcover")
 def curve_number_worldcover(spec: CurveNumberWorldcover, request: Request, call: Call) -> Loaded:
-    """The curve number of ESA WorldCover over the box of the request."""
+    """The curve number of ESA WorldCover over the box of the request.
+
+    Parameters
+    ----------
+    spec : CurveNumberWorldcover
+        `worldcover` entry of `[data.curve_number]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Curve number raster in EPSG:4326.
+    """
     bbox = _box(request, "EPSG:4326")
     digest = _cover_digest(spec, call, bbox, spec.year)
     target = request.folder / f"curve_number_worldcover_{spec.year}_{digest}.tif"
 
     def covers():
+        """Read the WorldCover classes over the box.
+
+        Returns
+        -------
+        tuple
+            Class indices, labels, transform, CRS and empty tags.
+        """
         values, transform = worldcover_classes(call, bbox, spec.year)
         classes, labels = coded(values, 0)
         return classes, labels, transform, "EPSG:4326", {}
@@ -838,7 +1408,22 @@ def curve_number_worldcover(spec: CurveNumberWorldcover, request: Request, call:
 
 @_land_source("curve_number", "ocsge")
 def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> Loaded:
-    """The curve number of OCS GE over the box of the request, on its 10 m grid."""
+    """The curve number of OCS GE over the box of the request, on its 10 m grid.
+
+    Parameters
+    ----------
+    spec : CurveNumberOcsge
+        `ocsge` entry of `[data.curve_number]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Curve number raster in EPSG:2154.
+    """
     import pandas as pd
     from rasterio.features import rasterize
 
@@ -848,6 +1433,13 @@ def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> 
     editions: list[str] = []
 
     def covers():
+        """Rasterise the OCS GE cover polygons over the box.
+
+        Returns
+        -------
+        tuple
+            Class indices, labels, transform, CRS and the editions tag.
+        """
         archives, found = department_archives(call, bbox, spec.year, "curve_number", "ocsge")
         editions.extend(found)
         frame = pd.concat([cover_polygons(a, bbox) for a in archives])
@@ -867,7 +1459,22 @@ def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> 
 
 @_land_source("impervious", "ocsge")
 def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loaded:
-    """The sealed share of OCS GE: 1 on a sealed pixel, 0 elsewhere, at 10 m."""
+    """The sealed share of OCS GE: 1 on a sealed pixel, 0 elsewhere, at 10 m.
+
+    Parameters
+    ----------
+    spec : ImperviousOcsge
+        `ocsge` entry of `[data.impervious]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Raster of the sealed share in EPSG:2154.
+    """
     import pandas as pd
 
     bbox = _box(request, "EPSG:2154")
@@ -875,6 +1482,13 @@ def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loa
     target = request.folder / f"impervious_ocsge_{spec.year}_{digest}.tif"
 
     def build(path: Path) -> None:
+        """Draw the sealed polygons and write the map.
+
+        Parameters
+        ----------
+        path : Path
+            File to write.
+        """
         archives, editions = department_archives(call, bbox, spec.year, "impervious", "ocsge")
         sealed = pd.concat([cover_polygons(a, bbox, SEALED_COVERS) for a in archives])
         shapes = ((g, 1.0) for g in sealed.geometry)
@@ -885,11 +1499,33 @@ def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loa
 
 @_land_source("impervious", "worldcover")
 def impervious_worldcover(spec: ImperviousWorldcover, request: Request, call: Call) -> Loaded:
-    """The sealed share of WorldCover: its built-up class is 1, every other class 0."""
+    """The sealed share of WorldCover: its built-up class is 1, every other class 0.
+
+    Parameters
+    ----------
+    spec : ImperviousWorldcover
+        `worldcover` entry of `[data.impervious]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Raster of the sealed share in EPSG:4326, -1 where there is no class.
+    """
     bbox = _box(request, "EPSG:4326")
     target = request.folder / f"impervious_worldcover_{spec.year}_{_digest(bbox, spec.year)}.tif"
 
     def build(path: Path) -> None:
+        """Turn the built-up class into the sealed share and write it.
+
+        Parameters
+        ----------
+        path : Path
+            File to write.
+        """
         classes, transform = worldcover_classes(call, bbox, spec.year)
         sealed = np.where(classes == 0, -1.0, (classes == BUILT_UP_CLASS).astype("float32"))
         write_grid(path, sealed, transform, "EPSG:4326")
@@ -899,7 +1535,22 @@ def impervious_worldcover(spec: ImperviousWorldcover, request: Request, call: Ca
 
 @_land_source("infiltration_ratio", "ocsge")
 def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, call: Call) -> Loaded:
-    """The ratio of each OCS GE cover by its longest key. Sealed covers stay no data."""
+    """The ratio of each OCS GE cover by its longest key. Sealed covers stay no data.
+
+    Parameters
+    ----------
+    spec : InfiltrationRatioOcsge
+        `ocsge` entry of `[data.infiltration_ratio]`, with its ratios.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Raster of the ratio in EPSG:2154, -1 on sealed or uncovered pixels.
+    """
     import pandas as pd
 
     bbox = _box(request, "EPSG:2154")
@@ -908,6 +1559,18 @@ def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, cal
     target = request.folder / f"infiltration_ratio_ocsge_{spec.year}_{digest}.tif"
 
     def build(path: Path) -> None:
+        """Draw the ratio of each cover polygon and write the map.
+
+        Parameters
+        ----------
+        path : Path
+            File to write.
+
+        Raises
+        ------
+        DataError
+            When a cover of the area has no ratio.
+        """
         archives, editions = department_archives(
             call, bbox, spec.year, "infiltration_ratio", "ocsge"
         )

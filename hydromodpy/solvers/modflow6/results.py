@@ -104,7 +104,25 @@ LEAVES_THE_REACH = {"downstream_flow", "ext_outflow", "to_mvr", "gw_exchange"}
 
 @dataclass(frozen=True)
 class Step:
-    """What MODFLOW 6 computed over one time step."""
+    """What MODFLOW 6 computed over one time step.
+
+    Parameters
+    ----------
+    kstp : int
+        Time step in the period, from 0.
+    kper : int
+        Stress period, from 0.
+    dt : float
+        Length of the step, in s.
+    time : float
+        End of the step, in s since the start of the run.
+    head : np.ndarray | None
+        Head of each cell, (nlay, n), in m, NaN where inactive, None when not read.
+    terms : dict[str, np.ndarray]
+        Flow of each budget term, (nlay, n), in m3/s, by term name.
+    others : dict[str, np.ndarray]
+        Other flows by name: face_flow (m,) in m3/s, saturation and discharge (nlay, n).
+    """
 
     kstp: int  # step in the period, from 0
     kper: int  # stress period, from 0
@@ -117,7 +135,23 @@ class Step:
 
 @dataclass(frozen=True)
 class PeriodMeans:
-    """The flows `average_periods` kept. `mean_of` opens one of them."""
+    """The flows `average_periods` kept. `mean_of` opens one of them.
+
+    Parameters
+    ----------
+    shapes : dict[str, tuple[int, ...]]
+        Shape of one period of each flow, by field name.
+    seconds : np.ndarray
+        Length of each kept period or step, (T,), in s.
+    kper : np.ndarray
+        Stress period of each, (T,), from 0.
+    step_ends : np.ndarray
+        End of every time step, (steps,), in s.
+    connections : np.ndarray
+        The two cells of each face flow, (m, 2), the smaller index first.
+    balance : list[tuple]
+        Rows (t, zone, term, inflow, outflow), flows in m3/s.
+    """
 
     shapes: dict[str, tuple[int, ...]]  # field -> shape of one period
     seconds: np.ndarray  # (T,) length of each kept period or step, s
@@ -140,6 +174,26 @@ def average_periods(
     connections. The balance adds the inflows and the outflows of the cells separately, over
     the domain and over the `catchment` cells, before the mean: a cell that stores then
     releases water in one period counts on both sides.
+
+    Parameters
+    ----------
+    steps : Iterable[Step]
+        Time steps of the run, in order. Set in `solvers.modflow6.flow.run`.
+    folder : Path
+        Folder of the simulation, where the folder `period_means` is made. From `Sim.folder`.
+    grb : Path
+        Binary grid file that MODFLOW 6 writes, for the order of its connections. Set in
+        `solvers.modflow6.flow.run`.
+    catchment : np.ndarray | None, optional
+        Cells of the catchment in a layer, None for no catchment zone in the balance. From
+        `model.descent.catchment_cells`.
+    every_step : bool, optional
+        True keeps each time step instead of each stress period. From `Sim.options`.
+
+    Returns
+    -------
+    PeriodMeans
+        Shapes, lengths, faces and balance of the kept means.
     """
     out = folder / MEANS_FOLDER
     out.mkdir(exist_ok=True)
@@ -192,13 +246,46 @@ def average_periods(
 
 
 def _balance_order(row: tuple[str, str]) -> tuple[bool, bool, str]:
-    """The domain before the catchment, the storage before the other terms, then by name."""
+    """The domain before the catchment, the storage before the other terms, then by name.
+
+    Parameters
+    ----------
+    row : tuple[str, str]
+        Zone and budget term.
+
+    Returns
+    -------
+    not_domain : bool
+        False for the domain, to sort it before the catchment.
+    not_storage : bool
+        False for a storage term, to sort it before the others.
+    term : str
+        Name of the term.
+    """
     zone, term = row
     return zone != "domain", not term.startswith("budget_storage"), term
 
 
 def mean_of(sim: Sim, name: str) -> np.ndarray:
-    """The period means (T, ...) of one flow, read from the disk when it is used."""
+    """The period means (T, ...) of one flow, read from the disk when it is used.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    name : str
+        Name of a flow held in the means.
+
+    Returns
+    -------
+    np.ndarray
+        Means of the flow, (T, ...), mapped from the disk, zeros when its shape is empty.
+
+    Raises
+    ------
+    SolverError
+        When the run does not hold the flow.
+    """
     means = sim.native["means"]
     if name not in means.shapes:
         raise SolverError(
@@ -214,14 +301,33 @@ def mean_of(sim: Sim, name: str) -> np.ndarray:
 
 
 def read_heads(sim: Sim) -> None:
-    """Put the saved heads, their times and their stamps in `sim.native`."""
+    """Put the saved heads, their times and their stamps in `sim.native`.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    """
     native = sim.native
     heads = saved_heads(sim.folder / f"{native['name']}.hds", *sim.model.column.botm.shape)
     native["heads"], native["times"], native["stamps"] = heads
 
 
 def grid_connections(grb: Path) -> tuple[np.ndarray, np.ndarray]:
-    """The connections of the grid in MODFLOW 6 order: row pointer `ia`, cell `ja`, from 0."""
+    """The connections of the grid in MODFLOW 6 order: row pointer `ia`, cell `ja`, from 0.
+
+    Parameters
+    ----------
+    grb : Path
+        Binary grid file that MODFLOW 6 writes. Set in `solvers.modflow6.flow.run`.
+
+    Returns
+    -------
+    ia : np.ndarray
+        Row pointer of the connections, from 0.
+    ja : np.ndarray
+        Cell of each connection, from 0.
+    """
     from flopy.mf6.utils import MfGrdFile
 
     grid = MfGrdFile(str(grb), verbose=False)
@@ -233,6 +339,20 @@ def connection_pairs(ia: np.ndarray, ja: np.ndarray) -> tuple[np.ndarray, np.nda
 
     MODFLOW 6 stores each face twice, once per cell, positive into the cell of the row. The
     slot kept is the one of row b, so the flow is positive from a to b.
+
+    Parameters
+    ----------
+    ia : np.ndarray
+        Row pointer of the connections, from `solvers.modflow6.results.grid_connections`.
+    ja : np.ndarray
+        Cell of each connection, from `solvers.modflow6.results.grid_connections`.
+
+    Returns
+    -------
+    pairs : np.ndarray
+        Cells (a, b) of each face with a < b, (m, 2).
+    slots : np.ndarray
+        Position of the flow of each face in FLOW-JA-FACE, positive from a to b.
     """
     row = np.repeat(np.arange(ia.size - 1), np.diff(ia))
     slots = np.flatnonzero(ja < row)
@@ -244,10 +364,37 @@ def connection_pairs(ia: np.ndarray, ja: np.ndarray) -> tuple[np.ndarray, np.nda
 
 
 def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Hand every result of a run to the store, or only the fields named in `keep`."""
+    """Hand every result of a run to the store, or only the fields named in `keep`.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    store : Store
+        Store of the run that receives the results.
+    keep : frozenset[str] | None, optional
+        Names of the fields to keep, None for all.
+
+    Raises
+    ------
+    SolverError
+        When the Sim did not run.
+    """
     import pandas as pd
 
     def kept(name: str) -> bool:
+        """Tell whether a field is stored.
+
+        Parameters
+        ----------
+        name : str
+            Name of a field.
+
+        Returns
+        -------
+        bool
+            True when `keep` is None or holds the name.
+        """
         return keep is None or name in keep
 
     model, native = sim.model, sim.native
@@ -334,7 +481,18 @@ def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
 
 
 def _stream_head_cells(model: Model) -> np.ndarray:
-    """The cells where a stream is a fixed head."""
+    """The cells where a stream is a fixed head.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run. From `Sim.model`.
+
+    Returns
+    -------
+    np.ndarray
+        Cell numbers, sorted.
+    """
     cells = [b.cells for b in model.boundaries if isinstance(b, FixedHead) and b.name == "stream"]
     return np.unique(np.concatenate(cells)) if cells else np.zeros(0, dtype=np.int64)
 
@@ -343,6 +501,16 @@ def tensor_angles(model: Model) -> dict[str, np.ndarray]:
     """The angles of the conductivity tensor that MODFLOW 6 takes, degrees.
 
     It wants the three of them as soon as the tensor is tilted; a missing one is zero.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Angles in degrees by name, the three of them when the tensor is tilted.
     """
     angles = {name: np.asarray(a, dtype=float) for name, a in (model.angles or {}).items()}
     if "angle2" in angles or "angle3" in angles:
@@ -352,7 +520,18 @@ def tensor_angles(model: Model) -> dict[str, np.ndarray]:
 
 
 def _model_fields(sim: Sim) -> dict[str, np.ndarray]:
-    """The mesh and the hydraulic properties the run used, per layer and cell, in SI."""
+    """The mesh and the hydraulic properties the run used, per layer and cell, in SI.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Arrays by field name, per layer and cell, in SI.
+    """
     model = sim.model
     top = np.asarray(model.column.top, dtype=np.float64).reshape(-1)
     botm = np.atleast_2d(np.asarray(model.column.botm, dtype=np.float64))
@@ -373,7 +552,20 @@ def _model_fields(sim: Sim) -> dict[str, np.ndarray]:
 
 
 def _run_metrics(sim: Sim, listing: Path) -> dict[str, float]:
-    """The water budget discrepancy of the listing and the share of the pumping obtained, %."""
+    """The water budget discrepancy of the listing and the share of the pumping obtained, %.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    listing : Path
+        Listing file of the simulation. Set in `solvers.modflow6.results.write`.
+
+    Returns
+    -------
+    dict[str, float]
+        Water budget discrepancies and share of the pumping obtained, in %, by check name.
+    """
     metrics = {}
     if found := listing_discrepancies(listing):
         metrics["water_budget_percent_discrepancy"] = found[-1]
@@ -388,6 +580,16 @@ def wells_pumped_percent(sim: Sim) -> float | None:
     """Volume the wells exchanged over the volume they asked for, %.
 
     MODFLOW 6 reduces a pumping rate when the cell gets dry. None without a well.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    float | None
+        Volume exchanged over volume asked, in %, None without a well or without a pumping.
     """
     wells, means = sim.model.wells, sim.native["means"]
     if not wells or "budget_well" not in means.shapes:
@@ -411,6 +613,25 @@ def listing_balance(listing: Path, step_ends: np.ndarray, saved_ends: np.ndarray
     """The water balance MODFLOW 6 prints at each step, averaged per kept period, m3/s.
 
     The listing prints its times with six digits, so the exact ends of the steps are given.
+
+    Parameters
+    ----------
+    listing : Path
+        Listing file of the simulation. Set in `solvers.modflow6.results.write`.
+    step_ends : np.ndarray
+        End of every time step, (steps,), in s, from `solvers.modflow6.results.average_periods`.
+    saved_ends : np.ndarray
+        End of each kept period, (T,), in s. From `Sim.native`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows of `mass_balance`, one per kept period, in m3/s.
+
+    Raises
+    ------
+    SolverError
+        When the listing has another number of budgets than there are time steps.
     """
     import flopy
     import pandas as pd
@@ -452,6 +673,28 @@ def on_saved_times(
 
     A step belongs to the first kept time at or after its end. A kept time that no step
     reaches means that the two outputs are not of the same run, so it is refused.
+
+    Parameters
+    ----------
+    step_ends : np.ndarray
+        End of every time step, (steps,), in s, increasing. From `Sim.native` or set in
+        `solvers.modflow6.results._observed`.
+    values : np.ndarray
+        Values of each step, (steps, k).
+    saved_ends : np.ndarray
+        End of each kept period, (T,), in s. From `Sim.native`.
+
+    Returns
+    -------
+    at_end : np.ndarray
+        Values of the last step of each kept period, (T, k).
+    means : np.ndarray
+        Mean over each kept period, weighted by the length of the steps, (T, k).
+
+    Raises
+    ------
+    SolverError
+        When the steps do not reach the kept times.
     """
     step_ends, saved_ends = np.asarray(step_ends, dtype=float), np.asarray(saved_ends, dtype=float)
     stops = np.searchsorted(step_ends, saved_ends * (1.0 + SAME_TIME), side="right")
@@ -474,7 +717,20 @@ def on_saved_times(
 
 
 def read_obs(path: Path) -> tuple[list[str], np.ndarray]:
-    """A binary observation file of MODFLOW 6: its column names, TIME first, and its rows."""
+    """A binary observation file of MODFLOW 6: its column names, TIME first, and its rows.
+
+    Parameters
+    ----------
+    path : Path
+        Binary observation file of MODFLOW 6. Set in `solvers.modflow6.results._observed`.
+
+    Returns
+    -------
+    header : list[str]
+        Column names in upper case, TIME first.
+    rows : np.ndarray
+        Values, (records, columns).
+    """
     from flopy.utils import Mf6Obs
 
     rows = Mf6Obs(str(path), isBinary=True).get_data()
@@ -487,6 +743,18 @@ def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
 
     A state is taken at the end of the period and a flow is averaged. A flow without
     observation is zero (a dry connection), a state without observation is NaN.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    package : str
+        "lakes" or "streams".
+
+    Returns
+    -------
+    list[tuple[dict, np.ndarray]]
+        Each observation entry with its values, (T,), empty when the run has no such package.
     """
     record = sim.native[package]
     if record is None:
@@ -503,7 +771,21 @@ def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
 
 
 def _series_table(series: dict[tuple[str, str], np.ndarray], dates: np.ndarray | None):
-    """The rows of `timeseries` for simulated series; a value without observation has none."""
+    """The rows of `timeseries` for simulated series; a value without observation has none.
+
+    Parameters
+    ----------
+    series : dict[tuple[str, str], np.ndarray]
+        Values (T,) by (station, variable). Set in `solvers.modflow6.results.write`.
+    dates : np.ndarray | None
+        End date of each period, (T,), None for an undated run. Set in
+        `solvers.modflow6.results.write`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows of `timeseries` with source "simulated", without the missing values.
+    """
     import pandas as pd
 
     n = next(iter(series.values())).size
@@ -523,7 +805,25 @@ def _series_table(series: dict[tuple[str, str], np.ndarray], dates: np.ndarray |
 
 
 def _exchange(zone: str, term: str, flow: np.ndarray):
-    """The rows of `budgets` for the exchange of a lake or a network with the aquifer."""
+    """The rows of `budgets` for the exchange of a lake or a network with the aquifer.
+
+    Parameters
+    ----------
+    zone : str
+        Zone of the rows, such as `lake:<id>` or `sfr:<name>`. Set in
+        `solvers.modflow6.results.write`.
+    term : str
+        Name of the budget term.
+    flow : np.ndarray
+        Exchange of each period, (T,), in m3/s. Its positive part is `flux_in`, its negative part
+        `flux_out`. From `solvers.modflow6.results.lake_series` or set in
+        `solvers.modflow6.results.write`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows of `budgets`.
+    """
     import pandas as pd
 
     return pd.DataFrame(
@@ -547,11 +847,33 @@ def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
     `aquifer_to_lake` is what the aquifer gives to the lake, summed over its connections, and
     `lake_bed_vertical_exchange` the part that crosses the bed. `cutoff_wall_flow` is the flow
     under or through the wall of the dam, from the lake side outwards, total and per 0-based layer.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    dict[tuple[str, str], np.ndarray]
+        Values (T,) by (station, variable), empty without a lake.
     """
     record = sim.native["lakes"] or {}
     series: dict[tuple[str, str], np.ndarray] = {}
 
     def add(station: str, variable: str, values: np.ndarray) -> None:
+        """Add values to the series of one station and variable.
+
+        Parameters
+        ----------
+        station : str
+            Station of the lake, `lake:<id>` or `lake:<id>:layer<n>`. Set in
+            `solvers.modflow6.results.lake_series`.
+        variable : str
+            Name of the series.
+        values : np.ndarray
+            Values to add, (T,). Set in `solvers.modflow6.results.lake_series`.
+        """
         series[station, variable] = series.get((station, variable), 0.0) + values
 
     for entry, values in _observed(sim, "lakes"):
@@ -583,7 +905,18 @@ def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
 
 
 def final_lake_stages(sim: Sim) -> dict[str, float]:
-    """The stage of each lake at the end of the run, m."""
+    """The stage of each lake at the end of the run, m.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    dict[str, float]
+        Stage of each lake at the end of the run, in m, by lake id.
+    """
     return {
         entry["lake_id"]: float(values[-1])
         for entry, values in _observed(sim, "lakes")
@@ -598,6 +931,16 @@ def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
     """The observations of each reach, (station, variable) -> (T,), station `<network>:<n>`.
 
     n counts from 0. `aquifer_to_stream` is positive when the aquifer feeds the reach.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    dict[tuple[str, str], np.ndarray]
+        Values (T,) by (station, variable), empty without a river.
     """
     return {
         (
@@ -609,7 +952,18 @@ def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
 
 
 def _reach_table(sim: Sim):
-    """The geometry of each reach as MODFLOW 6 received it; reaches and layers count from 0."""
+    """The geometry of each reach as MODFLOW 6 received it; reaches and layers count from 0.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows of `stream_reaches`.
+    """
     import pandas as pd
 
     record = sim.native["streams"]
@@ -629,7 +983,18 @@ def _reach_table(sim: Sim):
 
 
 def final_reach_stages(sim: Sim) -> dict[str, float]:
-    """The stage of each reach at the end of the run, m, the top of its bed when it is dry."""
+    """The stage of each reach at the end of the run, m, the top of its bed when it is dry.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    dict[str, float]
+        Stage of each reach at the end of the run, in m, by id `<network>:<n>`.
+    """
     beds = [float(bed) for river in sim.model.rivers for bed in river.rtp]
     ends = {
         f"{entry['network_id']}:{entry['reach']}": float(values[-1])
@@ -646,11 +1011,44 @@ def final_reach_stages(sim: Sim) -> dict[str, float]:
 
 
 def observe(sim: Sim, requests: Iterable[Request]) -> dict[str, np.ndarray]:
-    """The series of each request, by its id: heads in m, flows in m3/s."""
+    """The series of each request, by its id: heads in m, flows in m3/s.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    requests : Iterable[Request]
+        Quantities asked of the run.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Series of each request, by its id.
+    """
     return {request.id: _observation(sim, request) for request in requests}
 
 
 def _observation(sim: Sim, request: Request) -> np.ndarray:
+    """Read the series of one request from a solved run.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    request : Request
+        Quantity asked, with its support and its times. Set in `solvers.modflow6.results.observe`.
+
+    Returns
+    -------
+    np.ndarray
+        Values at the asked times.
+
+    Raises
+    ------
+    SolverError
+        When the cell is missing or outside the mesh, the run does not hold the quantity or MODFLOW
+        6 cannot observe it on this support.
+    """
     times = {"all": slice(None), "last": slice(-1, None)}
     at = times[request.times] if isinstance(request.times, str) else list(request.times)
     name, support = request.name, request.support
@@ -687,12 +1085,44 @@ def _observation(sim: Sim, request: Request) -> np.ndarray:
 
 
 def _reach_station(sim: Sim, key: str) -> str:
-    """The station of a reach given as `<network>:<n>` or `<n>`."""
+    """The station of a reach given as `<network>:<n>` or `<n>`.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    key : str
+        Reach given as `<network>:<n>` or `<n>`. Set in `solvers.modflow6.results.observe`.
+
+    Returns
+    -------
+    str
+        Station `<network>:<n>`.
+    """
     return key if ":" in key or not sim.model.rivers else f"{sim.model.rivers[0].name}:{key}"
 
 
 def _flat_cell(sim: Sim, cell: tuple[int, int, int]) -> int:
-    """The index in its layer of a cell (layer, row, col); row is 0 on a mesh without rows."""
+    """The index in its layer of a cell (layer, row, col); row is 0 on a mesh without rows.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    cell : tuple[int, int, int]
+        Cell (layer, row, col), row 0 on a mesh without rows. Set in
+        `solvers.modflow6.results.observe`.
+
+    Returns
+    -------
+    int
+        Index of the cell in its layer.
+
+    Raises
+    ------
+    SolverError
+        When the cell is outside the mesh.
+    """
     _, row, col = cell
     nrow, ncol = sim.model.grid.shape or (1, sim.model.grid.n_cells)
     if not (0 <= row < nrow and 0 <= col < ncol):
@@ -709,6 +1139,20 @@ def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
 
     A point outside the mesh takes the nearest cell within one cell width, because a station
     on the edge of the catchment often falls just out. None farther.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    x : float
+        Coordinate of the point in the CRS of the mesh.
+    y : float
+        Coordinate of the point in the CRS of the mesh.
+
+    Returns
+    -------
+    tuple[int, int, int] | None
+        Cell (layer, row, col), None when the point is farther than one cell width from the mesh.
     """
     import shapely
     from scipy.spatial import cKDTree
@@ -726,7 +1170,22 @@ def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
 
 
 def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
-    """The top active layer of the column (row, col), None outside the mesh."""
+    """The top active layer of the column (row, col), None outside the mesh.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    row : int
+        Row of the column, 0 on a mesh without rows.
+    col : int
+        Column, or cell number on a mesh without rows.
+
+    Returns
+    -------
+    int | None
+        Top active layer, 0 for an inactive column, None outside the mesh.
+    """
     nrow, ncol = sim.model.grid.shape or (1, sim.model.grid.n_cells)
     if not (0 <= row < nrow and 0 <= col < ncol):
         return None

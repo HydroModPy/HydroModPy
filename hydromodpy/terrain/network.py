@@ -76,6 +76,15 @@ class SimulatedNetwork:
 
     `seepage` holds cells releasing strictly more than `threshold_m3_s` (m3/s); `network` is
     its downslope closure on the receiver graph.
+
+    Parameters
+    ----------
+    seepage : np.ndarray
+        Boolean mask of the cells that release more than the threshold.
+    network : np.ndarray
+        Downslope closure of `seepage` on the receiver graph.
+    threshold_m3_s : np.ndarray
+        Release threshold of each cell, in m3/s.
     """
 
     seepage: np.ndarray
@@ -106,6 +115,26 @@ def specific_seepage_threshold(
 
     Scaling by cell area keeps the physical threshold invariant under mesh refinement.
     ``ratio = 0`` gives the purely geometric criterion (any positive release seeds a stream).
+
+    Parameters
+    ----------
+    cell_area_m2 : np.ndarray
+        Area of each cell, in m2. From `PreparedNetwork.geometry` or set in
+        `terrain.network.build_network_geometry`.
+    mean_recharge_m_s : float
+        Mean basin recharge, in m/s.
+    ratio : float
+        Share of the recharge of a cell that its release must exceed, 0 for any positive release.
+
+    Returns
+    -------
+    np.ndarray
+        Threshold of each cell, in m3/s.
+
+    Raises
+    ------
+    TerrainError
+        When `ratio` is negative or the recharge is negative or not finite.
     """
     area = np.asarray(cell_area_m2, dtype=float).reshape(-1)
     if float(ratio) < 0.0:
@@ -126,6 +155,24 @@ def downstream_closure(metric: DownslopeMetric, mask: np.ndarray) -> np.ndarray:
 
     Computed by one unit-weight accumulation on the receiver graph; inactive cells return NaN
     from accumulation and stay False.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Downslope metric with the receiver graph.
+    mask : np.ndarray
+        Boolean mask of the source cells. Set in `terrain.network.build_network_geometry` or
+        `terrain.network.build_simulated_network`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the active cells reached downslope, sources included.
+
+    Raises
+    ------
+    TerrainError
+        When the mask does not have one value per cell.
     """
     active = metric.graph.active
     seed = np.asarray(mask, dtype=bool).reshape(-1)
@@ -148,6 +195,27 @@ def build_simulated_network(
     `release_flux` has shape `(n_cells,)` or `(n_times, n_cells)`. For a stack, only the last
     row is read because a steady comparison evaluates a single state. The inequality
     `release_flux > threshold_m3_s` is strict.
+
+    Parameters
+    ----------
+    release_flux : np.ndarray
+        Release of each cell in m3/s, positive from aquifer to surface, (cells,) or (times, cells),
+        of which the last row is read. From `figures.networks._read_release` or set in
+        `runs.network.score_release`.
+    threshold_m3_s : np.ndarray
+        Release threshold of each cell in m3/s, from `terrain.network.specific_seepage_threshold`.
+    metric : DownslopeMetric
+        Downslope metric with the receiver graph.
+
+    Returns
+    -------
+    SimulatedNetwork
+        Seepage cells and their closed stream network.
+
+    Raises
+    ------
+    TerrainError
+        When the shape of the flux or of the threshold does not fit the mesh.
     """
     flux = np.asarray(release_flux, dtype=float)
     if flux.ndim == 2:
@@ -178,7 +246,15 @@ def build_simulated_network(
 
 @dataclass(frozen=True, slots=True)
 class ValidityLength:
-    """Upper bound `V` on `D_optim` (m) from Eq. 4 of Abherve et al. (2023) and its provenance."""
+    """Upper bound `V` on `D_optim` (m) from Eq. 4 of Abherve et al. (2023) and its provenance.
+
+    Parameters
+    ----------
+    length_m : float
+        Upper bound on `D_optim`, in m.
+    provenance : Literal['auto', 'declared_accuracy', 'user']
+        Way the bound was set.
+    """
 
     length_m: float
     provenance: Literal["auto", "declared_accuracy", "user"]
@@ -192,7 +268,24 @@ class ValidityLength:
 def resolve_validity_length(
     *, h_obs_m: float, accuracy_m: float | None = None, declared_m: float | None = None
 ) -> ValidityLength:
-    """Compute the validity length ``V = 2 * max(h_obs_m, accuracy_m)`` in m, or ``declared_m``."""
+    """Compute the validity length ``V = 2 * max(h_obs_m, accuracy_m)`` in m, or ``declared_m``.
+
+    Parameters
+    ----------
+    h_obs_m : float
+        Characteristic cell size along the mapped network, in m. From `NetworkGeometry.h_obs_m`.
+    accuracy_m : float | None, optional
+        Declared positional accuracy of the map in m, None when not declared. From
+        `NetworkGeometry.observed_position_accuracy_m`.
+    declared_m : float | None, optional
+        Validity length declared by the user in m, None to compute it. From
+        `PreparedNetwork.options` or set in `runs.network.prepare_network`.
+
+    Returns
+    -------
+    ValidityLength
+        Validity length and its provenance.
+    """
     if declared_m is not None:
         return ValidityLength(float(declared_m), "user")
     h_obs = float(h_obs_m)
@@ -205,12 +298,55 @@ def resolve_validity_length(
 class NetworkGeometry:
     """Trial-invariant quantities of the downslope-distance criterion on one mesh.
 
-    `catchment` is the scored support draining to `outlet` on `metric.graph`.
-    `catchment_mismatch` and `basin_mismatch` are area-weighted symmetric differences against
-    the delineated outline and basin polygon (dimensionless, NaN without a reference).
-    `distance_to_observed` seals the outlet into the target (m); `distance_to_observed_raw`
-    leaves it unsealed (m). `h_obs_m` is the median neighbour spacing along the mapped network
-    (m), and `heads` carries the `HeadTrace` when the map was drawn by the heads rule.
+    `catchment` is the scored support draining to `outlet` on `metric.graph`. `catchment_mismatch`
+    and `basin_mismatch` are area-weighted symmetric differences against the delineated outline and
+    basin polygon (dimensionless, NaN without a reference). `distance_to_observed` seals the outlet
+    into the target (m). `distance_to_observed_raw` leaves it unsealed (m). `h_obs_m` is the median
+    neighbour spacing along the mapped network (m), and `heads` carries the `HeadTrace` when the map
+    was drawn by the heads rule.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Downslope metric of the filled top.
+    observed : np.ndarray
+        Boolean mask of the mapped network on the cells.
+    outlet : int
+        Index of the outlet cell.
+    catchment : np.ndarray
+        Boolean mask of the scored support that drains to the outlet.
+    catchment_mismatch : float
+        Area of the difference from the delineated outline over its area.
+    distance_to_observed : np.ndarray
+        Downslope distance of each cell to the mapped network, open water and outlet, in m.
+    distance_to_observed_raw : np.ndarray
+        Same distance without the outlet as target, in m.
+    cell_area_m2 : np.ndarray
+        Area of each cell, in m2.
+    threshold_m3_s : np.ndarray
+        Release threshold of each cell, in m3/s.
+    mean_recharge_m_s : float
+        Mean basin recharge, in m/s.
+    saturation_cap_m : float
+        Longest descent to the outlet in the catchment, in m.
+    excluded : np.ndarray | None
+        Boolean mask of the open water cells, None without one.
+    alpha_obs_closure : float
+        Number of mapped cells over the number of cells of their downslope closure.
+    alpha_obs_closure_catchment : float
+        Same ratio inside the catchment.
+    frac_obs_outside_catchment : float
+        Share of the mapped cells outside the catchment.
+    frac_reachable_obs_raw : float
+        Share of the catchment cells whose descent meets the mapped network.
+    h_obs_m : float
+        Median neighbour spacing along the mapped network, in m.
+    observed_position_accuracy_m : float | None, optional
+        Declared positional accuracy of the map in m, None when not declared.
+    heads : HeadTrace | None, optional
+        Trace of the heads rule, None when the map was given as cells.
+    basin_mismatch : float
+        Area of the difference from the basin polygon over its area.
     """
 
     metric: DownslopeMetric
@@ -238,7 +374,21 @@ class NetworkGeometry:
 def geometry_validity_length(
     geometry: NetworkGeometry, declared_m: float | None = None
 ) -> ValidityLength:
-    """Return the validity length (m) for `geometry`, overriding with `declared_m` if set."""
+    """Return the validity length (m) for `geometry`, overriding with `declared_m` if set.
+
+    Parameters
+    ----------
+    geometry : NetworkGeometry
+        Comparison geometry, from `terrain.network.build_network_geometry`.
+    declared_m : float | None, optional
+        Validity length in m that replaces the computed one, None to keep it. From
+        `PreparedNetwork.options` or set in `runs.network.prepare_network`.
+
+    Returns
+    -------
+    ValidityLength
+        Validity length and its provenance.
+    """
     return resolve_validity_length(
         h_obs_m=geometry.h_obs_m,
         accuracy_m=geometry.observed_position_accuracy_m,
@@ -256,6 +406,26 @@ def neighbour_spacing_m(
 
     When `touching` is given, keep pairs where at least one cell is in `touching`, because
     consecutive cells along a diagonal stream often share only a corner.
+
+    Parameters
+    ----------
+    cell_centroids : np.ndarray
+        Centre (x, y) of each cell in m, from `Grid.centres`.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, padded.
+    touching : np.ndarray | None, optional
+        Boolean mask that keeps the pairs with at least one of its cells, None for all pairs. Set in
+        `terrain.network.observed_cell_size_m`.
+
+    Returns
+    -------
+    float
+        Median distance in m.
+
+    Raises
+    ------
+    TerrainError
+        When the mesh has no pair or no finite spacing to measure.
     """
     centres = np.asarray(cell_centroids, dtype=float)
     adjacency = cell_adjacency_from_face_connectivity(
@@ -291,6 +461,22 @@ def observed_cell_size_m(
 
     Evaluated on mapped cells so locally refined stream meshes use their stream-zone spacing;
     falls back to the catchment when no mapped cell falls inside it.
+
+    Parameters
+    ----------
+    cell_centroids : np.ndarray
+        Centre (x, y) of each cell in m, from `Grid.centres`.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, padded.
+    observed : np.ndarray
+        Boolean mask of the mapped cells. Set in `terrain.network.build_network_geometry`.
+    catchment : np.ndarray
+        Boolean mask of the catchment cells. From `terrain.network._outlet_and_catchment`.
+
+    Returns
+    -------
+    float
+        Median neighbour spacing in m.
     """
     mapped = np.asarray(observed, dtype=bool).reshape(-1) & np.asarray(
         catchment, dtype=bool
@@ -302,7 +488,23 @@ def observed_cell_size_m(
 def _catchment_mismatch(
     reference: np.ndarray | None, catchment: np.ndarray, areas_m2: np.ndarray
 ) -> float:
-    """Area ratio ``area(reference XOR catchment) / area(reference)``, NaN without a reference."""
+    """Area ratio ``area(reference XOR catchment) / area(reference)``, NaN without a reference.
+
+    Parameters
+    ----------
+    reference : np.ndarray | None
+        Boolean mask of the reference cells, None without one. From
+        `terrain.network._outlet_and_catchment` or set in `terrain.network.build_network_geometry`.
+    catchment : np.ndarray
+        Boolean mask of the scored cells. From `terrain.network._outlet_and_catchment`.
+    areas_m2 : np.ndarray
+        Area of each cell, in m2. Set in `terrain.network.build_network_geometry`.
+
+    Returns
+    -------
+    float
+        Area of the difference over the reference area, NaN without a reference.
+    """
     if reference is None:
         return float("nan")
     weights = np.where(np.isfinite(areas_m2), areas_m2, 0.0)
@@ -313,12 +515,38 @@ def _catchment_mismatch(
 
 
 def _on_active(cells: np.ndarray, active: np.ndarray) -> np.ndarray:
-    """Restrict a boolean cell mask to active cells of the routing graph."""
+    """Restrict a boolean cell mask to active cells of the routing graph.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Boolean mask over the cells.
+    active : np.ndarray
+        Boolean mask of the routing graph. From `DownhillGraph.active` or
+        `terrain.network._conditioned_receiver_graph`.
+
+    Returns
+    -------
+    np.ndarray
+        One-dimensional mask of the active cells in `cells`.
+    """
     return np.asarray(cells, dtype=bool).reshape(-1) & active
 
 
 def _require_mapped_cells(mask: np.ndarray) -> None:
-    """Refuse an empty mapped network on active cells."""
+    """Refuse an empty mapped network on active cells.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask of the mapped cells on the graph. Set in
+        `terrain.network.build_network_geometry`.
+
+    Raises
+    ------
+    TerrainError
+        When the mask is empty.
+    """
     if not np.any(mask):
         raise TerrainError(
             "mapped network lands on no active cell; check its geometry and mesh CRS",
@@ -337,6 +565,33 @@ def _conditioned_receiver_graph(
     """Priority-flood the model top from the active domain rim and build its receiver metric.
 
     Seeding the whole border lets buffer valleys drain out instead of filling up to a divide.
+
+    Parameters
+    ----------
+    surface : np.ndarray
+        Elevation of the model top of each cell. Set in `terrain.network.build_network_geometry`.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, padded.
+    cell_centroids : np.ndarray
+        Centre (x, y) of each cell, in m.
+    inactive_mask : np.ndarray | None
+        Boolean mask of the inactive cells, None to read them from the surface.
+    diagonal_neighbors : bool
+        Ask for neighbours that share a node, not only a face.
+    fill_rise : float
+        Rise added per step on a filled depression, from `DescentNumbers.fill_rise`.
+
+    Returns
+    -------
+    metric : DownslopeMetric
+        Downslope metric of the filled top.
+    adjacency : list[set[int]]
+        Neighbour set of each cell.
+
+    Raises
+    ------
+    TerrainError
+        When the mesh has no active boundary cell.
     """
     diagonal_neighbors = resolve_diagonal_neighbors(
         face_node_connectivity, n_cells=surface.size, requested=bool(diagonal_neighbors)
@@ -380,7 +635,39 @@ def _outlet_and_catchment(
     areas_m2: np.ndarray,
     snap_rings: int,
 ) -> tuple[np.ndarray | None, int, np.ndarray, np.ndarray]:
-    """Resolve the outlet cell and the catchment mask draining into it on `metric.graph`."""
+    """Resolve the outlet cell and the catchment mask draining into it on `metric.graph`.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Downslope metric of the filled top. From `terrain.network._conditioned_receiver_graph`.
+    delineated_catchment : np.ndarray | None
+        Boolean mask of the delineated catchment, None without one.
+    delineated_outlet_xy : tuple[float, float] | None
+        Point (x, y) of the delineated outlet, None without one.
+    adjacency : list[set[int]]
+        Neighbour set of each cell. From `terrain.network._conditioned_receiver_graph`.
+    areas_m2 : np.ndarray
+        Area of each cell, in m2. Set in `terrain.network.build_network_geometry`.
+    snap_rings : int
+        Rings of neighbours searched around the outlet point. From `DescentNumbers.snap_rings`.
+
+    Returns
+    -------
+    polygon : np.ndarray | None
+        Delineated catchment on the active cells, None without one.
+    outlet : int
+        Index of the outlet cell.
+    outlet_mask : np.ndarray
+        Boolean mask that holds the outlet only.
+    catchment : np.ndarray
+        Boolean mask of the cells that drain to the outlet.
+
+    Raises
+    ------
+    TerrainError
+        When the delineated catchment covers no active cell.
+    """
     active = metric.graph.active
     polygon = None
     if delineated_catchment is not None:
@@ -409,7 +696,27 @@ def _distances_to_mapped_network(
     excluded_mask: np.ndarray | None,
     outlet: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Downslope distance (m) to the mapped network plus open water, raw and outlet-sealed."""
+    """Downslope distance (m) to the mapped network plus open water, raw and outlet-sealed.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Downslope metric of the filled top. From `terrain.network._conditioned_receiver_graph`.
+    observed_mask : np.ndarray
+        Boolean mask of the mapped cells. Set in `terrain.network.build_network_geometry`.
+    excluded_mask : np.ndarray | None
+        Boolean mask of the open water cells, None without one. Set in
+        `terrain.network.build_network_geometry`.
+    outlet : int
+        Index of the outlet cell. From `terrain.network._outlet_and_catchment`.
+
+    Returns
+    -------
+    raw : np.ndarray
+        Distance in m to the mapped network or open water.
+    sealed : np.ndarray
+        Same distance with the outlet added to the target.
+    """
     target = observed_mask if excluded_mask is None else (observed_mask | excluded_mask)
     distance_raw = downslope_distance_to_mask(metric, target)
     sealed = target.copy()
@@ -424,7 +731,28 @@ def _closure_agreement(
     distance_raw: np.ndarray,
     excluded_mask: np.ndarray | None,
 ) -> dict[str, float]:
-    """Agreement `alpha_o = |O| / |closure(O)|` between the map and the flooded top surface."""
+    """Agreement `alpha_o = |O| / |closure(O)|` between the map and the flooded top surface.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Downslope metric of the filled top. From `terrain.network._conditioned_receiver_graph`.
+    observed_mask : np.ndarray
+        Boolean mask of the mapped cells. Set in `terrain.network.build_network_geometry`.
+    catchment : np.ndarray
+        Boolean mask of the catchment cells. From `terrain.network._outlet_and_catchment`.
+    distance_raw : np.ndarray
+        Distance in m to the mapped network or open water, from
+        `terrain.network._distances_to_mapped_network`.
+    excluded_mask : np.ndarray | None
+        Boolean mask of the open water cells, None without one. Set in
+        `terrain.network.build_network_geometry`.
+
+    Returns
+    -------
+    dict[str, float]
+        Closure ratios and shares by name.
+    """
     closure = downstream_closure(metric, observed_mask)
     alpha = float(observed_mask.sum() / closure.sum()) if closure.any() else float("nan")
     outside = float(np.mean(~catchment[observed_mask])) if observed_mask.any() else float("nan")
@@ -471,6 +799,51 @@ def build_network_geometry(
     `(HeadCandidates, HeadsSettings)` pair traced down the conditioned receiver graph).
     `topography` is in m, `cell_centroids` in m, `cell_area_m2` in m2, and `mean_recharge_m_s`
     in m/s. `excluded` marks open water bodies, kept in targets and excluded from supports.
+
+    Parameters
+    ----------
+    topography : np.ndarray
+        Elevation of the model top of each cell, in m.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, padded, from `Grid.cells`.
+    cell_centroids : np.ndarray
+        Centre (x, y) of each cell in m, from `Grid.centres`.
+    cell_area_m2 : np.ndarray
+        Area of each cell, in m2.
+    mean_recharge_m_s : float
+        Mean basin recharge, in m/s.
+    tau_specific_ratio : float
+        Share of the recharge of a cell that its release must exceed.
+    observed : np.ndarray | None, optional
+        Boolean mask of the mapped cells, None when `heads` is given.
+    heads : tuple[HeadCandidates, HeadsSettings] | None, optional
+        (candidates, settings) pair traced down the receiver graph, None when `observed` is given.
+    inactive_mask : np.ndarray | None, optional
+        Boolean mask of the inactive cells, None to read them from the surface.
+    excluded : np.ndarray | None, optional
+        Boolean mask of the open water cells, kept in the targets and excluded from the supports.
+    delineated_catchment : np.ndarray | None, optional
+        Boolean mask of the delineated catchment, None without one.
+    catchment_outline : np.ndarray | None, optional
+        Boolean mask the catchment mismatch is measured against, None for `delineated_catchment`.
+    delineated_outlet_xy : tuple[float, float] | None, optional
+        Point (x, y) of the delineated outlet, None without one.
+    diagonal_neighbors : bool, optional
+        Ask for neighbours that share a node, not only a face.
+    observed_position_accuracy_m : float | None, optional
+        Positional accuracy of the map in m, None when not declared.
+    descent : DescentNumbers, optional
+        Numbers of the descent, such as the fill rise and the snap rings.
+
+    Returns
+    -------
+    NetworkGeometry
+        Geometry of the comparison.
+
+    Raises
+    ------
+    TerrainError
+        When not exactly one of `observed` and `heads` is given, or the map lands on no active cell.
     """
     if (observed is None) == (heads is None):
         raise TerrainError(
@@ -543,7 +916,25 @@ def build_network_geometry(
 
 @dataclass(frozen=True, slots=True)
 class CriterionSupports:
-    """Scored catchment masks and the partition into valid, excess and missing stream cells."""
+    """Scored catchment masks and the partition into valid, excess and missing stream cells.
+
+    Parameters
+    ----------
+    keep : np.ndarray
+        Active catchment cells without open water.
+    support_so : np.ndarray
+        Simulated network cells in `keep`.
+    support_os : np.ndarray
+        Mapped cells in `keep`.
+    valid : np.ndarray
+        Simulated cells that are mapped.
+    excess : np.ndarray
+        Simulated cells that are not mapped.
+    missing : np.ndarray
+        Mapped cells that are not simulated.
+    seepage : np.ndarray
+        Seepage cells in `keep`.
+    """
 
     keep: np.ndarray
     support_so: np.ndarray
@@ -566,7 +957,22 @@ class CriterionSupports:
 def _keep_mask(
     catchment: np.ndarray, active: np.ndarray, excluded: np.ndarray | None
 ) -> np.ndarray:
-    """Active catchment cells minus open water bodies."""
+    """Active catchment cells minus open water bodies.
+
+    Parameters
+    ----------
+    catchment : np.ndarray
+        Boolean mask of the catchment cells.
+    active : np.ndarray
+        Boolean mask of the routing graph.
+    excluded : np.ndarray | None
+        Boolean mask of the open water cells, None without one.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the scored cells.
+    """
     keep = np.asarray(catchment, dtype=bool).reshape(-1) & np.asarray(active, dtype=bool).reshape(
         -1
     )
@@ -587,6 +993,25 @@ def criterion_supports(
 
     Open water leaves both supports because including lake cells in `D_so` would inject one
     zero per lake cell and shift the calibrated root with reservoir area.
+
+    Parameters
+    ----------
+    simulated : SimulatedNetwork
+        Simulated network, from `terrain.network.build_simulated_network` or
+        `terrain.network_extent.extent_network`.
+    observed : np.ndarray
+        Boolean mask of the mapped cells.
+    catchment : np.ndarray
+        Boolean mask of the catchment cells.
+    active : np.ndarray
+        Boolean mask of the routing graph.
+    excluded : np.ndarray | None, optional
+        Boolean mask of the open water cells, None without one.
+
+    Returns
+    -------
+    CriterionSupports
+        Scored masks and their three overlap classes.
     """
     observed_mask = np.asarray(observed, dtype=bool).reshape(-1)
     keep = _keep_mask(catchment, active, excluded)
@@ -605,7 +1030,17 @@ def criterion_supports(
 
 @dataclass(frozen=True, slots=True)
 class SeepageDistanceResult:
-    """Signed residual ``J_signed = D_so - D_os`` (m), status, and scalar trial components."""
+    """Signed residual ``J_signed = D_so - D_os`` (m), status, and scalar trial components.
+
+    Parameters
+    ----------
+    signed_gap : float
+        `D_so - D_os` in m, minus the saturation length for an empty simulated network.
+    status : Literal['ok', 'empty_network']
+        "ok", or "empty_network" when no simulated cell is scored.
+    components : dict[str, float]
+        Scalar figures of the trial by name.
+    """
 
     signed_gap: float
     status: Literal["ok", "empty_network"]
@@ -633,6 +1068,50 @@ def seepage_distance_cost(
     Distances and lengths are in m, areas in m2. `weighting` selects uniform cell weights
     (`'cell'`) or area weights (`'area'`). An empty simulated network returns
     ``signed_gap = -saturation_cap_m`` so root-finding brackets preserve their sign structure.
+
+    Parameters
+    ----------
+    simulated : SimulatedNetwork
+        Simulated network of the trial. From `terrain.network.build_simulated_network` or set in
+        `runs.network.score_release`.
+    observed : np.ndarray
+        Boolean mask of the mapped cells. From `NetworkGeometry.observed`.
+    outlet : int
+        Index of the outlet cell. From `NetworkGeometry.outlet`.
+    catchment : np.ndarray
+        Boolean mask of the catchment cells. From `NetworkGeometry.catchment`.
+    metric : DownslopeMetric
+        Downslope metric of the filled top. From `NetworkGeometry.metric`.
+    distance_to_observed : np.ndarray
+        Distance in m to the mapped network, open water and outlet. From
+        `NetworkGeometry.distance_to_observed`.
+    distance_to_observed_raw : np.ndarray
+        Same distance without the outlet as target, in m. From
+        `NetworkGeometry.distance_to_observed_raw`.
+    cell_area_m2 : np.ndarray
+        Area of each cell, in m2. From `NetworkGeometry.cell_area_m2`.
+    length_scale_m : float
+        Length that scales `r_optim`, the characteristic cell size `h_obs`, in m. From
+        `NetworkGeometry.h_obs_m`.
+    saturation_cap_m : float
+        Distance in m given to the unreachable cells. From `NetworkGeometry.saturation_cap_m`.
+    excluded : np.ndarray | None, optional
+        Boolean mask of the open water cells, None without one. From `NetworkGeometry.excluded`.
+    weighting : Weighting, optional
+        "cell" for uniform weights, "area" for area weights. From `PreparedNetwork.options`.
+    validity : ValidityLength | None, optional
+        Upper bound on `D_optim`, None for twice `length_scale_m`. From
+        `terrain.network.geometry_validity_length`.
+
+    Returns
+    -------
+    SeepageDistanceResult
+        Signed gap, status and components.
+
+    Raises
+    ------
+    TerrainError
+        When no mapped cell lies inside the catchment.
     """
     active = metric.graph.active
     observed_mask = np.asarray(observed, dtype=bool).reshape(-1)
@@ -717,7 +1196,26 @@ def score_on_geometry(
     weighting: Weighting = "cell",
     validity_length_m: float | None = None,
 ) -> SeepageDistanceResult:
-    """Score `simulated` against the mapped network stored in `geometry`."""
+    """Score `simulated` against the mapped network stored in `geometry`.
+
+    Parameters
+    ----------
+    simulated : SimulatedNetwork
+        Simulated network of the trial. From `terrain.network.build_simulated_network` or set in
+        `runs.network.score_release`.
+    geometry : NetworkGeometry
+        Comparison geometry, from `terrain.network.build_network_geometry`.
+    weighting : Weighting, optional
+        "cell" for uniform weights, "area" for area weights. From `PreparedNetwork.options`.
+    validity_length_m : float | None, optional
+        Validity length in m that replaces the computed one, None to keep it. From
+        `PreparedNetwork.options`.
+
+    Returns
+    -------
+    SeepageDistanceResult
+        Signed gap, status and components.
+    """
     return seepage_distance_cost(
         simulated=simulated,
         observed=geometry.observed,
@@ -740,11 +1238,36 @@ def weighted_pair(scored: SeepageDistanceResult, weight: float = 1.0) -> list[fl
 
     Reconstructing the first term from `D_os + signed_gap` keeps the pair consistent with
     `signed_gap = -L_cap` when the simulated network is empty (`D_so` is NaN).
+
+    Parameters
+    ----------
+    scored : SeepageDistanceResult
+        Result of one trial, from `terrain.network.score_on_geometry`.
+    weight : float, optional
+        Factor on both terms.
+
+    Returns
+    -------
+    list[float]
+        The two terms in m.
     """
     d_os = float(scored.components["D_os"])
     return [float(weight) * (d_os + float(scored.signed_gap)), float(weight) * d_os]
 
 
 def with_suffix(components: dict[str, float], suffix: str) -> dict[str, float]:
-    """Return a copy of `components` with `suffix` appended to each key."""
+    """Return a copy of `components` with `suffix` appended to each key.
+
+    Parameters
+    ----------
+    components : dict[str, float]
+        Figures of a trial by name.
+    suffix : str
+        Text added to each key.
+
+    Returns
+    -------
+    dict[str, float]
+        New dictionary with float values.
+    """
     return {f"{key}{suffix}": float(value) for key, value in components.items()}

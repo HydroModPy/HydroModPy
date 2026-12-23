@@ -277,6 +277,16 @@ def river_mask(model: Model) -> np.ndarray:
     The Model holds them as the cells of a `stream` fixed head and as the cells of the SFR
     reaches. When the run traced no reach and holds no stream head, the channel of the
     descent is the river.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+
+    Returns
+    -------
+    np.ndarray
+        True on the river cells, (n,) bool.
     """
     n = model.grid.n_cells
     mask = np.zeros(n, dtype=bool)
@@ -291,12 +301,43 @@ def river_mask(model: Model) -> np.ndarray:
 
 
 def active_planar(model: Model) -> np.ndarray:
-    """The cells with at least one active layer, (n,) bool."""
+    """The cells with at least one active layer, (n,) bool.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+
+    Returns
+    -------
+    np.ndarray
+        True on the cells with at least one active layer, (n,) bool.
+    """
     return (np.asarray(model.column.idomain) > 0).any(axis=0)
 
 
 def _upstream_mask(model: Model, active: np.ndarray, quantile: float) -> np.ndarray:
-    """The active cells whose ground is at or above the `quantile` of the active grounds."""
+    """The active cells whose ground is at or above the `quantile` of the active grounds.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    active : np.ndarray
+        True on the active cells, (n,) bool, from `solvers.modflow6.particles.active_planar`.
+    quantile : float
+        Quantile of the ground of the active cells, from 0 to 1.
+
+    Returns
+    -------
+    np.ndarray
+        True on the cells of the upstream zone, (n,) bool.
+
+    Raises
+    ------
+    SolverError
+        When no active cell has a finite ground elevation.
+    """
     ground = np.asarray(model.ground, dtype=float)
     valid = active & np.isfinite(ground)
     if not valid.any():
@@ -309,7 +350,27 @@ def _upstream_mask(model: Model, active: np.ndarray, quantile: float) -> np.ndar
 
 
 def _custom_cells(model: Model, cells: list[int], active: np.ndarray) -> np.ndarray:
-    """The cells `cells` lists, refused when they are not active cells."""
+    """The cells `cells` lists, refused when they are not active cells.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    cells : list[int]
+        Release cells, numbered from 0, from `cells` in `[transport.<label>]`.
+    active : np.ndarray
+        True on the active cells, (n,) bool, from `solvers.modflow6.particles.active_planar`.
+
+    Returns
+    -------
+    np.ndarray
+        Cell numbers, sorted and without duplicates.
+
+    Raises
+    ------
+    SolverError
+        When a cell is outside the mesh or has no active layer.
+    """
     ids = np.asarray(cells, dtype=np.int64)
     n = model.grid.n_cells
     outside = (ids < 0) | (ids >= n)
@@ -333,6 +394,21 @@ def spread_over(cells: np.ndarray, centres: np.ndarray, count: int) -> np.ndarra
 
     Each round takes the cell that has the largest distance to the ones already chosen, so
     the kept cells cover the zone instead of sitting in one corner of it.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Cells of the release zone. Set in `solvers.modflow6.particles.release_cells`.
+    centres : np.ndarray
+        Centres of all the cells of the mesh, indexed by cell number, from `Grid.centres`.
+    count : int
+        Number of cells to keep, the `max_particles` of `[transport.<label>]`.
+
+    Returns
+    -------
+    np.ndarray
+        The chosen cells, in the order they were picked. All of `cells` when it has no more than
+        `count`.
     """
     cells = np.asarray(cells, dtype=np.int64)
     if cells.size <= count:
@@ -348,7 +424,26 @@ def spread_over(cells: np.ndarray, centres: np.ndarray, count: int) -> np.ndarra
 
 
 def release_cells(model: Model, options: Options) -> np.ndarray:
-    """The cells the particles are released from, one particle per cell, in cell order."""
+    """The cells the particles are released from, one particle per cell, in cell order.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+
+    Returns
+    -------
+    np.ndarray
+        Release cells, int64.
+
+    Raises
+    ------
+    SolverError
+        When the zone selects no cell, a custom cell is not valid or no active cell has a ground for
+        the upstream zone.
+    """
     zone = options.release
     active = active_planar(model)
     rivers = river_mask(model)
@@ -390,6 +485,21 @@ def release_points(model: Model, cells: np.ndarray, local_z: float) -> list[tupl
     exception: PRT splits a cell into sub-triangles that all meet at the centre, and a point
     exactly there is on the edge of each of them, which MODFLOW 6.8.2 still refuses ("initial
     triangle not found"); the point then moves inside one sub-triangle.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    cells : np.ndarray
+        Release cells, from `solvers.modflow6.particles.release_cells`.
+    local_z : float
+        Release height in the water of the cell, 0 at the bottom and 1 at the water table, from
+        `[transport.<label>]`.
+
+    Returns
+    -------
+    list[tuple]
+        PRP rows (index, (layer, cell), x, y, local_z, name), one per release cell.
     """
     grid = model.grid
     centres = np.asarray(grid.centres, dtype=float)
@@ -422,6 +532,24 @@ def release_times_s(model: Model, options: Options) -> list[float]:
     Unset, one release at the start of the run. MODFLOW 6 takes a time that falls between two
     steps in both of them and releases the particle twice under one number, so a release after
     the start is moved by `release_delay`, inside the step that begins there.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+
+    Returns
+    -------
+    list[float]
+        Release times in s from the start of the run, sorted. A release after the start is moved by
+        `release_delay`.
+
+    Raises
+    ------
+    SolverError
+        When a release is at or after the end of the run.
     """
     if options.release_times is None:
         return [0.0]
@@ -444,6 +572,20 @@ def track_times_s(
 
     `track_times` wins over `track_time_step`, which spaces regular times from 0 to
     `stop_time`.
+
+    Parameters
+    ----------
+    track_times : list[float] | None
+        Times to write the positions at, in s, None when unset.
+    track_time_step : float | None
+        Spacing of regular times in s, used without `track_times`, None for no regular time.
+    stop_time : float | None
+        Last of the regular times in s, from the start of the run.
+
+    Returns
+    -------
+    list[float] | None
+        Sorted times in s, None to keep only the times of the solver.
     """
     if track_times is not None:
         return [float(t) for t in np.unique(track_times)]
@@ -461,14 +603,35 @@ def track_times_s(
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
-    """Refuse, before the flow is solved, a porosity, a zone or a release time PRT cannot take."""
+    """Refuse, before the flow is solved, a porosity, a zone or a release time PRT cannot take.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    label : str, optional
+        Name of the `[transport.<label>]` table, written in the refusals.
+    """
     transport.require_porosity(options.porosity, model, label)
     release_cells(model, options)
     release_times_s(model, options)
 
 
 def release_switches(options: Options) -> dict:
-    """The arguments of the PRP package the user asked for, MODFLOW 6 has its own for the others."""
+    """The arguments of the PRP package the user asked for, MODFLOW 6 has its own for the others.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+
+    Returns
+    -------
+    dict
+        Optional arguments of the PRP package of flopy, only those the user changed.
+    """
     found = {}
     if options.weak_sinks == "stop":
         found["stop_at_weak_sink"] = True
@@ -488,6 +651,25 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     [transport.<label>] table in the store. The PRT model gets the DISV of the flow, a MIP
     with the porosity, a PRP with the release points and times, an OC with the track files,
     an EMS solution and the GWF6-PRT6 exchange.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    call : Call
+        Bounds and working folder of this run.
+    upstream : tuple, optional
+        The one Sim of the solved flow.
+    label : str | None, optional
+        Name of the `[transport.<label>]` table, the name of the particles in the store. None writes
+        "particles".
+
+    Returns
+    -------
+    Sim
+        Sim of the tracking, its files written beside those of the flow.
     """
     (flow,) = upstream
     with coupled_transport.followed(flow, call, PRT_TAG) as (simulation, disv):
@@ -557,13 +739,43 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
 
 
 def run(sim: Sim, on_step=None) -> Sim:
-    """Solve the flow again with the PRT model in it, in the folder of the transport."""
+    """Solve the flow again with the PRT model in it, in the folder of the transport.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built tracking, from `solvers.modflow6.particles.build`.
+    on_step : Callable | None, optional
+        Not used.
+
+    Returns
+    -------
+    Sim
+        The same Sim, once solved.
+    """
     coupled_transport.play_both(sim)
     return sim
 
 
 def _particle_codes(iprp: np.ndarray, irpt: np.ndarray, trelease: np.ndarray) -> np.ndarray:
-    """The 0-based particle number of each row, one per (release point, particle, release time)."""
+    """The 0-based particle number of each row, one per (release point, particle, release time).
+
+    Parameters
+    ----------
+    iprp : np.ndarray
+        Release point number of each row of the track file. Set in
+        `solvers.modflow6.particles.read`.
+    irpt : np.ndarray
+        Particle number of each row within its release point. Set in
+        `solvers.modflow6.particles.read`.
+    trelease : np.ndarray
+        Release time of each row. Set in `solvers.modflow6.particles.read`.
+
+    Returns
+    -------
+    np.ndarray
+        Particle number of each row, from 0.
+    """
     key = np.stack([np.asarray(iprp), np.asarray(irpt), np.asarray(trelease, dtype=float)], axis=1)
     _, codes = np.unique(key, axis=0, return_inverse=True)
     return codes
@@ -574,6 +786,21 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
 
     The binary track file is read with NumPy, exact float64 and one pass; the CSV is read
     with pandas when the binary was not written. Times are in s from the start of the run.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved tracking, from `solvers.modflow6.particles.run`.
+    store : Store
+        Store of the run that receives the tracks.
+    keep : frozenset[str] | None, optional
+        Names of the outputs to keep, None for all. Nothing is read when it has no
+        `particle_tracks`.
+
+    Raises
+    ------
+    SolverError
+        When the run wrote no track file.
     """
     if keep is not None and not (set(keep) & set(WRITES)):
         return

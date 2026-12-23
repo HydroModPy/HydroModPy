@@ -20,7 +20,29 @@ _SOIL = "[model.soil]"
 
 
 def _unit_value(value: Any, kind: str, target_unit: str, example: str) -> float:
-    """Convert a unit-tagged text (or bare 0) into `target_unit`; refuse bare non-zero numbers."""
+    """Convert a unit-tagged text (or bare 0) into `target_unit`; refuse bare non-zero numbers.
+
+    Parameters
+    ----------
+    value : Any
+        Text with a unit, or bare 0.
+    kind : str
+        Kind of quantity, such as "length" or "time".
+    target_unit : str
+        Unit of the result.
+    example : str
+        Example written in the refusal.
+
+    Returns
+    -------
+    float
+        Value in `target_unit`.
+
+    Raises
+    ------
+    ValueError
+        When the value is a boolean, lacks a unit, is a non-zero bare number or is not finite.
+    """
     if isinstance(value, bool):
         raise ValueError(f'a boolean is not a quantity; write "{example}"')
     if isinstance(value, str):
@@ -43,17 +65,55 @@ def _unit_value(value: Any, kind: str, target_unit: str, example: str) -> float:
 
 
 def as_soil_depth(value: Any) -> float:
-    """Soil depth in mm from a text like `"100 mm"` or `"12 cm"`, or bare `0`."""
+    """Soil depth in mm from a text like `"100 mm"` or `"12 cm"`, or bare `0`.
+
+    Parameters
+    ----------
+    value : Any
+        Text with a length unit, or bare 0.
+
+    Returns
+    -------
+    float
+        Depth in mm.
+    """
     return _unit_value(value, "length", "mm", "100 mm")
 
 
 def as_soil_days(value: Any) -> float:
-    """Soil routing duration in days from a text like `"5 days"` or `"1 week"`, or bare `0`."""
+    """Soil routing duration in days from a text like `"5 days"` or `"1 week"`, or bare `0`.
+
+    Parameters
+    ----------
+    value : Any
+        Text with a time unit, or bare 0.
+
+    Returns
+    -------
+    float
+        Duration in days.
+    """
     return _unit_value(value, "time", "days", "5 days")
 
 
 def as_fraction(value: Any) -> float:
-    """Dimensionless fraction from a float or a percentage string like `"10 %"`."""
+    """Dimensionless fraction from a float or a percentage string like `"10 %"`.
+
+    Parameters
+    ----------
+    value : Any
+        Number or percentage string.
+
+    Returns
+    -------
+    float
+        Dimensionless fraction.
+
+    Raises
+    ------
+    ValueError
+        When the value is a boolean or not finite.
+    """
     if isinstance(value, bool):
         raise ValueError('a boolean is not a fraction; write a number or "10 %"')
     val = read_si(value, "fraction")
@@ -170,7 +230,18 @@ class SnowOptions(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """`true` is the default snowpack."""
+        """`true` is the default snowpack.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for the snow key.
+
+        Returns
+        -------
+        Any
+            An empty table for `true`, else `value`.
+        """
         return {} if value is True else value
 
 
@@ -454,12 +525,36 @@ class SoilOptions(Options):
 
 
 def has_soil(soil: SoilOptions | None) -> bool:
-    """Trait `soil`: true when the run declares `[model.soil]`."""
+    """Trait `soil`: true when the run declares `[model.soil]`.
+
+    Parameters
+    ----------
+    soil : SoilOptions | None
+        `[model.soil]`, None when not written.
+
+    Returns
+    -------
+    bool
+        True when the run declares it.
+    """
     return soil is not None
 
 
 def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(model, data) -> str | None:
-    """Refuse doubled forcing or missing weather beside `[model.soil]`."""
+    """Refuse doubled forcing or missing weather beside `[model.soil]`.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the forcing is complete and single.
+    """
     soil = model.soil
     if soil is None:
         return None
@@ -495,7 +590,18 @@ def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(model, data) -> str | N
 
 
 def refuse_a_soil_recharge_that_cannot_reach_the_streams(model) -> str | None:
-    """Refuse a lake without drainage-routed streams in soil mode."""
+    """Refuse a lake without drainage-routed streams in soil mode.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when lakes have their routed streams.
+    """
     if model.soil is None:
         return None
     if model.lakes and not model.streams:
@@ -507,7 +613,20 @@ def refuse_a_soil_recharge_that_cannot_reach_the_streams(model) -> str | None:
 
 
 def refuse_soil_precipitation_in_parts(model, data) -> str | None:
-    """Refuse precipitation that omits rain or snow in soil mode."""
+    """Refuse precipitation that omits rain or snow in soil mode.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when rain and snow are both read.
+    """
     if model.soil is None or data.precipitation is None:
         return None
     for src in data.precipitation.sources:
@@ -518,7 +637,20 @@ def refuse_soil_precipitation_in_parts(model, data) -> str | None:
 
 
 def refuse_a_soil_run_the_time_cannot_carry(model, run) -> str | None:
-    """Refuse missing dates, a run shorter than one year for spinup, or a steady first period."""
+    """Refuse missing dates, a run shorter than one year for spinup, or a steady first period.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    run : RunOptions
+        The `[run]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the period suits the soil balance.
+    """
     soil = model.soil
     if soil is None:
         return None
@@ -540,7 +672,20 @@ def refuse_a_soil_run_the_time_cannot_carry(model, run) -> str | None:
 
 
 def refuse_a_comparison_the_run_cannot_make(model, data) -> str | None:
-    """Refuse inconsistent `[model.recharge_estimates]` soil_methods, soil or compare_loaded."""
+    """Refuse inconsistent `[model.recharge_estimates]` soil_methods, soil or compare_loaded.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the comparison can be made.
+    """
     estimates = model.recharge_estimates
     if estimates is None:
         return None
@@ -559,7 +704,20 @@ def refuse_a_comparison_the_run_cannot_make(model, data) -> str | None:
 
 
 def refuse_a_soil_raster_without_the_soil(model, data) -> str | None:
-    """Refuse soil rasters declared when the run has no `[model.soil]`."""
+    """Refuse soil rasters declared when the run has no `[model.soil]`.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the soil rasters are read.
+    """
     if model.soil is not None:
         return None
     for family, section in (
@@ -574,7 +732,20 @@ def refuse_a_soil_raster_without_the_soil(model, data) -> str | None:
 
 
 def refuse_a_soil_value_its_map_replaces(model, data) -> str | None:
-    """Refuse a scalar soil option set beside the spatial raster that replaces it."""
+    """Refuse a scalar soil option set beside the spatial raster that replaces it.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when no value is given twice.
+    """
     soil = model.soil
     if soil is None:
         return None

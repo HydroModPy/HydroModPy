@@ -27,7 +27,25 @@ SAME_VALUE_DIGITS = 12
 
 @dataclass(frozen=True)
 class Parameter:
-    """One unknown: its bounds in SI, how the search walks between them, and where it starts."""
+    """One unknown: its bounds in SI, how the search walks between them, and where it starts.
+
+    Parameters
+    ----------
+    low : float
+        Low bound, SI.
+    high : float
+        High bound, SI.
+    scale : Literal['linear', 'log'], optional
+        Scale the search walks in, the value itself or its log10.
+    prior : Literal['uniform', 'normal'], optional
+        Law of the first points between the bounds, on the scale of the search.
+    start : float | None, optional
+        First value a local method tries, SI, the middle of the bounds when None.
+    unit : str, optional
+        Unit of the parameter.
+    deviations : float, optional
+        Standard deviations of a normal prior from its middle to a bound.
+    """
 
     low: float
     high: float
@@ -38,6 +56,13 @@ class Parameter:
     deviations: float = 3.0  # standard deviations of a normal prior from its middle to a bound
 
     def __post_init__(self) -> None:
+        """Refuse bounds or a start that make no search.
+
+        Raises
+        ------
+        ConfigError
+            When the bounds are not finite and ordered, not positive on log, or miss the start.
+        """
         if not (math.isfinite(self.low) and math.isfinite(self.high) and self.low < self.high):
             raise ConfigError(
                 f"the bounds [{self.low:g}, {self.high:g}] are not a low then a high value",
@@ -57,22 +82,57 @@ class Parameter:
             )
 
     def forward(self, value: float) -> float:
-        """The value on the scale of the search."""
+        """The value on the scale of the search.
+
+        Parameters
+        ----------
+        value : float
+            Value in SI.
+
+        Returns
+        -------
+        float
+            Value on the scale of the search.
+        """
         return math.log10(value) if self.scale == "log" else float(value)
 
     def back(self, position: float) -> float:
-        """The SI value of a position on the scale of the search, kept inside the bounds."""
+        """The SI value of a position on the scale of the search, kept inside the bounds.
+
+        Parameters
+        ----------
+        position : float
+            Position on the scale of the search.
+
+        Returns
+        -------
+        float
+            Value in SI, kept inside the bounds.
+        """
         value = 10.0**position if self.scale == "log" else float(position)
         return min(max(value, self.low), self.high)
 
 
 @dataclass(frozen=True)
 class Space:
-    """The parameters of one search, in their order. A point is an array with one number for each."""
+    """The parameters of one search, in their order. A point is an array with one number for each.
+
+    Parameters
+    ----------
+    parameters : dict[str, Parameter]
+        Parameter name -> its bounds and scale, in the order of a point.
+    """
 
     parameters: dict[str, Parameter]
 
     def __post_init__(self) -> None:
+        """Refuse a space without parameters.
+
+        Raises
+        ------
+        ConfigError
+            When there is no parameter.
+        """
         if not self.parameters:
             raise ConfigError("a calibration needs one parameter at least", code="E101")
 
@@ -102,7 +162,13 @@ class Space:
         return self.high - self.low
 
     def start(self) -> np.ndarray:
-        """Where a local method starts: the start of each parameter, else the middle of its bounds."""
+        """Where a local method starts: the start of each parameter, else the middle of its bounds.
+
+        Returns
+        -------
+        np.ndarray
+            Point on the scale of the search, (size,).
+        """
         middle = 0.5 * (self.low + self.high)
         given = [p.start for p in self.parameters.values()]
         return np.array(
@@ -113,11 +179,36 @@ class Space:
         )
 
     def draw(self, n: int, rng: np.random.Generator) -> np.ndarray:
-        """`n` independent points of the prior, (n, size)."""
+        """`n` independent points of the prior, (n, size).
+
+        Parameters
+        ----------
+        n : int
+            Number of points.
+        rng : np.random.Generator
+            Random generator, the source of every draw.
+
+        Returns
+        -------
+        np.ndarray
+            Points on the scale of the search, (n, size).
+        """
         return self.from_unit(rng.random((n, self.size)))
 
     def from_unit(self, unit: np.ndarray) -> np.ndarray:
-        """Points of the unit cube, (n, size), laid on the prior: a Latin hypercube for instance."""
+        """Points of the unit cube, (n, size), laid on the prior: a Latin hypercube for instance.
+
+        Parameters
+        ----------
+        unit : np.ndarray
+            Points of the unit cube, (n, size) or (size,). Set in
+            `calibration.parameters.Space.draw`.
+
+        Returns
+        -------
+        np.ndarray
+            Points on the scale of the search, (n, size).
+        """
         unit = np.atleast_2d(np.asarray(unit, dtype=float))
         out = self.low + unit * self.width
         for k, parameter in enumerate(self.parameters.values()):
@@ -131,7 +222,18 @@ class Space:
         return out
 
     def to_unit(self, point: np.ndarray) -> np.ndarray:
-        """Where a point of the space is in the unit cube, the inverse of `from_unit`."""
+        """Where a point of the space is in the unit cube, the inverse of `from_unit`.
+
+        Parameters
+        ----------
+        point : np.ndarray
+            Point on the scale of the search, (size,).
+
+        Returns
+        -------
+        np.ndarray
+            Point of the unit cube, (size,).
+        """
         out = (np.asarray(point, dtype=float) - self.low) / self.width
         for k, parameter in enumerate(self.parameters.values()):
             if parameter.prior == "normal":
@@ -142,7 +244,18 @@ class Space:
         return out
 
     def log_prior(self, point: np.ndarray) -> float:
-        """The logarithm of the prior density up to a constant, -inf outside the bounds."""
+        """The logarithm of the prior density up to a constant, -inf outside the bounds.
+
+        Parameters
+        ----------
+        point : np.ndarray
+            Point on the scale of the search, (size,).
+
+        Returns
+        -------
+        float
+            Log-density up to a constant, minus infinity outside the bounds.
+        """
         point = np.asarray(point, dtype=float)
         if not self.holds(point):
             return -math.inf
@@ -153,15 +266,49 @@ class Space:
         return float(-0.5 * np.sum(deviations[normal] ** 2))
 
     def holds(self, point: np.ndarray) -> bool:
-        """Whether a point is inside the bounds."""
+        """Whether a point is inside the bounds.
+
+        Parameters
+        ----------
+        point : np.ndarray
+            Point on the scale of the search, (size,). Set in
+            `calibration.parameters.Space.log_prior`.
+
+        Returns
+        -------
+        bool
+            True when inside the bounds.
+        """
         return bool(np.all((point >= self.low) & (point <= self.high)))
 
     def clip(self, points: np.ndarray) -> np.ndarray:
-        """The points brought back inside the bounds."""
+        """The points brought back inside the bounds.
+
+        Parameters
+        ----------
+        points : np.ndarray
+            Points on the scale of the search, (size,) or (n, size).
+
+        Returns
+        -------
+        np.ndarray
+            Clipped points.
+        """
         return np.clip(points, self.low, self.high)
 
     def values(self, point: np.ndarray) -> dict[str, float]:
-        """The SI value of each parameter at a point."""
+        """The SI value of each parameter at a point.
+
+        Parameters
+        ----------
+        point : np.ndarray
+            Point on the scale of the search, (size,).
+
+        Returns
+        -------
+        dict[str, float]
+            Parameter name -> value in SI.
+        """
         positions = np.asarray(point, dtype=float).ravel()
         return {
             name: float(p.back(x))
@@ -169,10 +316,32 @@ class Space:
         }
 
     def point(self, values: Mapping[str, float]) -> np.ndarray:
-        """The point of a set of SI values."""
+        """The point of a set of SI values.
+
+        Parameters
+        ----------
+        values : Mapping[str, float]
+            Parameter name -> value in SI.
+
+        Returns
+        -------
+        np.ndarray
+            Point on the scale of the search, (size,).
+        """
         return np.array([p.forward(values[name]) for name, p in self.parameters.items()])
 
 
 def rounded(values: Mapping[str, float]) -> dict[str, float]:
-    """The values at the digits two equal trials share, to recognize a point already solved."""
+    """The values at the digits two equal trials share, to recognize a point already solved.
+
+    Parameters
+    ----------
+    values : Mapping[str, float]
+        Parameter name -> value.
+
+    Returns
+    -------
+    dict[str, float]
+        The values with `SAME_VALUE_DIGITS` significant digits.
+    """
     return {name: float(f"{v:.{SAME_VALUE_DIGITS - 1}e}") for name, v in values.items()}

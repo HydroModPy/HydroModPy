@@ -16,6 +16,23 @@ from hydromodpy.options import Numbers, dev, expert
 
 
 def _colour(text: str) -> str:
+    """Refuse a text that is not a colour.
+
+    Parameters
+    ----------
+    text : str
+        Colour as `#RRGGBB` or a CSS4 name of matplotlib.
+
+    Returns
+    -------
+    str
+        The same text.
+
+    Raises
+    ------
+    ValueError
+        When the text is neither form.
+    """
     if re.fullmatch(r"#[0-9A-Fa-f]{6}", text):
         return text
     from matplotlib.colors import CSS4_COLORS
@@ -26,6 +43,23 @@ def _colour(text: str) -> str:
 
 
 def _colour_map_name(text: str) -> str:
+    """Refuse a name that is no colour map of matplotlib.
+
+    Parameters
+    ----------
+    text : str
+        Name of a colour map, such as "viridis".
+
+    Returns
+    -------
+    str
+        The same text.
+
+    Raises
+    ------
+    ValueError
+        When matplotlib has no colour map of this name.
+    """
     from matplotlib import colormaps
 
     if text not in colormaps:
@@ -43,7 +77,20 @@ kept, and the share of white mixed into it."""
 
 
 def _means(default: str, what: str) -> Any:
-    """The key of one colour."""
+    """The key of one colour.
+
+    Parameters
+    ----------
+    default : str
+        Default colour, `#RRGGBB` or a colour name.
+    what : str
+        Things drawn in this colour, words that end the description of the key.
+
+    Returns
+    -------
+    Any
+        Field of an expert key, with its default and description.
+    """
     return expert(default, description=f"The colour of {what}.")
 
 

@@ -167,7 +167,25 @@ class HydrographyData(DataSection):
 
 
 def shape_of(request: Request) -> tuple[Any, str]:
-    """The polygon a request is cut to and asked over, and its CRS (the mask, else the box)."""
+    """The polygon a request is cut to and asked over, and its CRS (the mask, else the box).
+
+    Parameters
+    ----------
+    request : Request
+        Request with a CRS and a mask or a box.
+
+    Returns
+    -------
+    shape : Any
+        Mask, else the polygon of the box.
+    crs : str
+        CRS of the shape.
+
+    Raises
+    ------
+    DataError
+        When the request has no CRS, or neither mask nor box.
+    """
     if request.crs is not None:
         if request.mask is not None:
             return request.mask, request.crs
@@ -183,7 +201,26 @@ def shape_of(request: Request) -> tuple[Any, str]:
 
 
 def box_in(request: Request, crs: str) -> tuple[float, float, float, float]:
-    """The box of the request in `crs`, measured on the reprojected shape."""
+    """The box of the request in `crs`, measured on the reprojected shape.
+
+    Parameters
+    ----------
+    request : Request
+        Request with a CRS and a mask or a box.
+    crs : str
+        CRS of the box wanted.
+
+    Returns
+    -------
+    xmin : float
+        West edge, in the unit of `crs`.
+    ymin : float
+        South edge.
+    xmax : float
+        East edge.
+    ymax : float
+        North edge.
+    """
     shape, shape_crs = shape_of(request)
     if str(shape_crs) == str(crs):
         return tuple(float(v) for v in shape.bounds)
@@ -193,18 +230,60 @@ def box_in(request: Request, crs: str) -> tuple[float, float, float, float]:
 
 
 def _scaffold(path: Path) -> bool:
-    """Whether a file is an EXAMPLE scaffold, which is never read."""
+    """Whether a file is an EXAMPLE scaffold, which is never read.
+
+    Parameters
+    ----------
+    path : Path
+        File path. Set in `data.hydrography._find`.
+
+    Returns
+    -------
+    bool
+        True for an EXAMPLE file.
+    """
     stem = path.stem.upper()
     return stem == "EXAMPLE" or "_CUSTOM_EXAMPLE" in stem
 
 
 def _find(folder: Path, patterns: tuple[str, ...]) -> list[Path]:
-    """The files of a folder matching `patterns`, scaffolds skipped."""
+    """The files of a folder matching `patterns`, scaffolds skipped.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder to search. Set in `data.hydrography._read`.
+    patterns : tuple[str, ...]
+        Glob patterns, in order of preference. Set in `data.hydrography._file_of`.
+
+    Returns
+    -------
+    list[Path]
+        Matching files.
+    """
     return [p for pat in patterns for p in sorted(folder.glob(pat)) if not _scaffold(p)]
 
 
 def _file_of(path: Path) -> Path:
-    """The file a `path` names: itself, or the first raster, else the first vector of a folder."""
+    """The file a `path` names: itself, or the first raster, else the first vector of a folder.
+
+    Parameters
+    ----------
+    path : Path
+        File, or folder of the network. Set in `data.hydrography._read`.
+
+    Returns
+    -------
+    Path
+        The file to read.
+
+    Raises
+    ------
+    DataError
+        When the folder holds no raster or vector file.
+    NotFoundError
+        When the path does not exist.
+    """
     if not path.exists():
         raise NotFoundError(f"hydrography path {path} does not exist. Check the path", code="E211")
     if not path.is_dir():
@@ -220,7 +299,20 @@ def _file_of(path: Path) -> Path:
 
 
 def numeric_field(frame, field: str):
-    """The values burned for `field`: the column when numeric, else the feature number from 1."""
+    """The values burned for `field`: the column when numeric, else the feature number from 1.
+
+    Parameters
+    ----------
+    frame : geopandas.GeoDataFrame
+        Network features. Set in `data.hydrography.rasterize_network`.
+    field : str
+        Column to burn, from `[data.hydrography]`.
+
+    Returns
+    -------
+    pandas.Series
+        One number per feature.
+    """
     import pandas as pd
 
     sequential = pd.Series(range(1, len(frame) + 1), index=frame.index)
@@ -233,7 +325,22 @@ def numeric_field(frame, field: str):
 
 
 def rasterize_network(features, grid: Raster, field: str) -> Raster:
-    """Burn a network on `grid`. Float64 values, NaN where no feature, lines flattened to 2D."""
+    """Burn a network on `grid`. Float64 values, NaN where no feature, lines flattened to 2D.
+
+    Parameters
+    ----------
+    features : geopandas.GeoDataFrame
+        Lines of the network. From `data.hydrography.merge_networks`.
+    grid : Raster
+        DEM grid of the domain.
+    field : str
+        Column to burn, from `[data.hydrography]`.
+
+    Returns
+    -------
+    Raster
+        Burned values, float64, NaN where no line passes.
+    """
     import shapely
 
     from hydromodpy.terrain import vectors
@@ -247,7 +354,22 @@ def rasterize_network(features, grid: Raster, field: str) -> Raster:
 
 
 def merge_networks(networks, shape, crs: str):
-    """Several networks as one, in `crs`, cut to `shape` once. An unspecified permanence is unknown."""
+    """Several networks as one, in `crs`, cut to `shape` once. An unspecified permanence is unknown.
+
+    Parameters
+    ----------
+    networks : list of geopandas.GeoDataFrame
+        Networks of the sources. Set in `data.hydrography._loaded`.
+    shape : shapely geometry
+        Polygon the result is cut to, in `crs`, from `data.hydrography.shape_of`.
+    crs : str
+        CRS of the result. From `data.hydrography.shape_of`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        One network.
+    """
     import geopandas as gpd
     import pandas as pd
 
@@ -262,7 +384,31 @@ def merge_networks(networks, shape, crs: str):
 def _loaded(
     frames, request: Request, spec, files: tuple[Path, ...], warnings: tuple[str, ...] = ()
 ) -> Loaded:
-    """The network cut to the mask and, with a grid in the request, burned on it."""
+    """The network cut to the mask and, with a grid in the request, burned on it.
+
+    Parameters
+    ----------
+    frames : list of geopandas.GeoDataFrame
+        Networks read, the empty ones are dropped.
+    request : Request
+        Its mask or box cuts the network, its grid receives the burn.
+    spec : object
+        Entry of `[data.hydrography]`, with `burn_column`.
+    files : tuple[Path, ...]
+        Files the networks were read from.
+    warnings : tuple[str, ...], optional
+        Warnings carried by the result. Set in `data.hydrography.hydrography_bdtopage`.
+
+    Returns
+    -------
+    Loaded
+        Network, and its raster when the request has a grid.
+
+    Raises
+    ------
+    DataError
+        When every network is empty.
+    """
     shape, crs = shape_of(request)
     empty = [f for f in frames if f.empty]
     frames = [f for f in frames if not f.empty]
@@ -281,7 +427,22 @@ def _loaded(
 
 
 def _read(spec: Any, request: Request, call: Call) -> Loaded:
-    """The network of a file: a vector read as lines, a raster cut to the mask as it is."""
+    """The network of a file: a vector read as lines, a raster cut to the mask as it is.
+
+    Parameters
+    ----------
+    spec : Any
+        Path of the network, from `[data.hydrography]`.
+    request : Request
+        Mask, CRS and grid asked.
+    call : Call
+        Its root resolves a relative path.
+
+    Returns
+    -------
+    Loaded
+        Network of the file, lines or raster.
+    """
     path = _file_of(spec.path if spec.path.is_absolute() else call.root / spec.path)
     if path.suffix.lower() in (".tif", ".tiff"):
         return _read_network_raster(path, request)
@@ -296,6 +457,18 @@ def _read_network_raster(path: Path, request: Request) -> Loaded:
     """A pre-rasterized network (tif) cut to the mask of the request.
 
     A negative cell names no stream, so it becomes no-data, as does the raster's own no-data.
+
+    Parameters
+    ----------
+    path : Path
+        GeoTIFF of the network. From `data.hydrography._file_of`.
+    request : Request
+        Its mask or box cuts the raster.
+
+    Returns
+    -------
+    Loaded
+        Cut raster, negative cells and no-data as NaN.
     """
     from dataclasses import replace
 
@@ -333,7 +506,32 @@ def answer(
     question: dict,
     fetch,
 ):
-    """The features of a service over the box of the request, from the cache or `fetch(box)`."""
+    """The features of a service over the box of the request, from the cache or `fetch(box)`.
+
+    Parameters
+    ----------
+    variable : str
+        Variable asked.
+    name : str
+        Name of the service.
+    spec : Any
+        Entry of the variable in `[data]`, with `refresh`.
+    request : Request
+        Mask or box asked, and the cache folder.
+    call : Call
+        Bounds, data folder and lockfile of the run.
+    crs : str
+        CRS the service is asked in.
+    question : dict
+        Settings that change the answer, compared with those of the cached file.
+    fetch : callable
+        Function `fetch(box)` that asks the service and returns a GeoDataFrame.
+
+    Returns
+    -------
+    tuple
+        Features (GeoDataFrame) and path of the cached GPKG.
+    """
     import geopandas as gpd
 
     box = box_in(request, crs)
@@ -378,7 +576,20 @@ def answer(
 
 
 def excerpt(body: bytes, limit: int = 300) -> str:
-    """The text of an error body, tags stripped, on one short line."""
+    """The text of an error body, tags stripped, on one short line.
+
+    Parameters
+    ----------
+    body : bytes
+        Body of an HTTP answer.
+    limit : int, optional
+        Longest text returned, in characters.
+
+    Returns
+    -------
+    str
+        The text, or `<empty body>`.
+    """
     text = body[:8192].decode("utf-8", "replace")
     return " ".join(re.sub(r"<[^>]*>?", " ", text).split())[:limit] or "<empty body>"
 
@@ -398,15 +609,71 @@ def wfs_pages(
     output_format: str | None = None,
     properties: tuple[str, ...] | None = None,
 ):
-    """The features of a WFS layer touching `bbox`, one page at a time, in Lambert-93.
+    """Yield the features of a WFS layer that touch a box, one page at a time, in Lambert-93.
+
     Each request waits `timeout` seconds at most.
 
     `STARTINDEX` moves by `COUNT`, never by what arrived, because the server drops the features
     that miss the box after it pages. The loop ends on the total from a `hits` request, never on
     a short page. A refused or unstable answer is an E204.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the requests.
+    url : str
+        Address of the WFS.
+    typename : str
+        Name of the layer.
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in Lambert-93, in m.
+    page_size : int
+        Features asked in one page.
+    sort_by : str
+        Property that keeps the pages in one order.
+    parse_page : callable
+        Function that turns the body of a page into features.
+    identify : callable
+        Function that gives the key of a feature, to find repeats.
+    label : str
+        Name of the service in the messages.
+    timeout : float
+        Longest wait for one request, in s. From `NetworkNumbers.crossing_time_limit` or
+        `NetworkNumbers.river_time_limit`.
+    output_format : str | None, optional
+        Output format asked, None for the default of the service.
+    properties : tuple[str, ...] | None, optional
+        Properties asked, None for all.
+
+    Yields
+    ------
+    list
+        Features of one page.
+
+    Raises
+    ------
+    DataError
+        When the service refuses, repeats or loses features.
     """
 
     def body_of(response) -> bytes:
+        """Read the body of a WFS answer and refuse an error.
+
+        Parameters
+        ----------
+        response : requests.Response
+            Answer of the service. From `data.http.get`.
+
+        Returns
+        -------
+        bytes
+            Body of the answer.
+
+        Raises
+        ------
+        DataError
+            When the answer is an error report or has a status of 400 or more.
+        """
         body = response.content or b""
         status = getattr(response, "status_code", 200)
         if (
@@ -475,7 +742,23 @@ def wfs_pages(
 
 
 def _topage_page(body: bytes) -> list[dict]:
-    """One GeoJSON page as plain rows, in Lambert-93 as asked."""
+    """One GeoJSON page as plain rows, in Lambert-93 as asked.
+
+    Parameters
+    ----------
+    body : bytes
+        GeoJSON body of one page.
+
+    Returns
+    -------
+    list[dict]
+        One dict per reach.
+
+    Raises
+    ------
+    DataError
+        When the body is no JSON object or is not in Lambert-93.
+    """
     import io
 
     import geopandas as gpd
@@ -497,7 +780,22 @@ def _topage_page(body: bytes) -> list[dict]:
 
 
 def _topage_features(call: Call, bbox, page_size: int):
-    """Every reach touching `bbox`, in Lambert-93, whole (a reach on the edge is not cut)."""
+    """Every reach touching `bbox`, in Lambert-93, whole (a reach on the edge is not cut).
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, network numbers and addresses of the requests.
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in Lambert-93, in m, from `data.hydrography.box_in`.
+    page_size : int
+        Features asked in one page, from `[data.hydrography]`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Reaches in Lambert-93.
+    """
     import geopandas as gpd
     import pandas as pd
 
@@ -527,7 +825,25 @@ def _topage_features(call: Call, bbox, page_size: int):
 
 
 def with_permanence(frame) -> tuple[Any, tuple[str, ...]]:
-    """Add the `permanence` column read off `PersistanceTH`. An unlisted value is `unknown`, warned."""
+    """Add the `permanence` column read off `PersistanceTH`. An unlisted value is `unknown`, warned.
+
+    Parameters
+    ----------
+    frame : geopandas.GeoDataFrame
+        Reaches of the BD Topage, changed in place. From `data.hydrography._topage_features`.
+
+    Returns
+    -------
+    frame : Any
+        The reaches with their `permanence` column.
+    notes : tuple[str, ...]
+        Warnings about unlisted values, empty when there is none.
+
+    Raises
+    ------
+    DataError
+        When `PersistanceTH` is missing.
+    """
     if frame.empty:
         return frame, ()
     if _PERSISTANCE not in frame.columns:
@@ -552,6 +868,16 @@ def permanent_reaches(network):
     Returns None when the network carries no `permanence` column: a network that does not
     say which reaches are permanent has no permanent part, and returning the whole one
     would be a wrong answer.
+
+    Parameters
+    ----------
+    network : geopandas.GeoDataFrame
+        River network, or None. Set in `calibration.targets.prepare_network_target`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Permanent reaches, or None.
     """
     if network is None or PERMANENCE not in getattr(network, "columns", ()):
         return None
@@ -566,10 +892,37 @@ def permanent_reaches(network):
     license=LICENCE["bdtopage"],
 )
 def hydrography_bdtopage(spec: HydrographyBdtopage, request: Request, call: Call) -> Loaded:
-    """The BD Topage network over the box, with the `permanence` column of each reach."""
+    """The BD Topage network over the box, with the `permanence` column of each reach.
+
+    Parameters
+    ----------
+    spec : HydrographyBdtopage
+        Entry `bdtopage` of `[data.hydrography]`.
+    request : Request
+        Mask, CRS and grid asked.
+    call : Call
+        Bounds, data folder and lockfile of the run.
+
+    Returns
+    -------
+    Loaded
+        Network with the permanence of its reaches.
+    """
     notes: list[str] = []
 
     def fetch(box):
+        """Ask the BD Topage reaches over a box and add their permanence.
+
+        Parameters
+        ----------
+        box : tuple of float
+            Box (xmin, ymin, xmax, ymax) in Lambert-93, in m, from `data.hydrography.box_in`.
+
+        Returns
+        -------
+        geopandas.GeoDataFrame
+            Reaches, the warnings being kept aside.
+        """
         frame, found = with_permanence(_topage_features(call, box, spec.page_size))
         notes.extend(found)
         return frame
@@ -581,7 +934,28 @@ def hydrography_bdtopage(spec: HydrographyBdtopage, request: Request, call: Call
 
 
 def _arcgis(call: Call, url: str, params: dict) -> dict:
-    """One ArcGIS REST answer as a dict, refused when the service reports an error."""
+    """One ArcGIS REST answer as a dict, refused when the service reports an error.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the request.
+    url : str
+        Address of the REST resource. From `ServiceAddresses.eu_hydro` or set in
+        `data.hydrography._euhydro_features`.
+    params : dict
+        Query parameters. Set in `data.hydrography._euhydro_features`.
+
+    Returns
+    -------
+    dict
+        Decoded answer.
+
+    Raises
+    ------
+    DataError
+        When the service answers nothing or an error.
+    """
     data = http.get_json(call, url, params, timeout=http.network_of(call).river_time_limit)
     if not isinstance(data, dict):
         raise DataError(f"EU-Hydro answered nothing at {url}. Check the service", code="E204")
@@ -591,7 +965,20 @@ def _arcgis(call: Call, url: str, params: dict) -> dict:
 
 
 def _euhydro_layers(listing: dict, group_name: str) -> list[int]:
-    """The feature layers of the MapServer group, or any layer named after Strahler."""
+    """The feature layers of the MapServer group, or any layer named after Strahler.
+
+    Parameters
+    ----------
+    listing : dict
+        Description of the MapServer, with its `layers`. From `data.hydrography._arcgis`.
+    group_name : str
+        Group whose feature layers are read, from `[data.hydrography]`.
+
+    Returns
+    -------
+    list[int]
+        Sorted ids of the layers.
+    """
     layers = listing.get("layers", [])
     groups = {
         ly["id"]
@@ -613,7 +1000,29 @@ def _euhydro_layers(listing: dict, group_name: str) -> list[int]:
 
 
 def _euhydro_features(call: Call, box, group_name: str, page_size: int):
-    """Every feature of the group's layers touching `box` (WGS84), with its layer id and name."""
+    """Every feature of the group's layers touching `box` (WGS84), with its layer id and name.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, network numbers and addresses of the requests.
+    box : tuple of float
+        Box (xmin, ymin, xmax, ymax) in WGS 84, in degrees, from `data.hydrography.box_in`.
+    group_name : str
+        Group whose feature layers are read, from `[data.hydrography]`.
+    page_size : int
+        Features asked in one page, from `[data.hydrography]`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Features in WGS 84 with `layer_id` and `layer_name`.
+
+    Raises
+    ------
+    DataError
+        When the service fails or the paging goes past `most_features`.
+    """
     import geopandas as gpd
     import pandas as pd
 
@@ -670,7 +1079,22 @@ def _euhydro_features(call: Call, box, group_name: str, page_size: int):
     license=LICENCE["euhydro"],
 )
 def hydrography_euhydro(spec: HydrographyEuhydro, request: Request, call: Call) -> Loaded:
-    """The EU-Hydro network over the box of the request."""
+    """The EU-Hydro network over the box of the request.
+
+    Parameters
+    ----------
+    spec : HydrographyEuhydro
+        Entry `euhydro` of `[data.hydrography]`.
+    request : Request
+        Mask, CRS and grid asked.
+    call : Call
+        Bounds, data folder and lockfile of the run.
+
+    Returns
+    -------
+    Loaded
+        Network of the EU-Hydro.
+    """
     frame, path = answer(
         VARIABLE,
         "euhydro",
@@ -685,7 +1109,27 @@ def hydrography_euhydro(spec: HydrographyEuhydro, request: Request, call: Call) 
 
 
 def _osm_features(call: Call, box, types: list[str]):
-    """The OSM waterways of `types` touching `box` (WGS84) as lines with their intermittence."""
+    """The OSM waterways of `types` touching `box` (WGS84) as lines with their intermittence.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, network numbers and addresses of the request.
+    box : tuple of float
+        Box (xmin, ymin, xmax, ymax) in WGS 84, in degrees, from `data.hydrography.box_in`.
+    types : list[str]
+        Values of the `waterway` tag, from `[data.hydrography]`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Lines in WGS 84 with `id`, `waterway` and `intermit`.
+
+    Raises
+    ------
+    DataError
+        When Overpass answers nothing.
+    """
     import geopandas as gpd
     from shapely.geometry import LineString
 
@@ -723,7 +1167,22 @@ def _osm_features(call: Call, box, types: list[str]):
 
 @source(VARIABLE, "osm", kind="features", period="refused", license=LICENCE["osm"])
 def hydrography_osm(spec: HydrographyOsm, request: Request, call: Call) -> Loaded:
-    """The OSM network over the box of the request."""
+    """The OSM network over the box of the request.
+
+    Parameters
+    ----------
+    spec : HydrographyOsm
+        Entry `osm` of `[data.hydrography]`.
+    request : Request
+        Mask, CRS and grid asked.
+    call : Call
+        Bounds, data folder and lockfile of the run.
+
+    Returns
+    -------
+    Loaded
+        Network of OpenStreetMap.
+    """
     frame, path = answer(
         VARIABLE,
         "osm",

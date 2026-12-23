@@ -15,6 +15,7 @@ import csv
 import inspect
 import io
 import json
+import re
 import sys
 import types
 import warnings
@@ -40,7 +41,21 @@ WITH_LOGO = ("run", "calibrate", "campaign")
 
 
 def _described(annotation: Any) -> tuple[Any, str]:
-    """The plain type of an argument, None left out, and the text that documents it."""
+    """The plain type of an argument, None left out, and the text that documents it.
+
+    Parameters
+    ----------
+    annotation : Any
+        Annotation of a verb argument, which may carry `Annotated` texts or allow None. Set in
+        `cli.main.parser`.
+
+    Returns
+    -------
+    kind : Any
+        Plain type of the argument, None left out.
+    text : str
+        Text that documents it, empty when there is none.
+    """
     text = ""
     if hasattr(annotation, "__metadata__"):
         text = " ".join(m for m in annotation.__metadata__ if isinstance(m, str))
@@ -53,6 +68,17 @@ def _described(annotation: Any) -> tuple[Any, str]:
 
 
 def _add_argument(parser: argparse.ArgumentParser, parameter: inspect.Parameter, annotation: Any):
+    """Add the argument or the option that one parameter of a verb gives.
+
+    Parameters
+    ----------
+    parser : argparse.ArgumentParser
+        Parser of the verb. Set in `cli.main.parser`.
+    parameter : inspect.Parameter
+        Parameter of the signature of the verb. Set in `cli.main.parser`.
+    annotation : Any
+        Type hint of the parameter, with its `Annotated` texts. Set in `cli.main.parser`.
+    """
     name, default = parameter.name, parameter.default
     kind, text = _described(annotation)
     several = get_origin(kind) is list
@@ -77,7 +103,16 @@ def _add_argument(parser: argparse.ArgumentParser, parameter: inspect.Parameter,
 
 
 def _add_common(parser: argparse.ArgumentParser, takes_call: bool) -> None:
-    """The options every verb has, and the ones that bound a verb which reads or computes."""
+    """The options every verb has, and the ones that bound a verb which reads or computes.
+
+    Parameters
+    ----------
+    parser : argparse.ArgumentParser
+        Parser of the verb. Set in `cli.main.parser`.
+    takes_call : bool
+        True when the verb takes a `call`, which adds the options that bound it. Set in
+        `cli.main.parser`.
+    """
     common = parser.add_argument_group("output")
     common.add_argument(
         "-o", "--output", choices=OUTPUT_FORMS, default="table", help="form of the result"
@@ -103,7 +138,18 @@ def _add_common(parser: argparse.ArgumentParser, takes_call: bool) -> None:
 
 
 def parser(verbs: dict[str, Callable]) -> argparse.ArgumentParser:
-    """The parser of the command line, one command per verb."""
+    """The parser of the command line, one command per verb.
+
+    Parameters
+    ----------
+    verbs : dict[str, Callable]
+        Verb functions by name, such as `VERBS` of `api/verbs.py`.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Parser of `hmp`.
+    """
     from importlib.metadata import version
 
     top = argparse.ArgumentParser(prog="hmp", description="Catchment-scale groundwater models.")
@@ -112,7 +158,8 @@ def parser(verbs: dict[str, Callable]) -> argparse.ArgumentParser:
     )
     commands = top.add_subparsers(dest="verb", required=True, metavar="verb")
     for name, function in verbs.items():
-        text = inspect.getdoc(function) or ""
+        # the options below say what the NumPy sections of the docstring say
+        text = re.split(r"\n\n(?:Parameters|Returns|Raises)\n-", inspect.getdoc(function) or "")[0]
         # one usage line: the options are listed below it, a wall of flags in the usage hides them
         command = commands.add_parser(
             name, usage=f"hmp {name} [-h] [options]", help=text.splitlines()[0], description=text
@@ -130,7 +177,18 @@ def parser(verbs: dict[str, Callable]) -> argparse.ArgumentParser:
 
 
 def _root_of(args: argparse.Namespace) -> Path:
-    """The project folder of a command: the one of its file, of its run, or the current one."""
+    """The project folder of a command: the one of its file, of its run, or the current one.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed arguments of the command line. Set in `cli.main.main`.
+
+    Returns
+    -------
+    Path
+        Project folder.
+    """
     if getattr(args, "project", None):
         from hydromodpy.config.load import root_of
 
@@ -146,7 +204,18 @@ def _root_of(args: argparse.Namespace) -> Path:
 
 
 def _call_of(args: argparse.Namespace) -> Call:
-    """What the command may touch, from its options."""
+    """What the command may touch, from its options.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed arguments of the command line. Set in `cli.main.main`.
+
+    Returns
+    -------
+    Call
+        Call of the command.
+    """
     root = _root_of(args).resolve()
     data_root = Path(args.data_root).expanduser().resolve() if args.data_root else root
     hosts = frozenset() if args.offline else args.allow_host and frozenset(args.allow_host)
@@ -162,7 +231,20 @@ def _call_of(args: argparse.Namespace) -> Call:
 
 
 def printed(result: Any, form: str) -> str:
-    """A result as a table for a reader, or as JSON or CSV for a program."""
+    """A result as a table for a reader, or as JSON or CSV for a program.
+
+    Parameters
+    ----------
+    result : Any
+        What a verb returns, such as a table, a dict, a list or a text. Set in `cli.main.main`.
+    form : str
+        One of "table", "json" or "csv", from the `-o` option. Set in `cli.main.main`.
+
+    Returns
+    -------
+    str
+        Text to print.
+    """
     frame = result if hasattr(result, "columns") else None
     if form == "json":
         if frame is not None:
@@ -189,7 +271,18 @@ def printed(result: Any, form: str) -> str:
 
 
 def _lines(value: Any) -> list[str]:
-    """A value of a table of facts, one line per entry when it holds several."""
+    """A value of a table of facts, one line per entry when it holds several.
+
+    Parameters
+    ----------
+    value : Any
+        One value of a table of facts. Set in `cli.main.printed`.
+
+    Returns
+    -------
+    list[str]
+        Its lines.
+    """
     if isinstance(value, dict) and value:
         width = max(map(len, map(str, value)))
         return [f"{key!s:<{width}}  {said}" for key, said in value.items()]
@@ -203,6 +296,23 @@ def _say_a_warning(message, category, filename, lineno, file=None, line=None, *,
 
     A user can do nothing about the old names a library uses, so these are not drawn. Python
     hides them, but flopy asks for all of them, in the whole process, when it is imported.
+
+    Parameters
+    ----------
+    message : Warning | str
+        Warning message.
+    category : type[Warning]
+        Class of the warning.
+    filename : str
+        File that raised it, unused.
+    lineno : int
+        Line that raised it, unused.
+    file : TextIO | None, optional
+        Stream of the Python warning, unused.
+    line : str | None, optional
+        Source line of the Python warning, unused.
+    quiet : bool, optional
+        True to print nothing when no run hears the warning.
     """
     old = issubclass(category, (DeprecationWarning, PendingDeprecationWarning))
     if not (tell("detail" if old else "warning", str(message)) or old or quiet):
@@ -210,7 +320,18 @@ def _say_a_warning(message, category, filename, lineno, file=None, line=None, *,
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the command line and give its exit code."""
+    """Run the command line and give its exit code.
+
+    Parameters
+    ----------
+    argv : list[str] | None, optional
+        Arguments of the command line, `sys.argv[1:]` when None.
+
+    Returns
+    -------
+    int
+        Exit code, 0 on success.
+    """
     from hydromodpy.api.verbs import VERBS
     from hydromodpy.platform import terminate_as_interrupt
 

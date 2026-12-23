@@ -39,6 +39,27 @@ class FamilyEdges:
 
     `line` is the source line of each row. `forward` is false where the row was flipped
     against its line to keep a cell on its left.
+
+    Parameters
+    ----------
+    name : str
+        Name of the family.
+    node_a : np.ndarray
+        First node of each edge.
+    node_b : np.ndarray
+        Second node of each edge.
+    cell_a : np.ndarray
+        Cell on the left of each edge.
+    cell_b : np.ndarray
+        Cell on the right of each edge, -1 on the boundary.
+    zone_left : np.ndarray
+        Zone index on the left of each edge, -1 when unknown.
+    zone_right : np.ndarray
+        Zone index on the right of each edge, -1 when unknown.
+    line : np.ndarray
+        Source line of each row.
+    forward : np.ndarray
+        False where the row was flipped against its line to keep a cell on its left.
     """
 
     name: str
@@ -58,6 +79,17 @@ class EdgeLookup:
 
     The edge table of the grid is undirected, so it cannot say which triangle lies on the
     left of `a -> b`. This one can.
+
+    Parameters
+    ----------
+    n_nodes : int
+        Number of nodes.
+    keys : np.ndarray
+        Sorted keys `a * n_nodes + b` of the directed edges.
+    cells : np.ndarray
+        Triangle of each key.
+    ccw : np.ndarray
+        Triangles taken counter-clockwise, (m, 3).
     """
 
     n_nodes: int
@@ -67,7 +99,22 @@ class EdgeLookup:
 
 
 def edge_lookup(vertices: np.ndarray, triangles: np.ndarray) -> EdgeLookup:
-    """Index the directed edges of the triangles taken counter-clockwise."""
+    """Index the directed edges of the triangles taken counter-clockwise.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Node coordinates, (n, 2). From `MeshPlan.triangulation` or set in
+        `mesh.triangle.triangulate`.
+    triangles : np.ndarray
+        Node ids of each triangle, (m, 3). From `MeshPlan.triangulation` or set in
+        `mesh.triangle.triangulate`.
+
+    Returns
+    -------
+    EdgeLookup
+        Index of the directed edges.
+    """
     corners = vertices[triangles]
     cross = (corners[:, 1, 0] - corners[:, 0, 0]) * (corners[:, 2, 1] - corners[:, 0, 1]) - (
         corners[:, 1, 1] - corners[:, 0, 1]
@@ -83,7 +130,23 @@ def edge_lookup(vertices: np.ndarray, triangles: np.ndarray) -> EdgeLookup:
 
 
 def cell_left_of(lookup: EdgeLookup, node_a: np.ndarray, node_b: np.ndarray) -> np.ndarray:
-    """The triangle on the left of each directed edge `a -> b`, -1 if none."""
+    """The triangle on the left of each directed edge `a -> b`, -1 if none.
+
+    Parameters
+    ----------
+    lookup : EdgeLookup
+        Directed edges, from `mesh.families.edge_lookup`.
+    node_a : np.ndarray
+        Start node of each directed edge. Set in `mesh.families.fan` or
+        `mesh.families.oriented_rows`.
+    node_b : np.ndarray
+        End node of each directed edge. Set in `mesh.families.fan` or `mesh.families.oriented_rows`.
+
+    Returns
+    -------
+    np.ndarray
+        Triangle on the left of each edge, -1 if none.
+    """
     wanted = np.asarray(node_a, np.int64) * lookup.n_nodes + np.asarray(node_b, np.int64)
     position = np.minimum(np.searchsorted(lookup.keys, wanted), lookup.keys.size - 1)
     return np.where(lookup.keys[position] == wanted, lookup.cells[position], -1)
@@ -95,6 +158,22 @@ def fan(lookup: EdgeLookup, start: int, pivot: int, stop: int) -> list[int]:
     `start` is the triangle left of an edge that ends at `pivot`. The list holds the
     triangles after `start` up to the one left of `pivot -> stop`. It is empty when the fan
     reaches the boundary first.
+
+    Parameters
+    ----------
+    lookup : EdgeLookup
+        Directed edges, from `mesh.families.edge_lookup`.
+    start : int
+        Triangle on the left of an edge that ends at `pivot`. Set in `mesh.triangle._chains_of`.
+    pivot : int
+        Node turned around. From `FamilyEdges.node_b`.
+    stop : int
+        End node of the edge that leaves `pivot`. From `FamilyEdges.node_b`.
+
+    Returns
+    -------
+    list[int]
+        Triangles after `start`, empty when the fan reaches the boundary first.
     """
     cells: list[int] = []
     current = start
@@ -111,7 +190,18 @@ def fan(lookup: EdgeLookup, start: int, pivot: int, stop: int) -> list[int]:
 
 
 def without_repeats(values: np.ndarray) -> np.ndarray:
-    """The values as int64, each run of equal neighbours kept once."""
+    """The values as int64, each run of equal neighbours kept once.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Integer values. Set in `mesh.families.line_vertices` or `mesh.triangle._chains_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Values without equal neighbours, int64.
+    """
     values = np.asarray(values, dtype=np.int64)
     if values.size == 0:
         return values
@@ -119,7 +209,20 @@ def without_repeats(values: np.ndarray) -> np.ndarray:
 
 
 def line_vertices(edges: FamilyEdges, line: int) -> np.ndarray:
-    """The node ids along one source line, in the line direction."""
+    """The node ids along one source line, in the line direction.
+
+    Parameters
+    ----------
+    edges : FamilyEdges
+        Oriented edges of one family. From `ReadTriangulation.get`.
+    line : int
+        Index of the source line. Set in `mesh.voronoi.dual_chains`.
+
+    Returns
+    -------
+    np.ndarray
+        Node ids in the line direction.
+    """
     rows = np.flatnonzero(edges.line == line)
     start = np.where(edges.forward[rows], edges.node_a[rows], edges.node_b[rows])
     stop = np.where(edges.forward[rows], edges.node_b[rows], edges.node_a[rows])
@@ -135,7 +238,33 @@ def oriented_rows(
     zone_left: np.ndarray,
     zone_right: np.ndarray,
 ) -> FamilyEdges:
-    """Rows of oriented edges, flipped where only the right side is a cell."""
+    """Rows of oriented edges, flipped where only the right side is a cell.
+
+    Parameters
+    ----------
+    name : str
+        Name of the family.
+    lookup : EdgeLookup
+        Directed edges, from `mesh.families.edge_lookup`.
+    edges : np.ndarray
+        Node pairs (n, 2) of the edges, in the line direction.
+    line : np.ndarray
+        Source line of each edge.
+    zone_left : np.ndarray
+        Zone index on the left of the line at each edge, -1 when unknown.
+    zone_right : np.ndarray
+        Zone index on the right of the line at each edge, -1 when unknown.
+
+    Returns
+    -------
+    FamilyEdges
+        Rows of the family.
+
+    Raises
+    ------
+    MeshError
+        When an edge is not a triangle edge.
+    """
     edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     left = cell_left_of(lookup, edges[:, 0], edges[:, 1])
     right = cell_left_of(lookup, edges[:, 1], edges[:, 0])
@@ -162,13 +291,37 @@ def oriented_rows(
 
 
 def zone_names(lines) -> tuple[str, ...]:
-    """Sorted zone names of every family of the plan (`MeshPlan.lines`)."""
+    """Sorted zone names of every family of the plan (`MeshPlan.lines`).
+
+    Parameters
+    ----------
+    lines : sequence of LineFamily
+        Line families of the plan, from `MeshPlan.lines`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Sorted zone names.
+    """
     names = {zone for family in lines for zone in (*family.zone_left, *family.zone_right)}
     return tuple(sorted(names))
 
 
 def box_side_edges(grid: Grid, lookup: EdgeLookup) -> tuple[FamilyEdges, ...]:
-    """Families `boundary:<side>` of the boundary edges on each side of the vertex box."""
+    """Families `boundary:<side>` of the boundary edges on each side of the vertex box.
+
+    Parameters
+    ----------
+    grid : Grid
+        Triangle mesh. Set in `mesh.triangle.triangulate` or `mesh.voronoi.read_triangulation`.
+    lookup : EdgeLookup
+        Directed edges of its triangles, from `mesh.families.edge_lookup`.
+
+    Returns
+    -------
+    tuple[FamilyEdges, ...]
+        One family `boundary:<side>` per side that has boundary edges.
+    """
     geo = geometry(grid)
     outer = np.flatnonzero(geo.edge_cells[:, 1] < 0)
     pairs = geo.edge_nodes[outer]
@@ -193,12 +346,41 @@ def box_side_edges(grid: Grid, lookup: EdgeLookup) -> tuple[FamilyEdges, ...]:
 
 
 def stack_faces(families: Sequence[tuple[str, Mapping[str, np.ndarray]]]) -> FaceTable:
-    """The table of the rows of each family, family after family. A family without a row
-    keeps its name and its index; `zone_left` and `zone_right` are -1 where a family
-    leaves them out."""
+    """Stack the rows of the families into one face table.
+
+    A family without a row keeps its name and its index. `zone_left` and `zone_right` are -1 where a
+    family leaves them out.
+
+    Parameters
+    ----------
+    families : Sequence[tuple[str, Mapping[str, np.ndarray]]]
+        Pairs of family name and columns of its rows.
+
+    Returns
+    -------
+    FaceTable
+        Face table, family after family.
+
+    Raises
+    ------
+    MeshError
+        When two families share a name or a row names an index out of range.
+    """
     sizes = [np.asarray(columns["cell_a"]).size for _, columns in families]
 
     def column(key: str) -> np.ndarray:
+        """Concatenate one column over the families.
+
+        Parameters
+        ----------
+        key : str
+            Name of the column. Set in `mesh.families.stack_faces`.
+
+        Returns
+        -------
+        np.ndarray
+            Values of the column, -1 where a family leaves it out.
+        """
         parts = [
             np.asarray(columns[key]).ravel() if key in columns else np.full(size, -1)
             for (_, columns), size in zip(families, sizes, strict=True)
@@ -217,7 +399,23 @@ def stack_faces(families: Sequence[tuple[str, Mapping[str, np.ndarray]]]) -> Fac
 
 
 def _checked(table: FaceTable) -> FaceTable:
-    """Refuse a table whose rows name an index outside what they index."""
+    """Refuse a table whose rows name an index outside what they index.
+
+    Parameters
+    ----------
+    table : FaceTable
+        Face table to check. Set in `mesh.families.stack_faces`.
+
+    Returns
+    -------
+    FaceTable
+        Same table.
+
+    Raises
+    ------
+    MeshError
+        When a family, cell or node index is out of range.
+    """
     if table.family.size == 0:
         return table
     if int(table.family.min()) < 0 or int(table.family.max()) >= len(table.names):
@@ -230,7 +428,18 @@ def _checked(table: FaceTable) -> FaceTable:
 
 
 def face_table(families: Sequence[FamilyEdges]) -> FaceTable | None:
-    """The face table of every family with at least one row, None when no family has one."""
+    """The face table of every family with at least one row, None when no family has one.
+
+    Parameters
+    ----------
+    families : Sequence[FamilyEdges]
+        Oriented edges of the families. From `Triangulated.families` or set in `mesh.voronoi.dual`.
+
+    Returns
+    -------
+    FaceTable | None
+        Face table of the families with a row, None when none has one.
+    """
     present = [family for family in families if family.cell_a.size]
     if not present:
         return None

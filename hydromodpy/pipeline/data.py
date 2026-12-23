@@ -89,7 +89,19 @@ GRIDS = (".nc", ".tif", ".tiff")
 
 @dataclass(frozen=True)
 class DataStep:
-    """What the data step of a run loaded, and the kinds [data] wrote."""
+    """What the data step of a run loaded, and the kinds [data] wrote.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        What each kind of data loaded, by kind.
+    kinds : tuple[str, ...]
+        Kinds that `[data]` wrote.
+    closure : VolumeClosure | None, optional
+        Factor of `[data] closure`, None when it is not written.
+    compared : dict[str, Loaded] | None, optional
+        Recharge and runoff that `compare_loaded` sets aside, None without it.
+    """
 
     loaded: dict[str, Loaded]
     kinds: tuple[str, ...]
@@ -102,6 +114,20 @@ def data_of(config, site: Site, call: Call) -> DataStep:
 
     `config` is the project, `site` the site the site step built, `call` what the run
     may touch.
+
+    Parameters
+    ----------
+    config : ProjectBase
+        Project, read for `[data]`, `[run]`, `[site]` and `[model]`.
+    site : Site
+        Site built by the site step. From `Prepared.site` or set in `pipeline.trial._of_trial`.
+    call : Call
+        What the run may touch.
+
+    Returns
+    -------
+    DataStep
+        Loaded data, kinds, closure and data set aside.
     """
     data = config.data
     call = replace(call, network=data.network)  # the sources read [data.network] from the call
@@ -189,12 +215,34 @@ def data_of(config, site: Site, call: Call) -> DataStep:
 
 
 def estimates_of(config) -> RechargeEstimatesOptions | None:
-    """The `[model.recharge_estimates]` section, None when absent."""
+    """The `[model.recharge_estimates]` section, None when absent.
+
+    Parameters
+    ----------
+    config : ProjectBase
+        Project to read.
+
+    Returns
+    -------
+    RechargeEstimatesOptions | None
+        The section, None when absent.
+    """
     return config.model.recharge_estimates
 
 
 def area_of(site: Site) -> float | None:
-    """The delineated catchment area in km2, None without a delineation."""
+    """The delineated catchment area in km2, None without a delineation.
+
+    Parameters
+    ----------
+    site : Site
+        Site to read. From `Prepared.site` or set in `pipeline.trial._of_trial`.
+
+    Returns
+    -------
+    float | None
+        Catchment area in km2, None without a delineation.
+    """
     raw = site.metadata.get("catch_area")
     return float(raw) if raw else None
 
@@ -205,7 +253,31 @@ def _formula_recharge(
     window: tuple[datetime, datetime] | None,
     outline: object | None,
 ) -> Loaded:
-    """The steady recharge of `[data.recharge] formula` over the run window, mm/day."""
+    """The steady recharge of `[data.recharge] formula` over the run window, mm/day.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Data of the run by kind, read for precipitation and temperature. Set in
+        `pipeline.data.data_of`.
+    formula : str
+        Name of the recharge formula, from `[data.recharge]`.
+    window : tuple[datetime, datetime] | None
+        Start and end of the run, None to take the extent of the rain. From
+        `pipeline.data._window_of`.
+    outline : object | None
+        Polygon of the catchment, None when there is none. Set in `pipeline.data.data_of`.
+
+    Returns
+    -------
+    Loaded
+        Steady recharge as loaded data, in mm/day.
+
+    Raises
+    ------
+    DataError
+        When no precipitation is loaded.
+    """
     rain = on_each_day(basin_series(loaded.get("precipitation"), outline))
     if rain is None:
         raise DataError(
@@ -230,6 +302,26 @@ def computed_pet(
     Oudin et al. (2005) or Hamon (1963) from the daily mean air temperature, on the
     (time, y, x) grid of `[data.temperature]`. The result sits where a loaded pet would,
     so the soil balance and the evaporation of the model read it like any product.
+
+    Parameters
+    ----------
+    temperature : Loaded | None
+        Loaded daily mean air temperature, None when it is not declared. Set in
+        `pipeline.data.data_of`.
+    formula : str
+        Name of the PET formula, from `[data.pet]`.
+    limits : WeatherLimits, optional
+        Limits of the weather values, from `[model] weather_limits`.
+
+    Returns
+    -------
+    Loaded
+        Daily PET grids in mm/day, on the grids of the temperature.
+
+    Raises
+    ------
+    DataError
+        When no temperature grid is loaded.
     """
     if temperature is None or not temperature.fields:
         raise DataError(
@@ -242,7 +334,27 @@ def computed_pet(
 
 
 def _pet_grid(temperature: Gridded, formula: str, limits: WeatherLimits):
-    """The daily pet dataset of one daily temperature grid, mm/day."""
+    """The daily pet dataset of one daily temperature grid, mm/day.
+
+    Parameters
+    ----------
+    temperature : Gridded
+        One grid of daily temperature. Set in `pipeline.data.computed_pet`.
+    formula : str
+        Name of the PET formula, from `[data.pet]`.
+    limits : WeatherLimits
+        Limits of the weather values, from `[model] weather_limits`.
+
+    Returns
+    -------
+    Dataset
+        Dataset of the daily PET in mm/day, (time, y, x).
+
+    Raises
+    ------
+    DataError
+        When the grid has no time axis.
+    """
     import xarray as xr
 
     grid = temperature
@@ -266,20 +378,50 @@ def _pet_grid(temperature: Gridded, formula: str, limits: WeatherLimits):
 
 
 def _window_of(config) -> tuple[datetime, datetime] | None:
-    """The window `[run]` gives to a section without its own dates."""
+    """The window `[run]` gives to a section without its own dates.
+
+    Parameters
+    ----------
+    config : ProjectBase
+        Project, read for `[run]`.
+
+    Returns
+    -------
+    tuple[datetime, datetime] | None
+        Start and end of the run at midnight, None for a run without a start.
+    """
     if config.run.start is None:
         return None
     return _day_start(config.run.start), _day_start(config.run.end)
 
 
 def _undated_window() -> tuple[datetime, datetime]:
-    """The window of an undated run: its one sample, at the start of the run."""
+    """The window of an undated run: its one sample, at the start of the run.
+
+    Returns
+    -------
+    start : datetime
+        Start of the undated time axis.
+    end : datetime
+        The same moment.
+    """
     start = datetime.fromisoformat(str(undated().start))
     return start, start
 
 
 def _day_start(moment: str | date) -> datetime:
-    """The day a moment falls on, at midnight, naive UTC: the bounds of a request are days."""
+    """The day a moment falls on, at midnight, naive UTC: the bounds of a request are days.
+
+    Parameters
+    ----------
+    moment : str | date
+        Date, date and time, or ISO text.
+
+    Returns
+    -------
+    datetime
+        Midnight of the day, without time zone, in UTC.
+    """
     if isinstance(moment, str):
         moment = datetime.fromisoformat(moment)
     if not isinstance(moment, datetime):
@@ -290,7 +432,22 @@ def _day_start(moment: str | date) -> datetime:
 
 
 def _period_of(variable: str, section, window: tuple[datetime, datetime] | None):
-    """The period of one request: each bound of the section, else the one of the run."""
+    """The period of one request: each bound of the section, else the one of the run.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data. Set in `pipeline.data.data_of`.
+    section : BaseModel
+        Section `[data.<variable>]`. Set in `pipeline.data.data_of`.
+    window : tuple[datetime, datetime] | None
+        Start and end of the run, None for none. Set in `pipeline.data.data_of`.
+
+    Returns
+    -------
+    tuple
+        Start and end of the request, None for terrain data or an open bound.
+    """
     if variable in TERRAIN_DATA:
         return None
     first, last = (None, None) if window is None or variable in STATIC else window
@@ -301,7 +458,23 @@ def _period_of(variable: str, section, window: tuple[datetime, datetime] | None)
 
 
 def _mask_of(variable: str, site: Site):
-    """The polygon a spatial variable is clipped to: the watershed, or the buffered box for the geology."""
+    """Give the polygon a spatial variable is clipped to.
+
+    It is the watershed, or the buffered box for the geology.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data. Set in `pipeline.data.data_of`.
+    site : Site
+        Site whose polygons clip the data. From `Prepared.site` or set in
+        `pipeline.trial._of_trial`.
+
+    Returns
+    -------
+    Polygon
+        Clipping polygon, None for a variable read whole.
+    """
     if variable == "dem" or variable in UNMASKED:
         return None
     if variable == "geology" and site.rasters.get("watershed_box_buff_dem") is not None:
@@ -310,7 +483,18 @@ def _mask_of(variable: str, site: Site):
 
 
 def _grid_of(site: Site) -> Raster:
-    """The grid the sources rasterise on: the DEM clipped to the domain, else the site DEM."""
+    """The grid the sources rasterise on: the DEM clipped to the domain, else the site DEM.
+
+    Parameters
+    ----------
+    site : Site
+        Site to read. From `Prepared.site` or set in `pipeline.trial._of_trial`.
+
+    Returns
+    -------
+    Raster
+        DEM clipped to the watershed, else the DEM of the site.
+    """
     clipped = site.rasters.get("watershed_dem")
     if clipped is not None:
         return clipped
@@ -318,7 +502,31 @@ def _grid_of(site: Site) -> Raster:
 
 
 def _request_of(variable: str, section, site: Site, call: Call, window, grid: Raster) -> Request:
-    """The one request of a variable: its cache folder, the box and CRS of the site, the mask, the period, the grid."""
+    """Make the one request of a variable.
+
+    It holds its cache folder, the box and CRS of the site, the mask, the period and the grid.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data. Set in `pipeline.data.data_of`.
+    section : BaseModel
+        Section `[data.<variable>]`. Set in `pipeline.data.data_of`.
+    site : Site
+        Site that gives the box, the CRS and the mask. From `Prepared.site` or set in
+        `pipeline.trial._of_trial`.
+    call : Call
+        What the run may touch. Set in `pipeline.data.data_of`.
+    window : tuple
+        Start and end of the run, None for none. Set in `pipeline.data.data_of`.
+    grid : Raster
+        DEM grid the sources rasterise on. From `pipeline.data._grid_of`.
+
+    Returns
+    -------
+    Request
+        Request of the variable.
+    """
     period = _period_of(variable, section, window)
     start, end = period if period is not None else (None, None)
     request = Request(
@@ -340,6 +548,25 @@ def _at_the_station(variable: str, section, gauge: str | None) -> list:
 
     The station is `station` of the section, else [site] gauge. A source that names other stations
     is refused, and one that reads a grid has none.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data. Set in `pipeline.data.data_of`.
+    section : BaseModel
+        Section `[data.<variable>]`. Set in `pipeline.data.data_of`.
+    gauge : str | None
+        Station of `[site] gauge`, None when it is not written.
+
+    Returns
+    -------
+    list
+        Source entries, set to the one station for a catchment series.
+
+    Raises
+    ------
+    ConfigError
+        When a source names other stations.
     """
     if variable not in GAUGED:
         return section.sources
@@ -362,7 +589,18 @@ def _at_the_station(variable: str, section, gauge: str | None) -> list:
 
 
 def _reads_stations(entry) -> bool:
-    """Whether a source reads chronicles by station, and not a grid."""
+    """Whether a source reads chronicles by station, and not a grid.
+
+    Parameters
+    ----------
+    entry : BaseModel
+        One source entry of a section. Set in `pipeline.data._at_the_station`.
+
+    Returns
+    -------
+    bool
+        True when the source reads chronicles by station.
+    """
     if isinstance(entry, StationSearch):
         return True
     file = str(getattr(entry, "path", None) or getattr(entry, "url", None) or "")
@@ -370,7 +608,31 @@ def _reads_stations(entry) -> bool:
 
 
 def _load_variable(variable: str, entries: list, request: Request, call: Call, sources) -> Loaded:
-    """Call every source of a section and merge their answers."""
+    """Call every source of a section and merge their answers.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data. Set in `pipeline.data.data_of`.
+    entries : list
+        Source entries of the section. From `pipeline.data._at_the_station`.
+    request : Request
+        Request of the variable. From `pipeline.data._request_of`.
+    call : Call
+        What the run may touch. Set in `pipeline.data.data_of`.
+    sources : Mapping
+        Data sources by `<kind>_<source>` name. From `registry.with_plugins`.
+
+    Returns
+    -------
+    Loaded
+        Merged data of every source.
+
+    Raises
+    ------
+    ConfigError
+        When a source is not served.
+    """
     if not entries:
         return Loaded(variable)
     parts = []
@@ -393,7 +655,25 @@ def _load_variable(variable: str, entries: list, request: Request, call: Call, s
 
 
 def _named_maps(maps: dict[str, MapEntry], site: Site, call: Call, sources) -> Loaded:
-    """The rasters of [data.maps], each under the name the project gives it."""
+    """The rasters of [data.maps], each under the name the project gives it.
+
+    Parameters
+    ----------
+    maps : dict[str, MapEntry]
+        Entry of each map, from `[data.maps]`.
+    site : Site
+        Site that gives the box and the CRS. From `Prepared.site` or set in
+        `pipeline.trial._of_trial`.
+    call : Call
+        What the run may touch. Set in `pipeline.data.data_of`.
+    sources : Mapping
+        Data sources by `<kind>_<source>` name. From `registry.with_plugins`.
+
+    Returns
+    -------
+    Loaded
+        Maps as one loaded set, each raster under its name.
+    """
     request = Request("maps", call.data_root / "data" / "maps", site.bounds, site.crs)
     parts = {
         name: sources[f"maps_{spec.source}"](spec, request, call) for name, spec in maps.items()
@@ -405,7 +685,20 @@ def _named_maps(maps: dict[str, MapEntry], site: Site, call: Call, sources) -> L
 
 
 def _concat_features(first, second):
-    """Two feature tables of two sources, concatenated, keeping the CRS of the first."""
+    """Two feature tables of two sources, concatenated, keeping the CRS of the first.
+
+    Parameters
+    ----------
+    first : GeoDataFrame
+        First feature table, whose CRS the result keeps. Set in `pipeline.data._merge`.
+    second : GeoDataFrame
+        Second feature table. Set in `pipeline.data._merge`.
+
+    Returns
+    -------
+    DataFrame
+        Concatenated table.
+    """
     import pandas as pd
 
     frame = pd.concat([first, second], ignore_index=True)
@@ -418,7 +711,21 @@ def _concat_features(first, second):
 
 
 def _merge(variable: str, parts: list[Loaded]) -> Loaded:
-    """The answers of every source of one variable, appended."""
+    """The answers of every source of one variable, appended.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    parts : list[Loaded]
+        Loaded data of each source. Set in `pipeline.data._load_variable` or
+        `pipeline.data._named_maps`.
+
+    Returns
+    -------
+    Loaded
+        One loaded set with every record, raster, field, feature and file.
+    """
     if len(parts) == 1:
         return parts[0]
     records: list = []
@@ -464,6 +771,23 @@ def _check_the_gauge(config, site: Site, loaded: dict[str, Loaded], call: Call) 
     A gauge that names no station of [data.discharge] is refused, and so is a gauge of a
     run that loads no discharge record at all. A gauge that is no Hub'Eau code, a run
     without a delineated area or an offline call is not checked.
+
+    Parameters
+    ----------
+    config : ProjectBase
+        Project, read for `[site] gauge` and `[data.discharge]`.
+    site : Site
+        Site that gives the delineated area. From `Prepared.site` or set in
+        `pipeline.trial._of_trial`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind. Set in `pipeline.data.data_of`.
+    call : Call
+        What the run may touch. Set in `pipeline.data.data_of`.
+
+    Raises
+    ------
+    ConfigError
+        When the gauge names no loaded discharge station.
     """
     records = loaded.get("discharge", Loaded("discharge")).records
     gauge = config.site.gauge
@@ -495,4 +819,11 @@ def _check_the_gauge(config, site: Site, loaded: dict[str, Loaded], call: Call) 
 
 
 def _warn(message: str) -> None:
+    """Issue a warning that points at the caller.
+
+    Parameters
+    ----------
+    message : str
+        Text of the warning. Set in `pipeline.data._check_the_gauge` or `pipeline.data.data_of`.
+    """
     warn(message, stacklevel=3)

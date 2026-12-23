@@ -29,7 +29,23 @@ MEANS = {
 
 
 def points_per_side(grid: Grid, pixel_size: float, sampling: CellSampling) -> int:
-    """Sample count per cell side: `points_per_pixel` in each pixel across the median cell."""
+    """Sample count per cell side: `points_per_pixel` in each pixel across the median cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh whose median cell area sets the side of a cell, from `pipeline.mesh.mesh_of`.
+    pixel_size : float
+        Width of a pixel, in the unit of the grid coordinates. From `model.raster._pixel_size`.
+    sampling : CellSampling
+        How a cell reads the pixels, `sampling` of the property. From `PropertyValue.sampling`.
+
+    Returns
+    -------
+    int
+        Number of points along a side of a cell, `fewest_points` when the pixel size or the cell
+        side cannot be used.
+    """
     side = float(np.sqrt(np.median(geometry(grid).areas)))
     if not np.isfinite(pixel_size) or pixel_size <= 0.0 or not np.isfinite(side):
         return sampling.fewest_points
@@ -38,6 +54,20 @@ def points_per_side(grid: Grid, pixel_size: float, sampling: CellSampling) -> in
 
 
 def _transformer(grid_crs: str | None, map_crs: str | None):
+    """Build the transformer from the CRS of the grid to the CRS of the raster.
+
+    Parameters
+    ----------
+    grid_crs : str | None
+        CRS of the grid, None when the grid declares none. From `Grid.crs`.
+    map_crs : str | None
+        CRS of the raster, None when the file declares none. From `Raster.crs`.
+
+    Returns
+    -------
+    pyproj.Transformer | None
+        Transformer with x before y, None when a CRS is missing or both are the same.
+    """
     if not grid_crs or not map_crs:
         return None
     from pyproj import CRS, Transformer
@@ -48,6 +78,22 @@ def _transformer(grid_crs: str | None, map_crs: str | None):
 
 
 def _pixel_size(raster: Raster, to_map) -> float:
+    """Compute the pixel size of a raster in the coordinates of the grid.
+
+    Parameters
+    ----------
+    raster : Raster
+        Property raster to measure. Set in `model.properties.map_properties`.
+    to_map : pyproj.Transformer | None
+        Transformer from the grid CRS to the raster CRS, None when they need no conversion. From
+        `model.raster._transformer`.
+
+    Returns
+    -------
+    float
+        Smaller side of a pixel without a transformer, else side of a square pixel of the same mean
+        area in the grid CRS.
+    """
     if to_map is None:
         return float(min(abs(raster.transform[0]), abs(raster.transform[4])))
     xmin, ymin, xmax, ymax = raster.bounds
@@ -68,6 +114,30 @@ def raster_cells(
 
     Cells with no valid sample return NaN. Geometric and harmonic means require strictly
     positive values and raise ConfigError (E101) otherwise.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh that receives the values, from `pipeline.mesh.mesh_of`.
+    raster : Raster
+        Property raster from `[data.maps]`, read in its own CRS.
+    mean : str
+        Name of the mean, a key of `MEANS`: "arithmetic", "geometric" or "harmonic". Set in
+        `model.properties._map_one`.
+    name : str
+        Name of the map, used in the refusal message. From `PropertyValue.map`.
+    sampling : CellSampling, optional
+        How a cell reads the pixels, `sampling` of the property. From `PropertyValue.sampling`.
+
+    Returns
+    -------
+    np.ndarray
+        One value per cell, in the unit of the raster, NaN where no sample is valid.
+
+    Raises
+    ------
+    ConfigError
+        When a geometric or harmonic mean meets a value of 0 or less (E101).
     """
     values = np.asarray(raster.values, dtype=float).copy()
     if raster.nodata is not None:

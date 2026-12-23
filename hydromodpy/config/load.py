@@ -64,7 +64,19 @@ Path_ = tuple[str, ...]
 
 @dataclass
 class _Layer:
-    """One file, overlay or group of `--set` values, and how its relative paths are read."""
+    """One file, overlay or group of `--set` values, and how its relative paths are read.
+
+    Parameters
+    ----------
+    origin : str
+        File, overlay or `--set` key that wrote the layer.
+    values : dict
+        Tables of the layer.
+    prefix : str, optional
+        Path from the project root to the folder of the file, empty when it is the root.
+    unset : tuple[str, ...], optional
+        Dotted keys of the layers below that this one takes away.
+    """
 
     origin: str
     values: dict
@@ -74,13 +86,27 @@ class _Layer:
 
 @dataclass
 class _Laid:
-    """The tables laid so far and the origin of each of their keys."""
+    """The tables laid so far and the origin of each of their keys.
+
+    Parameters
+    ----------
+    values : dict, optional
+        Tables laid so far.
+    origins : dict[Path_, str], optional
+        Layer that wrote each key, by the path of the key.
+    """
 
     values: dict = field(default_factory=dict)
     origins: dict[Path_, str] = field(default_factory=dict)
 
     def forget(self, path: Path_) -> None:
-        """Drop the origins of a key and of everything under it."""
+        """Drop the origins of a key and of everything under it.
+
+        Parameters
+        ----------
+        path : Path_
+            Path of the key.
+        """
         for known in [k for k in self.origins if k[: len(path)] == path]:
             del self.origins[known]
 
@@ -89,7 +115,22 @@ class _Laid:
 
 
 def _unset(laid: _Laid, dotted: str, origin: str) -> None:
-    """Take a key, or an entry of a list by its name, away from the layers below."""
+    """Take a key, or an entry of a list by its name, away from the layers below.
+
+    Parameters
+    ----------
+    laid : _Laid
+        Tables laid so far, changed in place. Set in `config.load.laid_over`.
+    dotted : str
+        Dotted key, or entry of a list by its name. Set in `config.load.laid_over`.
+    origin : str
+        Layer that asks, for the refusal. Set in `config.load.laid_over`.
+
+    Raises
+    ------
+    ConfigError
+        When no layer below writes the key.
+    """
     *parents, last = path = keys_of(dotted)
     at: Any = laid.values
     for key in parents:
@@ -109,7 +150,22 @@ def _unset(laid: _Laid, dotted: str, origin: str) -> None:
 
 
 def _rebased(value: Any, annotation: Any, layer: _Layer) -> Any:
-    """A relative path as the project root reads it. Every other value goes through as it is."""
+    """A relative path as the project root reads it. Every other value goes through as it is.
+
+    Parameters
+    ----------
+    value : Any
+        Value written by a layer. Set in `config.load._laid_value`.
+    annotation : Any
+        Type annotation of the key, which says whether it is a path. Set in `config.load._lay`.
+    layer : _Layer
+        Layer that writes the value. Set in `config.load.laid_over`.
+
+    Returns
+    -------
+    Any
+        Relative path read from the project root, any other value unchanged.
+    """
     if isinstance(value, list):
         entry = entry_annotation(annotation, list)
         return [_rebased(v, entry, layer) for v in value] if entry is not None else value
@@ -121,11 +177,38 @@ def _rebased(value: Any, annotation: Any, layer: _Layer) -> Any:
 
 
 def _named(value: Any) -> bool:
+    """Tell whether a value is a list of tables that all carry a `name`.
+
+    Parameters
+    ----------
+    value : Any
+        Value of a key. Set in `config.load._laid_value` or `config.load._unset`.
+
+    Returns
+    -------
+    bool
+        True for such a list, also for an empty one.
+    """
     return isinstance(value, list) and all(isinstance(v, dict) and "name" in v for v in value)
 
 
 def _drop_the_other_ways(cls: type[Options], below: dict, above: dict) -> list[str]:
-    """The keys of `below` that a way written by `above` replaces."""
+    """The keys of `below` that a way written by `above` replaces.
+
+    Parameters
+    ----------
+    cls : type[Options]
+        Options class of the table, which declares the ways. Set in `config.load._lay`.
+    below : dict
+        Table of the layers below. From `_Laid.values` or set in `config.load._laid_value`.
+    above : dict
+        Table laid over it. Set in `config.load._laid_value` or `config.load.laid_over`.
+
+    Returns
+    -------
+    list[str]
+        Keys of `below` to drop.
+    """
     dropped: list[str] = []
     for ways in cls.ways():
         written = [way for way in ways if way in above]
@@ -141,7 +224,18 @@ def _drop_the_other_ways(cls: type[Options], below: dict, above: dict) -> list[s
 
 
 def _with_unit(text: str) -> bool:
-    """Whether a text is a number followed by its unit."""
+    """Whether a text is a number followed by its unit.
+
+    Parameters
+    ----------
+    text : str
+        Text value of a key. Set in `config.load._drop_the_other_ways`.
+
+    Returns
+    -------
+    bool
+        True when `units.parse` finds a unit.
+    """
     try:
         return bool(parse(text)[1])
     except ValueError:
@@ -149,7 +243,23 @@ def _with_unit(text: str) -> bool:
 
 
 def _lay(laid: _Laid, below: dict, above: dict, annotation: Any, path: Path_, layer: _Layer):
-    """Lay the table `above` of a layer over `below`, in place."""
+    """Lay the table `above` of a layer over `below`, in place.
+
+    Parameters
+    ----------
+    laid : _Laid
+        Tables laid so far, whose origins are updated. Set in `config.load.laid_over`.
+    below : dict
+        Table changed in place. From `_Laid.values` or set in `config.load._laid_value`.
+    above : dict
+        Table of the layer. Set in `config.load._laid_value` or `config.load.laid_over`.
+    annotation : Any
+        Type annotation of the table.
+    path : Path_
+        Path of the table.
+    layer : _Layer
+        Layer that writes `above`. Set in `config.load.laid_over`.
+    """
     entry = entry_annotation(annotation, dict)
     cls = None if entry is not None else class_of(annotation, above)
     if cls is not None:
@@ -173,7 +283,28 @@ def _lay(laid: _Laid, below: dict, above: dict, annotation: Any, path: Path_, la
 def _laid_value(
     laid: _Laid, old: Any, new: Any, annotation: Any, path: Path_, layer: _Layer
 ) -> Any:
-    """The value of one key once `new` is laid over `old`."""
+    """The value of one key once `new` is laid over `old`.
+
+    Parameters
+    ----------
+    laid : _Laid
+        Tables laid so far, whose origins are updated. Set in `config.load.laid_over`.
+    old : Any
+        Value of the layers below, None when there is none. Set in `config.load._lay`.
+    new : Any
+        Value the layer writes. Set in `config.load._lay`.
+    annotation : Any
+        Type annotation of the key, None when unknown. Set in `config.load._lay`.
+    path : Path_
+        Path of the key. Set in `config.load._lay`.
+    layer : _Layer
+        Layer that writes `new`. Set in `config.load.laid_over`.
+
+    Returns
+    -------
+    Any
+        Value of the key.
+    """
     cls = class_of(annotation, new) if annotation is not None else None
     if cls is not None and entry_annotation(annotation, list) is None:
         new = cls.expand(new)
@@ -205,7 +336,23 @@ def _laid_value(
 
 
 def read_toml(path: Path) -> dict:
-    """A TOML file as a dict, refused with E101 when it does not parse."""
+    """A TOML file as a dict, refused with E101 when it does not parse.
+
+    Parameters
+    ----------
+    path : Path
+        TOML file. From `api.verbs.project_file` or set in `config.load.laid_over`.
+
+    Returns
+    -------
+    dict
+        Its tables.
+
+    Raises
+    ------
+    ConfigError
+        When the file is missing or is not valid TOML.
+    """
     try:
         return tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -221,6 +368,16 @@ def root_of(path: Path) -> Path:
 
     A run and a calibration session keep project files in their folders, `<root>/runs/<run>/` and
     `<root>/sessions/<session>/found/`: these were written for the project they are in.
+
+    Parameters
+    ----------
+    path : Path
+        Project file.
+
+    Returns
+    -------
+    Path
+        Folder of the project.
     """
     folder = Path(path).resolve().parent
     if (folder / "outcome.json").is_file() or (folder / "session.json").is_file():
@@ -229,7 +386,27 @@ def root_of(path: Path) -> Path:
 
 
 def _layers_of(path: Path, root: Path, reading: tuple[Path, ...] = ()) -> list[_Layer]:
-    """The base files of a file, theirs first, then the file itself."""
+    """The base files of a file, theirs first, then the file itself.
+
+    Parameters
+    ----------
+    path : Path
+        Project file or overlay, resolved. Set in `config.load.laid_over`.
+    root : Path
+        Folder of the project. From `Document.root`.
+    reading : tuple[Path, ...], optional
+        Files being read above this one, to refuse a loop.
+
+    Returns
+    -------
+    list[_Layer]
+        Layers of the base files, then of the file.
+
+    Raises
+    ------
+    ConfigError
+        When base files read each other, or the file is not valid or is of HydroModPy 2.
+    """
     if path in reading:
         chain = " -> ".join(p.name for p in (*reading, path))
         raise ConfigError(f"base files read each other ({chain}), remove one", code="E101")
@@ -248,7 +425,27 @@ def _layers_of(path: Path, root: Path, reading: tuple[Path, ...] = ()) -> list[_
 
 
 def _texts_of(values: dict, key: str, path: Path) -> tuple[str, ...]:
-    """Take a text, or a list of texts, out of the top of a file."""
+    """Take a text, or a list of texts, out of the top of a file.
+
+    Parameters
+    ----------
+    values : dict
+        Tables of the file, from which `key` is removed. From `config.load.read_toml`.
+    key : str
+        "base" or "unset".
+    path : Path
+        File, for the refusal. Set in `config.load.laid_over`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The texts.
+
+    Raises
+    ------
+    ConfigError
+        When the value is not a text or a list of texts.
+    """
     found = values.pop(key, [])
     found = [found] if isinstance(found, str) else found
     if not isinstance(found, list) or not all(isinstance(text, str) for text in found):
@@ -257,7 +454,20 @@ def _texts_of(values: dict, key: str, path: Path) -> tuple[str, ...]:
 
 
 def _refuse_the_old_form(path: Path, values: dict) -> None:
-    """Refuse a project of HydroModPy 2 with the new place of each of its sections."""
+    """Refuse a project of HydroModPy 2 with the new place of each of its sections.
+
+    Parameters
+    ----------
+    path : Path
+        File, for the refusal. Set in `config.load.laid_over`.
+    values : dict
+        Tables of the file. From `config.load.read_toml`.
+
+    Raises
+    ------
+    ConfigError
+        When the file has a section of HydroModPy 2.
+    """
     old = [key for key in values if key in OLD_SECTIONS]
     if old:
         places = ", ".join(f"{key} -> {OLD_SECTIONS[key]}" for key in old)
@@ -273,6 +483,21 @@ def read_assignments(texts: tuple[str, ...] | list[str]) -> dict[str, Any]:
 
     The right side is a TOML value, and a text when it does not parse or when the key only takes
     a text (`--set run.name=2024`). A key with a dot is quoted (`data.maps."k.2024".path=...`).
+
+    Parameters
+    ----------
+    texts : tuple[str, ...] | list[str]
+        The `key.path=value` texts of a command line.
+
+    Returns
+    -------
+    dict[str, Any]
+        Value of each dotted key.
+
+    Raises
+    ------
+    ConfigError
+        When a text has no "=" or its key is not a key.
     """
     out = {}
     for text in texts:
@@ -288,7 +513,18 @@ def read_assignments(texts: tuple[str, ...] | list[str]) -> dict[str, Any]:
 
 
 def value_of(text: str) -> Any:
-    """A value written on a command line, read as TOML, and the text itself when it is not TOML."""
+    """A value written on a command line, read as TOML, and the text itself when it is not TOML.
+
+    Parameters
+    ----------
+    text : str
+        Right side of an assignment. Set in `api.verbs.figure` or `config.load.read_assignments`.
+
+    Returns
+    -------
+    Any
+        TOML value, or the stripped text.
+    """
     try:
         return tomllib.loads(f"v = {text.strip()}")["v"]
     except tomllib.TOMLDecodeError:
@@ -296,7 +532,23 @@ def value_of(text: str) -> Any:
 
 
 def keys_of(dotted: str) -> Path_:
-    """The keys of a dotted path, a quoted one kept whole."""
+    """The keys of a dotted path, a quoted one kept whole.
+
+    Parameters
+    ----------
+    dotted : str
+        Dotted key.
+
+    Returns
+    -------
+    Path_
+        Its parts.
+
+    Raises
+    ------
+    ConfigError
+        When the text is not a key.
+    """
     try:
         table = tomllib.loads(f"{dotted} = 0")
     except tomllib.TOMLDecodeError:
@@ -309,7 +561,18 @@ def keys_of(dotted: str) -> Path_:
 
 
 def _tables_of(assignments: Mapping[str, Any]) -> dict:
-    """The tables a mapping of dotted keys writes."""
+    """The tables a mapping of dotted keys writes.
+
+    Parameters
+    ----------
+    assignments : Mapping[str, Any]
+        Values by dotted key. Set in `config.load.laid_over`.
+
+    Returns
+    -------
+    dict
+        Nested tables.
+    """
     out: dict = {}
     for dotted, value in assignments.items():
         *parents, last = keys_of(dotted)
@@ -321,7 +584,22 @@ def _tables_of(assignments: Mapping[str, Any]) -> dict:
 
 
 def read(path: Path | str, overlays: tuple = (), set: Mapping[str, Any] | None = None) -> Document:  # noqa: A002
-    """The tables of a project file once laid, before any validation."""
+    """The tables of a project file once laid, before any validation.
+
+    Parameters
+    ----------
+    path : Path | str
+        Project file.
+    overlays : tuple, optional
+        Files laid over it, in order.
+    set : Mapping[str, Any] | None, optional
+        Values by dotted key, laid last.
+
+    Returns
+    -------
+    Document
+        Laid tables with the origin of each key.
+    """
     path = Path(path).resolve()
     return laid_over(Document(root_of(path), {}, {}), (path, *overlays), set)
 
@@ -331,7 +609,22 @@ def laid_over(
     overlays: tuple = (),
     set: Mapping[str, Any] | None = None,  # noqa: A002
 ) -> Document:
-    """A document with project files, then the values of `set`, laid over it."""
+    """A document with project files, then the values of `set`, laid over it.
+
+    Parameters
+    ----------
+    document : Document
+        Tables laid so far, which are not changed.
+    overlays : tuple, optional
+        Project files laid over it, in order. Set in `campaign.run._cases_of` or `config.load.read`.
+    set : Mapping[str, Any] | None, optional
+        Values by dotted key, laid last.
+
+    Returns
+    -------
+    Document
+        New document.
+    """
     laid = _Laid(copy.deepcopy(dict(document.values)), dict(document.origins))
     layers = [
         layer for path in overlays for layer in _layers_of(Path(path).resolve(), document.root)
@@ -356,6 +649,20 @@ def _where(document: Document, loc: tuple) -> tuple[Path_, str]:
 
     The schema puts the names of its classes and validators in the path of an error. They are
     no keys of the project, so a part the tables do not hold is left out, except the last one.
+
+    Parameters
+    ----------
+    document : Document
+        Laid tables of the project.
+    loc : tuple
+        Path of a schema error. Set in `config.load.project_of`.
+
+    Returns
+    -------
+    keys : Path_
+        Parts of the key the error is about.
+    origin : str
+        Layer that wrote it, "the project" when none did.
     """
     keys: list[str] = []
     at: Any = document.values
@@ -374,6 +681,20 @@ def _where(document: Document, loc: tuple) -> tuple[Path_, str]:
 
 
 def _sentence(document: Document, error: Mapping[str, Any]) -> str:
+    """Write the refusal of one schema error.
+
+    Parameters
+    ----------
+    document : Document
+        Laid tables of the project.
+    error : Mapping[str, Any]
+        One entry of `ValidationError.errors()`. Set in `config.load.project_of`.
+
+    Returns
+    -------
+    str
+        Sentence with the key, the message and the layer.
+    """
     keys, origin = _where(document, error["loc"])
     message = error["msg"].removeprefix("Value error, ")
     if error["type"] == "extra_forbidden":
@@ -390,7 +711,20 @@ def _sentence(document: Document, error: Mapping[str, Any]) -> str:
 
 
 def document_at(document: Document, keys: list[str] | Path_) -> Any:
-    """The value at a path of keys, None when a part is absent. A number is a rank in a list."""
+    """The value at a path of keys, None when a part is absent. A number is a rank in a list.
+
+    Parameters
+    ----------
+    document : Document
+        Laid tables of the project.
+    keys : list[str] | Path_
+        Parts of the path.
+
+    Returns
+    -------
+    Any
+        Value at the path, None when a part is absent.
+    """
     at: Any = document.values
     for key in keys:
         if isinstance(at, list) and key.isdigit() and int(key) < len(at):
@@ -401,7 +735,23 @@ def document_at(document: Document, keys: list[str] | Path_) -> Any:
 
 
 def project_of(document: Document) -> ProjectBase:
-    """The Project of the laid tables, refused with E101 and the first broken keys."""
+    """The Project of the laid tables, refused with E101 and the first broken keys.
+
+    Parameters
+    ----------
+    document : Document
+        Laid tables, from `config.load.laid_over`.
+
+    Returns
+    -------
+    ProjectBase
+        Checked project.
+
+    Raises
+    ------
+    ConfigError
+        When a key is broken or a rule between sections is.
+    """
     try:
         project = project_class().model_validate(document.values)
     except ValidationError as error:
@@ -416,6 +766,18 @@ def from_dict(tables: Mapping[str, Any], root: Path | str = ".") -> ProjectBase:
     """The Project of tables written in Python, the ones a project file would hold.
 
     `root` is the folder of the project: its runs go there and a relative path is read from it.
+
+    Parameters
+    ----------
+    tables : Mapping[str, Any]
+        Tables of a project.
+    root : Path | str, optional
+        Folder of the project.
+
+    Returns
+    -------
+    ProjectBase
+        Checked project.
     """
     return project_of(Document(Path(root).expanduser().resolve(), copy.deepcopy(dict(tables)), {}))
 
@@ -424,5 +786,19 @@ def load(path: Path | str, overlays: tuple = (), set: Mapping[str, Any] | None =
     """The Project of a file, its overlays laid over it, then the values of `set`.
 
     `set` maps a dotted key to a value: `load("p.toml", set={"model.K": "2e-4 m/s"})`.
+
+    Parameters
+    ----------
+    path : Path | str
+        Project file.
+    overlays : tuple, optional
+        Files laid over it, in order.
+    set : Mapping[str, Any] | None, optional
+        Values by dotted key, laid last.
+
+    Returns
+    -------
+    BaseModel
+        Checked project.
     """
     return project_of(read(path, overlays, set))

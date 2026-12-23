@@ -53,7 +53,27 @@ from hydromodpy.mesh.sizing import (
 
 
 def plan(options: MeshOptions, inputs: MeshInputs, *, outlet=None) -> MeshPlan:
-    """The plan the engine of `options` meshes `inputs` with, in metres, project CRS."""
+    """The plan the engine of `options` meshes `inputs` with, in metres, project CRS.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Geometries of the site, from `pipeline.mesh.mesh_inputs`.
+    outlet : shapely.geometry.Point, optional
+        Declared outlet in m, None without one, from `pipeline.mesh.mesh_inputs`.
+
+    Returns
+    -------
+    MeshPlan
+        Plan the mesh engine reads.
+
+    Raises
+    ------
+    MeshError
+        When the domain is not a valid non-empty polygon with a positive area.
+    """
     import shapely
 
     working = prepare_inputs(inputs, options.lines)
@@ -99,9 +119,23 @@ def plan(options: MeshOptions, inputs: MeshInputs, *, outlet=None) -> MeshPlan:
 
 
 def prepare_inputs(inputs: MeshInputs, lines: LineNumbers = LineNumbers()) -> MeshInputs:
-    """The inputs as the planner works on them: contacts out of the geology map, walls in the barriers.
+    """Prepare the inputs as the planner works on them.
+
+    The contacts are taken out of the geology map and the walls join the barriers.
 
     `lines` holds the grid on which the outlines of the map are rounded.
+
+    Parameters
+    ----------
+    inputs : MeshInputs
+        Geometries of the site, from `pipeline.mesh.mesh_inputs`.
+    lines : LineNumbers, optional
+        Line cleanup numbers, which hold the rounding grid of the map outlines, from `[mesh.lines]`.
+
+    Returns
+    -------
+    MeshInputs
+        Inputs with the geology as contact lines and the cutoff walls among the barriers.
     """
     geology = inputs.geology
     if geology is not None and not isinstance(geology, GeologyLines):
@@ -119,6 +153,25 @@ def prepare_inputs(inputs: MeshInputs, lines: LineNumbers = LineNumbers()) -> Me
 
 
 def _lumped_catchment(options: MeshOptions, inputs: MeshInputs):
+    """Return the catchment polygon that a lumped engine meshes.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Prepared inputs, from `mesh.plan.prepare_inputs`.
+
+    Returns
+    -------
+    shapely.geometry.Polygon
+        Delineated catchment.
+
+    Raises
+    ------
+    MeshError
+        When the inputs have no catchment polygon.
+    """
     if inputs.catchment is None:
         raise MeshError(
             f"mesh.engine = {options.engine!r} meshes the catchment as one cell, and the run "
@@ -131,7 +184,19 @@ def _lumped_catchment(options: MeshOptions, inputs: MeshInputs):
 
 @dataclass(frozen=True)
 class _Sizing:
-    """The families of a plan as the engine meshes them, and the sizes they follow."""
+    """The families of a plan as the engine meshes them, and the sizes they follow.
+
+    Parameters
+    ----------
+    families : tuple[LineFamily, ...]
+        Line families as the engine meshes them.
+    size_field : SizeField | None
+        Target size on the DEM grid, None when the cells are not graded.
+    nominal : float
+        Nominal cell size, in m.
+    notes : tuple[str, ...]
+        Notes of the families and of the sizes.
+    """
 
     families: tuple[LineFamily, ...]
     size_field: SizeField | None
@@ -140,12 +205,44 @@ class _Sizing:
 
 
 def _size_at(sizing: _Sizing, xy: np.ndarray) -> np.ndarray:
+    """Sample the target cell size at points.
+
+    Parameters
+    ----------
+    sizing : _Sizing
+        Sizes of the plan, from `mesh.plan._sizing`.
+    xy : np.ndarray
+        Points (n, 2) of x and y in m.
+
+    Returns
+    -------
+    np.ndarray
+        Size at each point, in m.
+    """
     if sizing.size_field is None:
         return np.full(len(xy), sizing.nominal)
     return sample(sizing.size_field, xy)
 
 
 def _sizing(options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float) -> _Sizing:
+    """Build the line families and the size field of a plan.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Prepared inputs, from `mesh.plan.prepare_inputs`.
+    domain : shapely.geometry.Polygon
+        Area to mesh, from `MeshInputs.domain` or `mesh.msh.triangulation_domain`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    _Sizing
+        Families, size field, nominal size and notes.
+    """
     families, notes = requested_families(options, inputs, domain, pixel=pixel)
     if options.engine not in GRADED or inputs.triangulation is not None:
         return _Sizing(families, None, options.cell_size or pixel, notes)
@@ -162,6 +259,18 @@ def _sizing(options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float) -
     terms = refinement_terms(options, inputs, families, h0=h0, pixel=pixel)
 
     def field(gaps: list) -> SizeField:
+        """Build the size field with the terms of the line gaps.
+
+        Parameters
+        ----------
+        gaps : list
+            Size terms of the gaps between lines, from `mesh.sizing.line_gap_terms`.
+
+        Returns
+        -------
+        SizeField
+            Target size on the DEM grid.
+        """
         return build_size_field(
             inputs.grid,
             h0=h0,

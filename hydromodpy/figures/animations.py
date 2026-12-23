@@ -51,7 +51,24 @@ Period = Annotated[
 
 
 def _checked_period(period: Period) -> Period:
-    """The `period` option, refused when one of its two days is not a date."""
+    """The `period` option, refused when one of its two days is not a date.
+
+    Parameters
+    ----------
+    period : Period
+        Two days (first, last) as dates, both included, or None to keep every period. Set in
+        `figures.animations.animation`.
+
+    Returns
+    -------
+    Period
+        The same value.
+
+    Raises
+    ------
+    DisplayError
+        When the value is not two dates or the end is before the start.
+    """
     if period is None:
         return None
     try:
@@ -88,6 +105,47 @@ def animation(
 
     The frames share one colour scale, computed over every drawn period. `period` keeps only the
     frames between two days, both included. The GIF loops forever, one frame for `seconds`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : str
+        Name of the field to map, a key of `fields.FIELDS`.
+    path : Path
+        GIF file to write. Its parent folder is created.
+    every : Every, optional
+        One frame every this many saved periods, 1 or more.
+    period : Period, optional
+        Two days (YYYY-MM-DD), both included, that keep only the frames between them. None keeps
+        all.
+    seconds : Seconds, optional
+        Time a frame stays on screen, in s.
+    overlays : Overlays, optional
+        Names drawn over the values, keys of `figures.backdrop.OVERLAYS`.
+    limits : Limits, optional
+        Ends of the colour scale, in the unit the figure shows.
+    scale : Scale, optional
+        "linear" or "log" colour scale, None for the usual one of the variable.
+    layer : Layer, optional
+        Layer to map, 0 at the top. None takes the first active one, or their sum for a flow.
+    solute : Solute, optional
+        Solute of a concentration, when the run has several.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    list[Path]
+        List with the path of the GIF.
+
+    Raises
+    ------
+    DisplayError
+        When an option is invalid, the mesh is one row or one column, or no saved period is inside
+        `period`.
     """
     import PIL.Image
 

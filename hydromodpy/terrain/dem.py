@@ -142,8 +142,21 @@ class SyntheticDomain(Options):
 
 @dataclass(frozen=True)
 class Raster:
-    """One band of a raster in memory: values, affine transform, CRS, no-data, and the name its
-    source declared (a layer base, a property map), empty for the others."""
+    """One band of a raster in memory.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Pixels of the band, (rows, columns), row 0 at the north.
+    transform : tuple[float, float, float, float, float, float]
+        Affine transform in rasterio order (a, b, c, d, e, f).
+    crs : str | None
+        CRS of the grid, None when the file declares none.
+    nodata : float | None
+        Value that marks a pixel without data, None when the file declares none.
+    name : str, optional
+        Name declared by the source, such as a layer base or a property map, empty for the others.
+    """
 
     values: np.ndarray
     transform: tuple[float, float, float, float, float, float]
@@ -153,14 +166,17 @@ class Raster:
 
     @property
     def shape(self) -> tuple[int, int]:
+        """Number of rows and of columns."""
         return self.values.shape
 
     @property
     def dx(self) -> float:
+        """Width of a pixel, in the unit of the CRS."""
         return float(abs(self.transform[0]))
 
     @property
     def bounds(self) -> tuple[float, float, float, float]:
+        """Extent of the grid as (xmin, ymin, xmax, ymax), in the unit of the CRS."""
         a, _, c, _, e, f = self.transform
         rows, cols = self.values.shape
         return (c, f + e * rows, c + a * cols, f)
@@ -168,7 +184,54 @@ class Raster:
 
 @dataclass(frozen=True)
 class Site:
-    """The DEM of a site and its outline, in metres, row 0 at the north."""
+    """The DEM of a site and its outline, in metres, row 0 at the north.
+
+    Parameters
+    ----------
+    dem : np.ndarray
+        Elevations of the domain in m, (rows, columns) float64, a window of `routed` for a real
+        site.
+    xmin : float
+        West edge of the DEM, in m.
+    ymax : float
+        North edge of the DEM, in m.
+    dx : float
+        Width of a cell along x, in m.
+    dy : float
+        Height of a cell along y, in m.
+    crs : str
+        Projected CRS of the site.
+    nodata : float
+        No-data value of the DEM, `DEM_NODATA` when the raster declares none.
+    outline : object
+        Polygon of the domain (shapely).
+    outlet : tuple[float, float] | None, optional
+        Outlet (x, y) snapped to the drainage, in m, None for a synthetic site.
+    name : str, optional
+        Name of the site.
+    synthetic : bool, optional
+        True when the DEM comes from `synthetic_site`.
+    routed : Raster | None, optional
+        Whole DEM given to the terrain engine, None for a synthetic site.
+    conditioned : Raster | None, optional
+        Same DEM once its depressions are filled or breached, None for a synthetic site.
+    pointer : Raster | None, optional
+        D8 pointer of the routed grid (int16), None for a synthetic site.
+    accumulation : Raster | None, optional
+        Flow accumulation of the routed grid (float32), None for a synthetic site.
+    polygons : dict[str, object], optional
+        Outlines by name, such as the watershed, its box, its buffers and the contour.
+    rasters : dict[str, Raster], optional
+        Rasters clipped to the domain, by name.
+    network : object | None, optional
+        Stream network drawn from the DEM (GeoDataFrame).
+    metadata : dict[str, str], optional
+        Record of the geographic step.
+    files : tuple[Path, ...], optional
+        Files the DEM was read from.
+    provenance : tuple, optional
+        Origin of each of these files, as entries of `data.source`.
+    """
 
     dem: np.ndarray  # (rows, columns) float64
     xmin: float
@@ -197,6 +260,7 @@ class Site:
 
     @property
     def shape(self) -> tuple[int, int]:
+        """Number of rows and of columns of the DEM."""
         return self.dem.shape
 
     @property
@@ -206,12 +270,27 @@ class Site:
 
     @property
     def bounds(self) -> tuple[float, float, float, float]:
+        """Extent of the DEM as (xmin, ymin, xmax, ymax), in m."""
         rows, cols = self.dem.shape
         return (self.xmin, self.ymax - rows * self.dy, self.xmin + cols * self.dx, self.ymax)
 
 
 def window_of(raster: Raster, site: Site) -> np.ndarray:
-    """The pixels of `raster` under the DEM of `site`, a window of the same grid."""
+    """The pixels of `raster` under the DEM of `site`, a window of the same grid.
+
+    Parameters
+    ----------
+    raster : Raster
+        Raster on the grid routed by the terrain engine, such as `Site.pointer`. From
+        `Prepared.ground` or set in `pipeline.trial._of_trial`.
+    site : Site
+        Site whose DEM gives the window, from `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    np.ndarray
+        Pixels under the DEM of the site, a view of `raster`.
+    """
     row = round((raster.transform[5] - site.ymax) / site.dy)
     col = round((site.xmin - raster.transform[2]) / site.dx)
     rows, cols = site.shape
@@ -219,9 +298,21 @@ def window_of(raster: Raster, site: Site) -> np.ndarray:
 
 
 def topography(domain: SyntheticDomain) -> np.ndarray:
-    """Elevation of each cell of a synthetic site, float64, row 0 at the north: the flat
-    base, the plane rising to the west, or the dome of the island (crest at the centre,
-    shoreline at `island_radius`, sea floor outside)."""
+    """Compute the elevation of each cell of a synthetic site.
+
+    The ground is flat, a plane that rises to the west, or the dome of an island. The dome has its
+    crest at the centre, its shoreline at `island_radius` and the sea floor outside.
+
+    Parameters
+    ----------
+    domain : SyntheticDomain
+        Size, cells and shape of the rectangle, from `[site.synthetic]`.
+
+    Returns
+    -------
+    np.ndarray
+        Elevations in m, (rows, columns) float64, row 0 at the north.
+    """
     length_x, length_y = float(domain.size[0]), float(domain.size[1])
     nx, ny = domain.cells
     nrow, ncol = ny, nx
@@ -247,7 +338,20 @@ def topography(domain: SyntheticDomain) -> np.ndarray:
 
 
 def synthetic_site(domain: SyntheticDomain, crs: str | None = None) -> Site:
-    """The site of a synthetic case: its formula DEM and the rectangle as outline."""
+    """The site of a synthetic case: its formula DEM and the rectangle as outline.
+
+    Parameters
+    ----------
+    domain : SyntheticDomain
+        Size, cells and shape of the rectangle, from `[site.synthetic]`.
+    crs : str | None, optional
+        CRS of the site, `SYNTHETIC_CRS` when None. From `SiteOptions.crs`.
+
+    Returns
+    -------
+    Site
+        Site with its formula DEM, without routed rasters or outlet.
+    """
     from shapely.geometry import box
 
     length_x, length_y = float(domain.size[0]), float(domain.size[1])
@@ -269,9 +373,29 @@ def synthetic_site(domain: SyntheticDomain, crs: str | None = None) -> Site:
 
 
 def read_dem(path: Path) -> tuple[np.ndarray, tuple, str, float]:
-    """A single-band DEM raster as (float64 values with NaN on no-data, transform, CRS,
-    nodata). Refused when the CRS is not projected in metres or the grid is not
-    north-up."""
+    """Read a single-band DEM raster.
+
+    Parameters
+    ----------
+    path : Path
+        DEM file, in a format rasterio opens. From `data.dem._file_at` or `data.dem._ign_hit`.
+
+    Returns
+    -------
+    values : np.ndarray
+        Elevations in m, float64, NaN on the no-data cells.
+    transform : tuple
+        Affine transform in rasterio order (a, b, c, d, e, f).
+    crs : str
+        Projected CRS of the file.
+    nodata : float
+        No-data value of the file, `DEM_NODATA` when it declares none.
+
+    Raises
+    ------
+    ValueError
+        When the CRS is not projected or the grid is not north-up.
+    """
     import rasterio
 
     with rasterio.open(path) as src:
@@ -288,7 +412,18 @@ def read_dem(path: Path) -> tuple[np.ndarray, tuple, str, float]:
 
 
 def read_raster(path: Path) -> Raster:
-    """Band 1 of a file with the dtype of the file, and NaN on the no-data cells of a float."""
+    """Band 1 of a file with the dtype of the file, and NaN on the no-data cells of a float.
+
+    Parameters
+    ----------
+    path : Path
+        Raster file, in a format rasterio opens.
+
+    Returns
+    -------
+    Raster
+        Band 1 in the dtype of the file, with its transform, CRS and no-data value.
+    """
     import rasterio
 
     with rasterio.open(path) as src:

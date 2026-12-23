@@ -52,7 +52,19 @@ _METRE_AXES = {
 
 
 def crs_attributes(crs: str | None) -> dict[str, object]:
-    """Full CF grid-mapping attributes of a CRS, with `crs_wkt` and `epsg_code` when known."""
+    """Full CF grid-mapping attributes of a CRS, with `crs_wkt` and `epsg_code` when known.
+
+    Parameters
+    ----------
+    crs : str | None
+        CRS in a form pyproj reads, None or "" for none. Set in `pipeline.fields._write_terrain` or
+        `pipeline.fields.write_fields`.
+
+    Returns
+    -------
+    dict[str, object]
+        CF grid-mapping attributes, empty without a CRS, `crs_wkt` alone when it cannot be parsed.
+    """
     if not crs:
         return {}
     from pyproj import CRS
@@ -72,7 +84,18 @@ def crs_attributes(crs: str | None) -> dict[str, object]:
 
 
 def _is_geographic(crs: str) -> bool:
-    """Whether `crs` is geographic (degrees) rather than projected (metres)."""
+    """Whether `crs` is geographic (degrees) rather than projected (metres).
+
+    Parameters
+    ----------
+    crs : str
+        CRS in a form pyproj reads. Set in `pipeline.fields._write_terrain`.
+
+    Returns
+    -------
+    bool
+        True for a geographic CRS, False when it cannot be parsed.
+    """
     from pyproj import CRS
     from pyproj.exceptions import CRSError
 
@@ -83,7 +106,20 @@ def _is_geographic(crs: str) -> bool:
 
 
 def _geospatial_bounds(grid: Grid, crs: str | None) -> dict[str, object]:
-    """ACDD-1.3 geospatial bounding attributes from the mesh nodes."""
+    """ACDD-1.3 geospatial bounding attributes from the mesh nodes.
+
+    Parameters
+    ----------
+    grid : Grid
+        Grid whose vertices give the box. From `Prepared.model`.
+    crs : str | None
+        CRS of the vertices, None when unknown. Set in `pipeline.fields.write_fields`.
+
+    Returns
+    -------
+    dict[str, object]
+        ACDD attributes of the box, in the CRS and in longitude and latitude.
+    """
     xy = np.asarray(grid.vertices, dtype=np.float64)[:, :2]
     if xy.size == 0:
         return {}
@@ -123,6 +159,18 @@ def anticlockwise_faces(vertices: np.ndarray, cells: np.ndarray) -> np.ndarray:
 
     Face indices do not move; only the node order of clockwise polygons is reversed, keeping
     trailing -1 padding at the end of each row.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Node coordinates, (n_nodes, 2). From `Grid.vertices`.
+    cells : np.ndarray
+        Node indices of each cell, -1 padded at the end of each row. From `mesh.layout.ugrid`.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of `cells` with every ring anticlockwise, int32.
     """
     xy = np.asarray(vertices, dtype=np.float64)[:, :2]
     out = np.array(cells, dtype=np.int32, copy=True)
@@ -144,7 +192,20 @@ def anticlockwise_faces(vertices: np.ndarray, cells: np.ndarray) -> np.ndarray:
 
 
 def _raster_fill(dtype: np.dtype, nodata: float) -> float | int | None:
-    """The Zarr fill value of a raster, None when its type cannot hold the nodata."""
+    """The Zarr fill value of a raster, None when its type cannot hold the nodata.
+
+    Parameters
+    ----------
+    dtype : np.dtype
+        Data type of the raster. From `terrain.delineate.geographic_fields`.
+    nodata : float
+        No-data value of the raster. Set in `pipeline.fields._write_terrain`.
+
+    Returns
+    -------
+    float | int | None
+        Fill value for Zarr, None when the type cannot hold the no-data value.
+    """
     if dtype.kind == "f":
         return float(nodata)
     if dtype.kind in "iu" and float(nodata).is_integer():
@@ -155,7 +216,17 @@ def _raster_fill(dtype: np.dtype, nodata: float) -> float | int | None:
 
 
 def _write_mesh(store: FolderStore, grid: Grid, crs: str | None) -> None:
-    """Write flat root UGRID-1.0 topology with anticlockwise faces and mesh metadata."""
+    """Write flat root UGRID-1.0 topology with anticlockwise faces and mesh metadata.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    grid : Grid
+        Grid of the run. From `Prepared.model`.
+    crs : str | None
+        CRS of the grid, None when unknown. Set in `pipeline.fields.write_fields`.
+    """
     has_crs = bool(crs)
     arrays = ugrid(grid, crs_variable=False)
     attrs = ugrid_attrs(grid, crs_variable=has_crs)
@@ -193,7 +264,17 @@ def _write_mesh(store: FolderStore, grid: Grid, crs: str | None) -> None:
 
 
 def _write_column(store: FolderStore, grid: Grid, model: Model) -> None:
-    """Write cell areas, ground altitude, layer bounds, activity, drains, and streambeds."""
+    """Write cell areas, ground altitude, layer bounds, activity, drains, and streambeds.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    grid : Grid
+        Grid of the run. From `Prepared.model`.
+    model : Model
+        Model of the run. From `Prepared.model`.
+    """
     column = model.column
     top = np.asarray(column.top, dtype=np.float64).reshape(-1)
     botm = np.atleast_2d(np.asarray(column.botm, dtype=np.float64))
@@ -233,6 +314,17 @@ def _write_mean_recharge(store: FolderStore, grid: Grid, model: Model, water: np
     """The mean recharge the solver is given, on the active cells out of the water, m/s.
 
     It scales the threshold of a stream. The budget holds less where a dry cell took none.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    grid : Grid
+        Grid of the run. From `Prepared.model`.
+    model : Model
+        Model of the run. From `Prepared.model`.
+    water : np.ndarray
+        True on the cells of open water. Set in `pipeline.fields._write_descent`.
     """
     if model.recharge is None:
         return
@@ -243,7 +335,19 @@ def _write_mean_recharge(store: FolderStore, grid: Grid, model: Model, water: np
 
 
 def _write_descent(store: FolderStore, grid: Grid, model: Model, has_crs: bool) -> None:
-    """Write `catchment_fraction`, `descent_receiver` with outlet face, and descent masks."""
+    """Write `catchment_fraction`, `descent_receiver` with outlet face, and descent masks.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    grid : Grid
+        Grid of the run. From `Prepared.model`.
+    model : Model
+        Model of the run. From `Prepared.model`.
+    has_crs : bool
+        True when the root holds a `crs` variable. Set in `pipeline.fields.write_fields`.
+    """
     descent = model.descent
     face_meta: dict[str, object] = {"mesh": "mesh", "location": "face"}
     if has_crs:
@@ -360,7 +464,15 @@ def _write_descent(store: FolderStore, grid: Grid, model: Model, has_crs: bool) 
 
 
 def _write_terrain(store: FolderStore, site: Site) -> None:
-    """Write terrain rasters under `terrain/<name>/` (`values`, `x`, `y`, `crs`)."""
+    """Write terrain rasters under `terrain/<name>/` (`values`, `x`, `y`, `crs`).
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    site : Site
+        Site whose rasters are written. From `Prepared.site`.
+    """
     fields = geographic_fields(site)
     crs = site.crs or ""
     cf = crs_attributes(crs)
@@ -412,7 +524,19 @@ def _write_terrain(store: FolderStore, site: Site) -> None:
 
 
 def write_fields(store: FolderStore, site: Site, grid: Grid, model: Model) -> None:
-    """Write static fields of the run: `crs`, flat UGRID mesh, column, descent, terrain rasters."""
+    """Write static fields of the run: `crs`, flat UGRID mesh, column, descent, terrain rasters.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    site : Site
+        Site of the run. From `Prepared.site`.
+    grid : Grid
+        Grid of the run. From `Prepared.model`.
+    model : Model
+        Model of the run. From `Prepared.model`.
+    """
     crs = site.crs or grid.crs
     if crs:
         store.write_array("crs", np.zeros((), dtype="int32"), (), crs_attributes(str(crs)))

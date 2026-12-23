@@ -71,7 +71,39 @@ _MONTH_START_DAY = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
 
 @dataclass(frozen=True)
 class SoilParameters:
-    """Column-level soil kernel parameters in mm, days and degC."""
+    """Column-level soil kernel parameters in mm, days and degC.
+
+    Parameters
+    ----------
+    ru_mm : np.ndarray
+        Capacity of the soil store of each column, in mm.
+    alpha : float
+        Share of the capacity above which ETR runs at the full rate, read by `fao56`.
+    kc : float
+        Crop coefficient, 1.0 when a seasonal one is given by day.
+    impervious_fraction : float | np.ndarray
+        Sealed share of each column.
+    bypass_fraction : float
+        Share of the infiltrating water that skips the soil store.
+    transit_time_days : float
+        Time constant of the reservoir from the soil to the aquifer, in days.
+    curve_number : float | np.ndarray | None, optional
+        SCS curve number (AMC II), None for no curve number runoff.
+    runoff_time_days : float, optional
+        Time constant of the runoff reservoir, in days.
+    runoff_lag_days : float, optional
+        Pure delay of the curve number runoff, in days.
+    method : str, optional
+        Name of the storage law, a key of `LAWS`.
+    snow_melt_start_c : float | None, optional
+        Temperature in degC under which nothing melts, None without snow.
+    snow_melt_full_c : float | None, optional
+        Temperature in degC over which the whole pack melts, None without snow.
+    infiltration_ratio : float | np.ndarray, optional
+        Share of the water leaving the soil that reaches the aquifer.
+    initial_abstraction : float, optional
+        Share of the retention kept before any runoff, SCS (1972).
+    """
 
     ru_mm: np.ndarray
     alpha: float
@@ -91,7 +123,19 @@ class SoilParameters:
 
 @dataclass(frozen=True)
 class SoilState:
-    """End-of-day reservoirs: soil/transit/CN in mm per unsealed area, snow per column area."""
+    """End-of-day reservoirs: soil/transit/CN in mm per unsealed area, snow per column area.
+
+    Parameters
+    ----------
+    soil_mm : np.ndarray
+        Water in the soil store in mm per unsealed area.
+    transit_mm : np.ndarray
+        Water in the transit reservoir in mm per unsealed area.
+    cn_storage_mm : np.ndarray | None, optional
+        Water in the runoff reservoir in mm per unsealed area, None for empty.
+    snow_mm : np.ndarray | None, optional
+        Snowpack in mm per column area, None for empty.
+    """
 
     soil_mm: np.ndarray
     transit_mm: np.ndarray
@@ -101,7 +145,23 @@ class SoilState:
 
 @dataclass(frozen=True)
 class SoilDay:
-    """One day of column-area fluxes in mm/day."""
+    """One day of column-area fluxes in mm/day.
+
+    Parameters
+    ----------
+    etr : np.ndarray
+        Actual evapotranspiration in mm/day.
+    residual_etp : np.ndarray
+        Demand left unmet in mm/day.
+    recharge : np.ndarray
+        Water reaching the aquifer in mm/day.
+    runoff : np.ndarray
+        Total runoff in mm/day.
+    runoff_cn : np.ndarray
+        Routed curve number runoff in mm/day.
+    runoff_quick : np.ndarray
+        Quick runoff, the share of the soil outflow that does not reach the aquifer, in mm/day.
+    """
 
     etr: np.ndarray
     residual_etp: np.ndarray
@@ -113,7 +173,45 @@ class SoilDay:
 
 @dataclass(frozen=True)
 class SoilFluxes:
-    """Daily fluxes (mm/day) and end-of-day storages (mm) per unit column area, shape ``(T, N)``."""
+    """Daily fluxes (mm/day) and end-of-day storages (mm) per unit column area, shape ``(T, N)``.
+
+    Parameters
+    ----------
+    etr : np.ndarray
+        Actual evapotranspiration in mm/day, (T, N).
+    residual_etp : np.ndarray
+        Demand left unmet in mm/day, (T, N).
+    recharge : np.ndarray
+        Water reaching the aquifer in mm/day, (T, N).
+    runoff : np.ndarray
+        Total runoff in mm/day, (T, N).
+    runoff_cn : np.ndarray
+        Curve number runoff after routing and delay in mm/day, (T, N).
+    soil_storage : np.ndarray
+        Soil store at the end of each day in mm, (T, N).
+    transit_storage : np.ndarray
+        Transit reservoir at the end of each day in mm, (T, N).
+    cn_storage : np.ndarray
+        Runoff reservoir at the end of each day in mm, (T, N).
+    lag_storage : np.ndarray
+        Runoff in transit in the delay at the end of each day in mm, (T, N).
+    snow_storage : np.ndarray
+        Snowpack at the end of each day in mm, (T, N).
+    soil_storage_start : np.ndarray
+        Soil store before the first day in mm, (N,).
+    transit_storage_start : np.ndarray
+        Transit reservoir before the first day in mm, (N,).
+    cn_storage_start : np.ndarray
+        Runoff reservoir before the first day in mm, (N,).
+    lag_storage_start : np.ndarray
+        Runoff in transit before the first day in mm, (N,).
+    snow_storage_start : np.ndarray
+        Snowpack before the first day in mm, (N,).
+    end : SoilState
+        State at the end of the last day.
+    runoff_quick : np.ndarray | None, optional
+        Quick runoff in mm/day, (T, N).
+    """
 
     etr: np.ndarray
     residual_etp: np.ndarray
@@ -136,7 +234,23 @@ class SoilFluxes:
 
 @dataclass(frozen=True)
 class Spinup:
-    """Result of cycling the first year until end-of-year storages settle."""
+    """Result of cycling the first year until end-of-year storages settle.
+
+    Parameters
+    ----------
+    state : SoilState
+        State at the end of the last cycle.
+    cycles : int
+        Number of cycles run.
+    settled : np.ndarray
+        True for each column whose stores have settled.
+    last_change_mm : float
+        Largest change of a store over the last cycle, in mm.
+    never_full : np.ndarray
+        True for each column with a capacity whose soil stayed below it in the last cycle.
+    last_cycle_runoff_cn : np.ndarray
+        Curve number runoff of the last cycle in mm/day, (T_cycle, N).
+    """
 
     state: SoilState
     cycles: int
@@ -148,7 +262,45 @@ class Spinup:
 
 @dataclass(frozen=True)
 class SoilProduct:
-    """Gridded outputs (mm/day) and column-level diagnostics of a soil balance run."""
+    """Gridded outputs (mm/day) and column-level diagnostics of a soil balance run.
+
+    Parameters
+    ----------
+    recharge : np.ndarray
+        Recharge in mm/day, (T, ny, nx).
+    residual_etp : np.ndarray
+        Demand left unmet in mm/day, (T, ny, nx).
+    runoff : np.ndarray
+        Runoff in mm/day, (T, ny, nx).
+    days : np.ndarray
+        Days of the run, datetime64.
+    x : np.ndarray
+        Easting of the forcing cell centres, in `crs`.
+    y : np.ndarray
+        Northing of the forcing cell centres, in `crs`.
+    precipitation : np.ndarray
+        Precipitation of each column in mm/day, (T, N).
+    etp : np.ndarray
+        Potential evapotranspiration of each column in mm/day, (T, N).
+    fluxes : SoilFluxes
+        Daily fluxes and storages of the columns.
+    columns : SoilColumns
+        Soil columns of the forcing grid.
+    options : SoilOptions
+        Options of `[model.soil]`.
+    parameters : SoilParameters
+        Kernel parameters of the columns.
+    spinup_cycles : int
+        Number of spin-up cycles, 0 without spin-up.
+    never_full_columns : int
+        Number of columns whose soil never filled in the spin-up.
+    crs : str
+        CRS of the forcing grid.
+    temperature : np.ndarray | None, optional
+        Temperature of each column in degC, (T, N), None without snow.
+    kc_by_day : np.ndarray | None, optional
+        Seasonal crop coefficient, (T,), None for a constant one.
+    """
 
     recharge: np.ndarray
     residual_etp: np.ndarray
@@ -175,7 +327,26 @@ class SoilProduct:
 def snow_step(
     snow_mm: np.ndarray, precipitation: np.ndarray, temperature: np.ndarray, params: SoilParameters
 ) -> tuple[np.ndarray, np.ndarray]:
-    """ESPERE linear snow melt: ``f = clip((T - T_start) / (T_full - T_start), 0, 1)``, mm."""
+    """ESPERE linear snow melt: ``f = clip((T - T_start) / (T_full - T_start), 0, 1)``, mm.
+
+    Parameters
+    ----------
+    snow_mm : np.ndarray
+        Snowpack at the start of the day in mm. Set in `model.soil.soil_step`.
+    precipitation : np.ndarray
+        Precipitation of the day in mm. Set in `model.soil.soil_step`.
+    temperature : np.ndarray
+        Mean temperature of the day in degC.
+    params : SoilParameters
+        Kernel parameters with the two melt temperatures. From `model.soil.soil_parameters`.
+
+    Returns
+    -------
+    water : np.ndarray
+        Rain and melt reaching the ground, in mm.
+    pack : np.ndarray
+        Snowpack at the end of the day, in mm.
+    """
     start, full = params.snow_melt_start_c, params.snow_melt_full_c
     f = np.clip((temperature - start) / (full - start), 0.0, 1.0)
     pack = snow_mm + (1.0 - f) * precipitation
@@ -186,7 +357,24 @@ def snow_step(
 def seasonal_kc(
     days: np.ndarray, low: float, high: float, months: tuple[int, int, int, int]
 ) -> np.ndarray:
-    """Daily crop coefficient (dimensionless, ``(T,)``) on a 365-day seasonal trapezoid."""
+    """Daily crop coefficient (dimensionless, ``(T,)``) on a 365-day seasonal trapezoid.
+
+    Parameters
+    ----------
+    days : np.ndarray
+        Days of the run, datetime64[D]. Set in `model.soil.compute_soil`.
+    low : float
+        Crop coefficient out of the season. From `SoilOptions.kc`.
+    high : float
+        Crop coefficient at full cover. From `SoilOptions.kc`.
+    months : tuple[int, int, int, int]
+        Months of planting, full cover, start of drying and harvest, from `[model.soil.kc]`.
+
+    Returns
+    -------
+    np.ndarray
+        Crop coefficient of each day, (T,).
+    """
     days = np.asarray(days, dtype="datetime64[D]")
     y0 = days.astype("datetime64[Y]").astype("datetime64[D]")
     y1 = (days.astype("datetime64[Y]") + np.timedelta64(1, "Y")).astype("datetime64[D]")
@@ -200,7 +388,18 @@ def seasonal_kc(
 
 
 def full_soil(params: SoilParameters) -> SoilState:
-    """Wet-winter start: soil store at ``ru_mm``, all other stores empty."""
+    """Wet-winter start: soil store at ``ru_mm``, all other stores empty.
+
+    Parameters
+    ----------
+    params : SoilParameters
+        Kernel parameters of the columns. From `model.soil.soil_parameters`.
+
+    Returns
+    -------
+    SoilState
+        State with a full soil and the other stores empty.
+    """
     zeros = np.zeros_like(params.ru_mm)
     return SoilState(params.ru_mm.copy(), zeros.copy(), zeros.copy(), zeros.copy())
 
@@ -214,7 +413,37 @@ def soil_step(
     kc: float | None = None,
     temperature: np.ndarray | None = None,
 ) -> tuple[SoilState, SoilDay]:
-    """Advance snow, soil, transit and CN stores by one day across all columns (mm, mm/day)."""
+    """Advance snow, soil, transit and CN stores by one day across all columns (mm, mm/day).
+
+    Parameters
+    ----------
+    state : SoilState
+        Stores at the start of the day.
+    precipitation : np.ndarray
+        Precipitation of the day in mm. Set in `model.soil.compute_soil` or
+        `model.soil_budget.basin_water`.
+    etp : np.ndarray
+        Potential evapotranspiration of the day in mm. Set in `model.soil.compute_soil` or
+        `model.soil_budget.basin_water`.
+    params : SoilParameters
+        Kernel parameters of the columns. From `model.soil.soil_parameters`.
+    kc : float | None, optional
+        Crop coefficient of the day, None for the one of `params`.
+    temperature : np.ndarray | None, optional
+        Mean temperature of the day in degC, None without snow.
+
+    Returns
+    -------
+    state : SoilState
+        Stores at the end of the day.
+    day : SoilDay
+        Fluxes of the day per column area.
+
+    Raises
+    ------
+    DataError
+        When snow is enabled and no temperature is given (E206).
+    """
     snow_mm = state.snow_mm if state.snow_mm is not None else np.zeros_like(state.soil_mm)
     if params.snow_melt_start_c is not None:
         if temperature is None:
@@ -277,7 +506,33 @@ def run_soil_balance(
     kc_by_day: np.ndarray | None = None,
     temperature: np.ndarray | None = None,
 ) -> SoilFluxes:
-    """Integrate the daily soil water balance over ``(T, N)`` precipitation and ETP (mm/day)."""
+    """Integrate the daily soil water balance over ``(T, N)`` precipitation and ETP (mm/day).
+
+    Parameters
+    ----------
+    precipitation : np.ndarray
+        Precipitation of each day and column in mm/day, (T, N). Set in `model.soil.compute_soil`.
+    etp : np.ndarray
+        Potential evapotranspiration of each day and column in mm/day, (T, N). Set in
+        `model.soil.compute_soil`.
+    params : SoilParameters
+        Kernel parameters of the columns. From `model.soil.soil_parameters`.
+    initial : SoilState
+        Stores before the first day. Set in `model.soil.column_balance`.
+    runoff_cn_history_mm : np.ndarray | None, optional
+        Runoff before the first day in mm, (T_h, N), None without any. Set in
+        `model.soil.column_balance`.
+    kc_by_day : np.ndarray | None, optional
+        Crop coefficient of each day, (T,), None for a constant one. Set in
+        `model.soil.compute_soil`.
+    temperature : np.ndarray | None, optional
+        Temperature in degC, (T, N), None without snow. Set in `model.soil.compute_soil`.
+
+    Returns
+    -------
+    SoilFluxes
+        Daily fluxes and storages.
+    """
     shape = precipitation.shape
     buf = {
         f.name: np.empty(shape, dtype=np.float64)
@@ -347,7 +602,32 @@ def spinup_state(
     kc_by_day: np.ndarray | None = None,
     temperature: np.ndarray | None = None,
 ) -> Spinup:
-    """Repeat the weather of one cycle from a full soil until no store moves by `tolerance`."""
+    """Repeat the weather of one cycle from a full soil until no store moves by `tolerance`.
+
+    Parameters
+    ----------
+    precipitation : np.ndarray
+        Precipitation of one cycle in mm/day, (T, N). Set in `model.soil.compute_soil` or
+        `model.soil_budget.basin_water`.
+    etp : np.ndarray
+        Potential evapotranspiration of one cycle in mm/day, (T, N). Set in
+        `model.soil.compute_soil` or `model.soil_budget.basin_water`.
+    params : SoilParameters
+        Kernel parameters of the columns. From `model.soil.soil_parameters`.
+    settling : SoilSettling, optional
+        Tolerance and most cycles, from `[model.soil.settling]`.
+    kc_by_day : np.ndarray | None, optional
+        Crop coefficient of each day of the cycle, None for a constant one. Set in
+        `model.soil.column_balance` or `model.soil_budget.basin_water`.
+    temperature : np.ndarray | None, optional
+        Temperature of the cycle in degC, None without snow. Set in `model.soil.column_balance` or
+        `model.soil_budget.basin_water`.
+
+    Returns
+    -------
+    Spinup
+        State after the last cycle with its settling diagnostics.
+    """
     state = full_soil(params)
     previous = (state.soil_mm, state.transit_mm, state.cn_storage_mm, state.snow_mm)
     settled, change, cycles_run = np.zeros(params.ru_mm.shape, bool), float("inf"), 0
@@ -380,10 +660,41 @@ def spinup_state(
 def guard_forcing(
     values: np.ndarray, family: str, days: np.ndarray, limits: WeatherLimits = WeatherLimits()
 ) -> None:
-    """Refuse missing, negative or physically implausible ``(T, N)`` daily climate arrays."""
+    """Refuse missing, negative or physically implausible ``(T, N)`` daily climate arrays.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Daily values of the columns, (T, N), in mm/day or degC. Set in `model.etp.etp_on_grid` or
+        `model.soil.compute_soil`.
+    family : str
+        Data family, a section name of `[data]` such as "precipitation", "pet" or "temperature".
+    days : np.ndarray
+        Day of each row, named in the refusals. Set in `model.soil.compute_soil` or
+        `pipeline.data.computed_pet`.
+    limits : WeatherLimits, optional
+        Bounds on the weather.
+
+    Raises
+    ------
+    DataError
+        When values are missing, negative or implausible (E201).
+    """
     sec = f"[data.{family}]"
 
     def first(m: np.ndarray) -> str:
+        """Name the first day where the mask is true.
+
+        Parameters
+        ----------
+        m : np.ndarray
+            Boolean mask, (T, N). Set in `model.soil.guard_forcing`.
+
+        Returns
+        -------
+        str
+            Date as YYYY-MM-DD.
+        """
         return str(np.datetime_as_string(np.asarray(days)[int(np.argwhere(m)[0][0])], unit="D"))
 
     if np.isnan(values).any():
@@ -419,7 +730,24 @@ def guard_forcing(
 def soil_parameters(
     options: SoilOptions, ru_mm: np.ndarray, columns: SoilColumns | None = None
 ) -> SoilParameters:
-    """Assemble ``SoilParameters`` from ``options``, overriding scalars with any column rasters."""
+    """Assemble ``SoilParameters`` from ``options``, overriding scalars with any column rasters.
+
+    Parameters
+    ----------
+    options : SoilOptions
+        Options of `[model.soil]`.
+    ru_mm : np.ndarray
+        Capacity of each column in mm. Set in `model.soil.column_balance` or
+        `model.soil_budget.basin_water`.
+    columns : SoilColumns | None, optional
+        Columns whose map values replace the scalar options, None to use the options. From
+        `SoilProduct.columns` or set in `model.soil.compute_soil`.
+
+    Returns
+    -------
+    SoilParameters
+        Kernel parameters.
+    """
     col_imp = None if columns is None else columns.impervious
     col_cn = None if columns is None else columns.curve_number
     col_ir = None if columns is None else columns.infiltration_ratio
@@ -443,7 +771,21 @@ def soil_parameters(
 
 
 def mean_capacity_mm(options: SoilOptions, columns: SoilColumns) -> float:
-    """Basin mean available water capacity (mm): the written one, else the mean of the map."""
+    """Basin mean available water capacity (mm): the written one, else the mean of the map.
+
+    Parameters
+    ----------
+    options : SoilOptions
+        Options of `[model.soil]`.
+    columns : SoilColumns
+        Soil columns, whose raster mean is read when no depth is written. From `SoilProduct.columns`
+        or set in `model.soil.compute_soil`.
+
+    Returns
+    -------
+    float
+        Basin mean capacity in mm.
+    """
     return columns.raster_mean_mm if options.capacity_mm is None else options.capacity_mm
 
 
@@ -456,7 +798,33 @@ def column_balance(
     kc_by_day: np.ndarray | None,
     temperature: np.ndarray | None,
 ) -> tuple[SoilParameters, Spinup | None, SoilFluxes | None]:
-    """Spin up and integrate the ``(T, N)`` columns; no fluxes when the spin-up does not settle."""
+    """Spin up and integrate the ``(T, N)`` columns; no fluxes when the spin-up does not settle.
+
+    Parameters
+    ----------
+    options : SoilOptions
+        Options of `[model.soil]`.
+    columns : SoilColumns
+        Soil columns of the forcing grid. Set in `model.soil.compute_soil`.
+    precipitation : np.ndarray
+        Precipitation of each day and column in mm/day, (T, N). Set in `model.soil.compute_soil`.
+    etp : np.ndarray
+        Potential evapotranspiration of each day and column in mm/day, (T, N). Set in
+        `model.soil.compute_soil`.
+    kc_by_day : np.ndarray | None
+        Crop coefficient of each day, None for a constant one. Set in `model.soil.compute_soil`.
+    temperature : np.ndarray | None
+        Temperature in degC, (T, N), None without snow. Set in `model.soil.compute_soil`.
+
+    Returns
+    -------
+    params : SoilParameters
+        Kernel parameters.
+    spun : Spinup | None
+        Spin-up result, None with `spinup = "none"`.
+    fluxes : SoilFluxes | None
+        Daily fluxes, None when the spin-up does not settle.
+    """
     params = soil_parameters(
         options, mean_capacity_mm(options, columns) * columns.ru_shape, columns
     )
@@ -503,7 +871,52 @@ def compute_soil(
     maps: dict[str, Raster] | None = None,
     limits: WeatherLimits = WeatherLimits(),
 ) -> SoilProduct:
-    """Run the daily soil balance on ``(T, ny, nx)`` grids (mm/day, degC) and return gridded fluxes."""
+    """Run the daily soil balance on ``(T, ny, nx)`` grids (mm/day, degC) and return gridded fluxes.
+
+    Parameters
+    ----------
+    precipitation : np.ndarray
+        Precipitation grids in mm/day, (T, ny, nx). From `model.soil.weather_grids`.
+    etp : np.ndarray
+        Potential evapotranspiration grids in mm/day, (T, ny, nx). From `model.soil.weather_grids`.
+    options : SoilOptions
+        Options of `[model.soil]`.
+    days : np.ndarray
+        Day of each grid. Set in `model.soil.soil_of`.
+    x : np.ndarray
+        Easting of the pixel centres, in `crs`. From `model.soil.weather_grids`.
+    y : np.ndarray
+        Northing of the pixel centres, in `crs`. From `model.soil.weather_grids`.
+    crs : str
+        CRS of the forcing grid. From `Site.crs`.
+    bbox : tuple[float, float, float, float] | None, optional
+        Extent (xmin, ymin, xmax, ymax) that gives the cell size of a 1x1 grid, None otherwise. From
+        `Site.bounds`.
+    temperature : np.ndarray | None, optional
+        Temperature grids in degC, (T, ny, nx), None without any. Set in `model.soil.soil_of`.
+    capacity : Raster | None, optional
+        Raster of available water capacity in mm, None for a uniform capacity. From
+        `model.soil._capacity_raster`.
+    outline : object | None, optional
+        Catchment polygon (shapely), None for equal cell weights. Set in `model.soil.soil_of`.
+    maps : dict[str, Raster] | None, optional
+        Soil maps by family name, None for none. Set in `model.soil.soil_of`.
+    limits : WeatherLimits, optional
+        Bounds on the weather. From `Given.options` or `Prepared.project`.
+
+    Returns
+    -------
+    SoilProduct
+        Gridded fluxes and the column diagnostics.
+
+    Raises
+    ------
+    ConfigError
+        When the spin-up does not settle (E101).
+    DataError
+        When the shapes differ (E201), the temperature is missing (E206) or the forcing is
+        implausible.
+    """
     days = np.asarray(days, dtype="datetime64[ns]")
     n_days, ny, nx = precipitation.shape
     if etp.shape != precipitation.shape or len(days) != n_days:
@@ -559,6 +972,18 @@ def compute_soil(
         )
 
     def to_grid(v: np.ndarray) -> np.ndarray:
+        """Aggregate column values onto the forcing grid.
+
+        Parameters
+        ----------
+        v : np.ndarray
+            Value per day and column, (T, N). From `model.soil.column_balance`.
+
+        Returns
+        -------
+        np.ndarray
+            Values per day and pixel, (T, ny, nx).
+        """
         return aggregate_to_cells(v, columns, n_cells).reshape(n_days, ny, nx)
 
     return SoilProduct(
@@ -583,7 +1008,25 @@ def compute_soil(
 
 
 def _capacity_raster(loaded: dict[str, Loaded], options: SoilOptions) -> Raster | None:
-    """Capacity raster from `[data.maps]` when `capacity.map` is named, else `[data.soil_capacity]`."""
+    """Capacity raster from `[data.maps]` when `capacity.map` is named, else `[data.soil_capacity]`.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Loaded data by section name of `[data]`.
+    options : SoilOptions
+        Options of `[model.soil]`.
+
+    Returns
+    -------
+    Raster | None
+        Capacity raster, None when there is none.
+
+    Raises
+    ------
+    ConfigError
+        When the map named by `capacity.map` is not declared (E101).
+    """
     if options.capacity.map is not None:
         item = loaded.get("maps")
         found = {r.name: r for r in (item.rasters if item is not None else ())}
@@ -604,7 +1047,26 @@ def soil_of(
     site: Site,
     limits: WeatherLimits = WeatherLimits(),
 ) -> SoilProduct:
-    """The daily soil balance of `options` on the loaded weather, over the days of the run."""
+    """The daily soil balance of `options` on the loaded weather, over the days of the run.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Loaded data by section name of `[data]`.
+    options : SoilOptions
+        Options of `[model.soil]`.
+    time : TimeAxis
+        Periods of the run. From `Given.time` or `pipeline.prepare.time_of`.
+    site : Site
+        Site whose CRS, bounds and watershed place the columns, from `pipeline.site.site_of`.
+    limits : WeatherLimits, optional
+        Bounds on the weather. From `Given.options` or `Prepared.project`.
+
+    Returns
+    -------
+    SoilProduct
+        Daily soil balance over the days of the run.
+    """
     first = np.asarray(time.start, dtype="datetime64[D]")
     days = np.arange(first, np.asarray(time.ends[-1], dtype="datetime64[D]"))
     precipitation, etp, temperature = weather_grids(loaded, days, site.crs, options.pixel_tolerance)
@@ -634,6 +1096,31 @@ def weather_grids(
     The balance pairs them pixel by pixel and day by day, so another grid, another CRS or a
     missing day is refused. Two pixels are one when their centres agree within
     `pixel_tolerance` (m). The temperature is None when none is loaded.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Loaded data by section name of `[data]`.
+    days : np.ndarray
+        Days of the run. Set in `model.soil.soil_of`.
+    crs : str
+        CRS of the site, which each grid must have. From `Site.crs`.
+    pixel_tolerance : float, optional
+        Largest gap in m between pixel centres of one grid. From `SoilOptions.pixel_tolerance`.
+
+    Returns
+    -------
+    rain : Gridded
+        Precipitation grids on the days of the run.
+    pet : Gridded
+        Potential evapotranspiration grids on the same pixels.
+    temperature : Gridded | None
+        Temperature grids, None when none is loaded.
+
+    Raises
+    ------
+    DataError
+        When a grid is missing or doubled (E206) or the pixels differ (E209).
     """
     found: dict[str, Gridded] = {}
     for name in ("precipitation", "pet", "temperature"):
@@ -665,7 +1152,27 @@ def weather_grids(
 
 
 def _on_run_days(name: str, grid: Gridded, days: np.ndarray) -> Gridded:
-    """The slices of a daily grid on the days of the run."""
+    """The slices of a daily grid on the days of the run.
+
+    Parameters
+    ----------
+    name : str
+        Data family named in the refusal. Set in `model.soil.weather_grids`.
+    grid : Gridded
+        Daily grid with its time axis. Set in `model.soil.weather_grids`.
+    days : np.ndarray
+        Days of the run. Set in `model.soil.soil_of`.
+
+    Returns
+    -------
+    Gridded
+        Grid with one slice per day of the run.
+
+    Raises
+    ------
+    DataError
+        When the grid has no time axis or misses days (E206).
+    """
     if grid.stamps is None:
         raise DataError(f"the grid of {name} carries no time axis, load a daily one", code="E206")
     have = grid.stamps.astype("datetime64[D]")

@@ -40,6 +40,21 @@ def read_msh(path: str | Path) -> Triangulation:
 
     Vertices and triangles keep the order of the file. A line element of an unnamed
     physical group carries no label.
+
+    Parameters
+    ----------
+    path : str | Path
+        Gmsh file, format 2.2 ASCII. From `mesh.msh.read_bundle` or `pipeline.site.project_file`.
+
+    Returns
+    -------
+    Triangulation
+        Vertices in m, triangles and labelled edges, in the order of the file.
+
+    Raises
+    ------
+    MeshError
+        When the file cannot be read as a triangulation or has a T-junction.
     """
     source = Path(path)
     try:
@@ -60,10 +75,47 @@ def read_msh(path: str | Path) -> Triangulation:
 
 
 def _parse_msh22(lines: list[str]) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    """Nodes, triangles and named line groups of the text of a 2.2 ASCII file."""
+    """Nodes, triangles and named line groups of the text of a 2.2 ASCII file.
+
+    Parameters
+    ----------
+    lines : list[str]
+        Lines of the text of the file. Set in `mesh.msh.read_msh`.
+
+    Returns
+    -------
+    points : np.ndarray
+        Node coordinates, (n, 2).
+    triangles : np.ndarray
+        Node ids of each triangle, (m, 3) int64.
+    labels : dict[str, np.ndarray]
+        Node pairs (k, 2) int64 of each named line group.
+
+    Raises
+    ------
+    ValueError
+        When the text is not a 2.2 ASCII file with triangles.
+    """
     stripped = [line.strip() for line in lines]
 
     def section(name: str) -> int:
+        """Find the line index of a section of the file.
+
+        Parameters
+        ----------
+        name : str
+            Name of the section, without the `$`.
+
+        Returns
+        -------
+        int
+            Index of the `$name` line.
+
+        Raises
+        ------
+        ValueError
+            When the file has no such section.
+        """
         try:
             return stripped.index(f"${name}")
         except ValueError:
@@ -121,6 +173,21 @@ def _check_triangulation(vertices: np.ndarray, triangles: np.ndarray, *, source:
     The tolerance is `VERTEX_TOLERANCE` times the diagonal of the vertex bounds. A vertex
     inside the edge of a triangle that does not hold it leaves boundary edges inside the
     domain, closed to flow.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Node coordinates, (n, 2). From `mesh.msh._parse_msh22`.
+    triangles : np.ndarray
+        Node ids of each triangle, (m, 3). From `mesh.msh._parse_msh22`.
+    source : str
+        Name of the file, for the messages. From `mesh.msh.read_bundle` or
+        `pipeline.site.project_file`.
+
+    Raises
+    ------
+    MeshError
+        When a vertex lies inside a triangle edge that does not hold it (T-junction).
     """
     import shapely
     from scipy.spatial import cKDTree
@@ -162,7 +229,18 @@ def _check_triangulation(vertices: np.ndarray, triangles: np.ndarray, *, source:
 
 
 def _coordinates(points: np.ndarray) -> str:
-    """The first coordinates of `points`, written for a message."""
+    """The first coordinates of `points`, written for a message.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Points (n, 2) of x and y in m. From `mesh.msh._parse_msh22`.
+
+    Returns
+    -------
+    str
+        Text of the first coordinates, with the number of the others.
+    """
     shown = ", ".join(f"({x:.3f}, {y:.3f})" for x, y in points[:POINTS_SHOWN].tolist())
     if len(points) <= POINTS_SHOWN:
         return shown
@@ -177,6 +255,24 @@ def domain_polygon(vertices: np.ndarray, cells: np.ndarray):
 
     A boundary edge belongs to one cell. The outer ring is the polygon of largest area,
     and the polygons it contains are its holes.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Node coordinates, (n_nodes, 2) or more columns, only x and y are read. From
+        `Triangulation.vertices`.
+    cells : np.ndarray
+        Node ids of each cell, -1 padded. From `Triangulation.triangles`.
+
+    Returns
+    -------
+    shapely.geometry.Polygon
+        Outline of the mesh with its holes.
+
+    Raises
+    ------
+    MeshError
+        When no polygon can be rebuilt from the boundary edges.
     """
     from shapely.geometry import LineString, Polygon
     from shapely.ops import polygonize, unary_union
@@ -205,7 +301,23 @@ def domain_polygon(vertices: np.ndarray, cells: np.ndarray):
 
 
 def triangulation_domain(triangulation: Triangulation):
-    """The polygon the triangles cover, holes included. Refuses a mesh of several pieces."""
+    """The polygon the triangles cover, holes included. Refuses a mesh of several pieces.
+
+    Parameters
+    ----------
+    triangulation : Triangulation
+        Triangulation read from a file, from `mesh.msh.read_msh`.
+
+    Returns
+    -------
+    shapely.geometry.Polygon
+        Polygon the triangles cover.
+
+    Raises
+    ------
+    MeshError
+        When the triangles cover more than one polygon.
+    """
     from shapely.geometry import Polygon
 
     domain = domain_polygon(triangulation.vertices, triangulation.triangles)
@@ -225,6 +337,18 @@ def write_msh(path: str | Path, triangulation: Triangulation) -> Path:
 
     Floats are written with `repr`, so a read gives the same numbers back. Each edge
     label becomes a one-dimensional physical group of the same name.
+
+    Parameters
+    ----------
+    path : str | Path
+        File to write.
+    triangulation : Triangulation
+        Vertices, triangles and labelled edges to write.
+
+    Returns
+    -------
+    Path
+        Path of the written file.
     """
     target = Path(path)
     names = list(triangulation.edge_labels)
@@ -263,6 +387,26 @@ def to_vtu(
     A 2-D array of shape (n_cells, k) is written as k components. Cells of one node count
     make a triangle or quad block, any other mix makes one polygon block per run of cells
     of one node count. A VTU file carries no CRS.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh to write. From `WriteContext.grid`.
+    path : str | Path
+        VTU file to write. From `runs.formats.path_of`.
+    cell_data : dict[str, np.ndarray] | None, optional
+        Arrays by name, of shape (n_cells,) or (n_cells, k), None for none. Set in
+        `runs.formats.write_vtu`.
+
+    Returns
+    -------
+    Path
+        Absolute path of the written file.
+
+    Raises
+    ------
+    MeshError
+        When an array does not have one row per cell.
     """
     import meshio
 
@@ -345,6 +489,23 @@ def read_bundle(folder: str | Path) -> dict:
     optional integer one -1 (so `cell_b` is -1 on the boundary). `cells["nodes"]` is the
     (n_cells, width) vertex ids of each cell, -1 padded after its last corner. A table
     file that is absent gives empty arrays.
+
+    Parameters
+    ----------
+    folder : str | Path
+        Folder of the mesh exchange bundle. From `pipeline.site.project_file`.
+
+    Returns
+    -------
+    dict
+        Metadata, summary, path of the `.msh` and the four tables.
+
+    Raises
+    ------
+    MeshError
+        When the schema version is another one or a table lacks a required column.
+    NotFoundError
+        When `metadata.json` is missing.
     """
     base = Path(folder).resolve()
     metadata_path = base / "metadata.json"
@@ -377,7 +538,18 @@ def read_bundle(folder: str | Path) -> dict:
 
 
 def _bundle_rows(path: Path) -> list[dict[str, str]]:
-    """The rows of a CSV file as dicts of text, none when the file is absent."""
+    """The rows of a CSV file as dicts of text, none when the file is absent.
+
+    Parameters
+    ----------
+    path : Path
+        CSV file. Set in `mesh.msh.read_bundle`.
+
+    Returns
+    -------
+    list[dict[str, str]]
+        Rows as dicts of text, empty when the file is absent.
+    """
     if not path.is_file():
         return []
     with path.open("r", encoding="utf-8", newline="") as stream:
@@ -385,7 +557,25 @@ def _bundle_rows(path: Path) -> list[dict[str, str]]:
 
 
 def _bundle_table(path: Path, columns: dict[str, str]) -> dict[str, np.ndarray]:
-    """One CSV table as arrays by column. A required column the file lacks is refused."""
+    """One CSV table as arrays by column. A required column the file lacks is refused.
+
+    Parameters
+    ----------
+    path : Path
+        CSV file of the table. Set in `mesh.msh.read_bundle`.
+    columns : dict[str, str]
+        Kind of each column to read, by column name.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        One array per column.
+
+    Raises
+    ------
+    MeshError
+        When a required column is missing.
+    """
     rows = _bundle_rows(path)
     table: dict[str, np.ndarray] = {}
     for name, kind in columns.items():
@@ -413,7 +603,18 @@ def _bundle_table(path: Path, columns: dict[str, str]) -> dict[str, np.ndarray]:
 
 
 def _cell_nodes(path: Path) -> np.ndarray:
-    """Vertex ids of each cell. `ncvert` gives the count, else every filled `n<k>` counts."""
+    """Vertex ids of each cell. `ncvert` gives the count, else every filled `n<k>` counts.
+
+    Parameters
+    ----------
+    path : Path
+        `cells.csv` of the bundle. Set in `mesh.msh.read_bundle`.
+
+    Returns
+    -------
+    np.ndarray
+        Vertex ids of each cell, -1 padded after its last corner.
+    """
     lists: list[list[int]] = []
     for row in _bundle_rows(path):
         ncvert = (row.get("ncvert") or "").strip()

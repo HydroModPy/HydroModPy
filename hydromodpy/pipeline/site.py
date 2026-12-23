@@ -27,7 +27,28 @@ DOWNLOAD_CRS = "EPSG:2154"
 
 
 def dem_extent(site: SiteOptions, source: str, resolution_m: float | None) -> tuple:
-    """`(bbox, crs)` a DEM download is asked over, from the domain the project declares."""
+    """`(bbox, crs)` a DEM download is asked over, from the domain the project declares.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Options of the domain, from `[site]`.
+    source : str
+        Name of the first source of [data.dem].
+    resolution_m : float | None
+        Resolution asked to the source, in m, None for a source that asks none. Set in
+        `pipeline.site.dem_of`.
+
+    Returns
+    -------
+    tuple
+        `(bbox, crs)`, with bbox as (xmin, ymin, xmax, ymax).
+
+    Raises
+    ------
+    ConfigError
+        When [site] declares no outlet, polygon nor bbox, or rgealti at 1 m has only an outlet.
+    """
     crs = site.crs or DOWNLOAD_CRS
     m = site.dem_window.margin  # so the edges of the domain fall inside the DEM asked
     if site.bbox is not None:
@@ -57,7 +78,22 @@ def dem_extent(site: SiteOptions, source: str, resolution_m: float | None) -> tu
 
 
 def dem_of(data, site: SiteOptions, call: Call) -> DemLoaded | None:
-    """What the first source of [data.dem] gives, None without the section."""
+    """What the first source of [data.dem] gives, None without the section.
+
+    Parameters
+    ----------
+    data : DataOptions
+        Data of the project, from `[data]`.
+    site : SiteOptions
+        Options of the domain, from `[site]`.
+    call : Call
+        Bounds of the run.
+
+    Returns
+    -------
+    DemLoaded | None
+        What the source loaded, None without [data.dem].
+    """
     if data.dem is None:
         return None
     spec = data.dem.sources[0]
@@ -75,6 +111,13 @@ def check_dem_file(project, call: Call) -> None:
     """Refuse a DEM file that is not there, and an outlet outside it, before any step is played.
 
     A project with [sites] is left out: the table of the sites gives their outlets.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to check. From `api.verbs.project_of`.
+    call : Call
+        Bounds of the run. From `ProjectBase.call`.
     """
     dem, site = project.data.dem, project.site
     if dem is None or site.synthetic is not None or project.sites is not None:
@@ -84,7 +127,29 @@ def check_dem_file(project, call: Call) -> None:
 
 
 def project_file(path: Path | str, call: Call, key: str) -> Path:
-    """A file the project names, read from the project folder when relative, inside the roots."""
+    """A file the project names, read from the project folder when relative, inside the roots.
+
+    Parameters
+    ----------
+    path : Path | str
+        File named by the project, absolute or relative to the project folder.
+    call : Call
+        Bounds of the run, whose root and roots apply.
+    key : str
+        Project key that names the file, used in the refusal.
+
+    Returns
+    -------
+    Path
+        Path of the existing file.
+
+    Raises
+    ------
+    ConfigError
+        When the path is outside the roots of the call.
+    NotFoundError
+        When the path does not exist.
+    """
     path = Path(path) if Path(path).is_absolute() else call.root / path
     try:
         require_path(call.bounds, path, key)
@@ -98,7 +163,20 @@ def project_file(path: Path | str, call: Call, key: str) -> Path:
 
 
 def with_polygon_file(site: SiteOptions, call: Call) -> SiteOptions:
-    """The options with the polygon file of the domain read from the project folder."""
+    """The options with the polygon file of the domain read from the project folder.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Options of the domain, from `[site]`.
+    call : Call
+        Bounds of the run.
+
+    Returns
+    -------
+    SiteOptions
+        Options whose polygon is the file found from the project folder.
+    """
     if site.polygon is None:
         return site
     path = project_file(site.polygon, call, "site.polygon")
@@ -106,14 +184,48 @@ def with_polygon_file(site: SiteOptions, call: Call) -> SiteOptions:
 
 
 def work_of(call: Call) -> Path:
-    """The terrain work folder of the project, where the engine writes its products."""
+    """The terrain work folder of the project, where the engine writes its products.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds of the run.
+
+    Returns
+    -------
+    Path
+        `<root>/.hmp/terrain`, created when missing.
+    """
     work = call.root / ".hmp" / "terrain"
     work.mkdir(parents=True, exist_ok=True)
     return work
 
 
 def site_on(site: SiteOptions, dem: Raster | None, state: str, call: Call) -> Site:
-    """The site built on one DEM (`state` = "raw" or "conditioned"), with its river network."""
+    """The site built on one DEM (`state` = "raw" or "conditioned"), with its river network.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Options of the domain, from `[site]`.
+    dem : Raster | None
+        DEM to build the site on, from `pipeline.site.dem_of` or `terrain.corrections.notch`, None
+        for a synthetic site.
+    state : str
+        State of the DEM, "raw" or "conditioned", from `pipeline.site.dem_of`.
+    call : Call
+        Bounds of the run.
+
+    Returns
+    -------
+    Site
+        Site with its river network when [site] asks streams on a real DEM.
+
+    Raises
+    ------
+    ConfigError
+        When the terrain engine of [site] is unknown.
+    """
     engines = with_plugins("terrain.engine", TERRAIN_ENGINES)
     if site.terrain_engine not in engines:
         raise ConfigError(
@@ -136,7 +248,17 @@ def site_on(site: SiteOptions, dem: Raster | None, state: str, call: Call) -> Si
 
 
 def _warn_cut_catchment(site: SiteOptions, built: Site, source: str) -> None:
-    """Warn when ground outside the DEM may drain to the outlet."""
+    """Warn when ground outside the DEM may drain to the outlet.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Options of the domain, from `[site]`.
+    built : Site
+        Site built on the DEM, from `pipeline.site.site_on`.
+    source : str
+        Name of the first source of [data.dem].
+    """
     inflow = built.metadata.get("catch_edge_inflow")
     sill = float(built.metadata.get("catch_edge_sill_m", "inf"))
     if inflow is not None:
@@ -156,7 +278,22 @@ def _warn_cut_catchment(site: SiteOptions, built: Site, source: str) -> None:
 
 
 def site_of(site: SiteOptions, data, call: Call) -> Site:
-    """The site of the run, its terrain products kept in the product store of the project."""
+    """The site of the run, its terrain products kept in the product store of the project.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Options of the domain, from `[site]`.
+    data : DataOptions
+        Data of the project, from `[data]`.
+    call : Call
+        Bounds of the run.
+
+    Returns
+    -------
+    Site
+        Site of the run.
+    """
     site = with_polygon_file(site, call)
     dem = None if site.synthetic is not None else dem_of(data, site, call)
     if dem is None:

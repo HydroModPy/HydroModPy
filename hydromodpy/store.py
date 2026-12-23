@@ -62,7 +62,26 @@ _FLOAT32_MAX = float(np.finfo(np.float32).max)
 
 
 def round_mantissa(values, kept_bits: int = 16) -> np.ndarray:
-    """`values` as float32 rounded to nearest, ties to even, at `kept_bits` mantissa bits."""
+    """`values` as float32 rounded to nearest, ties to even, at `kept_bits` mantissa bits.
+
+    Parameters
+    ----------
+    values : array_like
+        Values to round, read as float64. NaN stays NaN. From `store.mask_sentinels`.
+    kept_bits : int, optional
+        Explicit mantissa bits kept, from 1 to 23.
+
+    Returns
+    -------
+    np.ndarray
+        Rounded values, float32. A finite value that would round to infinity is set to the largest
+        float32 with `kept_bits` bits.
+
+    Raises
+    ------
+    ValueError
+        When `kept_bits` is outside 1 to 23 or a finite value exceeds the float32 range.
+    """
     if not 1 <= int(kept_bits) <= 23:
         raise ValueError(f"kept_bits must lie in 1..23, got {kept_bits}")
     source = np.array(values, dtype=np.float64)
@@ -88,7 +107,18 @@ def round_mantissa(values, kept_bits: int = 16) -> np.ndarray:
 
 
 def mask_sentinels(values) -> np.ndarray:
-    """Solver no-data values (|v| > 1e20) become NaN. Non-float arrays come back as given."""
+    """Solver no-data values (|v| > 1e20) become NaN. Non-float arrays come back as given.
+
+    Parameters
+    ----------
+    values : array_like
+        Solver output that may hold no-data values.
+
+    Returns
+    -------
+    np.ndarray
+        Float64 copy with NaN on the no-data values, or the input array when it is not of floats.
+    """
     a = np.asarray(values)
     if a.dtype.kind != "f":
         return a
@@ -98,7 +128,22 @@ def mask_sentinels(values) -> np.ndarray:
 
 
 def stored(values, precision: Precision = "compact", kept_bits: int = 16) -> np.ndarray:
-    """A time-varying field as a store keeps it: sentinels masked, then rounded."""
+    """A time-varying field as a store keeps it: sentinels masked, then rounded.
+
+    Parameters
+    ----------
+    values : array_like
+        Time-varying field as the solver gives it.
+    precision : Precision, optional
+        "compact" rounds to float32 with `round_mantissa`, "exact" only masks the no-data values.
+    kept_bits : int, optional
+        Explicit mantissa bits kept by the compact precision.
+
+    Returns
+    -------
+    np.ndarray
+        Values as a store keeps them.
+    """
     a = mask_sentinels(values)
     if a.dtype.kind != "f" or precision == "exact":
         return a
@@ -107,30 +152,85 @@ def stored(values, precision: Precision = "compact", kept_bits: int = 16) -> np.
 
 @dataclass(frozen=True)
 class Table:
-    """One Parquet table of the run: columns `(name, arrow_type, unit)` in order, and primary key."""
+    """One Parquet table of the run: columns `(name, arrow_type, unit)` in order, and primary key.
+
+    Parameters
+    ----------
+    columns : tuple[tuple[str, str, str], ...]
+        Columns as (name, arrow type, unit), in their stored order.
+    pk : tuple[str, ...]
+        Names of the columns of the primary key.
+    """
 
     columns: tuple[tuple[str, str, str], ...]
     pk: tuple[str, ...]
 
 
 def table_columns(name: str) -> list[str]:
-    """Column names of a table of `TABLES`, in their stored order."""
+    """Column names of a table of `TABLES`, in their stored order.
+
+    Parameters
+    ----------
+    name : str
+        Name of a table, a key of `TABLES`.
+
+    Returns
+    -------
+    list[str]
+        Column names.
+    """
     return [c for c, _, _ in TABLES[name].columns]
 
 
 def table_units(name: str) -> dict[str, str]:
-    """Column name -> unit string of a table of `TABLES`."""
+    """Column name -> unit string of a table of `TABLES`.
+
+    Parameters
+    ----------
+    name : str
+        Name of a table, a key of `TABLES`. Set in `runs.run.Run.table`.
+
+    Returns
+    -------
+    dict[str, str]
+        Unit string of each column, by column name.
+    """
     return {c: u for c, _, u in TABLES[name].columns}
 
 
 def check_field(name: str) -> None:
-    """Refuse a field that FIELDS does not hold (E901)."""
+    """Refuse a field that FIELDS does not hold (E901).
+
+    Parameters
+    ----------
+    name : str
+        Field name to check against `FIELDS`.
+
+    Raises
+    ------
+    UnknownFieldError
+        When `FIELDS` does not hold the name.
+    """
     if name not in FIELDS:
         raise UnknownFieldError(name, FIELDS)
 
 
 def check_table(name: str, frame) -> None:
-    """Refuse a table that TABLES does not hold, or a frame with an unknown column (E901)."""
+    """Refuse a table that TABLES does not hold, or a frame with an unknown column (E901).
+
+    Parameters
+    ----------
+    name : str
+        Table name to check against `TABLES`.
+    frame : pandas.DataFrame
+        Rows to write. All its columns must be columns of the table. Set in
+        `runs.zarr_store.FolderStore.write_table` or `store.MemoryStore.write_table`.
+
+    Raises
+    ------
+    ResultsError
+        When the table is unknown or the frame has an unknown column.
+    """
     if name not in TABLES:
         raise ResultsError(f"the table {name!r} is not in TABLES of store.py", code="E901")
     unknown = [c for c in frame.columns if c not in table_columns(name)]
@@ -141,7 +241,26 @@ def check_table(name: str, frame) -> None:
 
 
 def conform(name: str, frame, run_id: str | None = None):
-    """The rows in the column order of the table, absent columns null, `run_id` set."""
+    """Put the rows of a frame in the column order of a table.
+
+    Absent columns are null and `run_id` is set when given. Timestamps are converted to UTC and
+    floored to the millisecond.
+
+    Parameters
+    ----------
+    name : str
+        Name of a table, a key of `TABLES`.
+    frame : pandas.DataFrame
+        Rows to conform, left unchanged. Set in `runs.zarr_store.FolderStore.write_table` or
+        `store.MemoryStore.write_table`.
+    run_id : str | None, optional
+        Identifier of the run written in the `run_id` column, None leaves it as it is.
+
+    Returns
+    -------
+    pandas.DataFrame
+        New frame with the columns of the table and a fresh index.
+    """
     import pandas as pd
 
     check_table(name, frame)
@@ -158,10 +277,34 @@ def conform(name: str, frame, run_id: str | None = None):
 
 
 def arrow_schema(name: str):
-    """The pyarrow schema of a table of TABLES, with each column's unit in its metadata."""
+    """The pyarrow schema of a table of TABLES, with each column's unit in its metadata.
+
+    Parameters
+    ----------
+    name : str
+        Name of a table, a key of `TABLES`.
+
+    Returns
+    -------
+    pyarrow.Schema
+        Schema with the columns in their stored order.
+    """
     import pyarrow as pa
 
     def arrow(kind: str):
+        """Give the pyarrow type of a column type.
+
+        Parameters
+        ----------
+        kind : str
+            Column type as written in `TABLES`, such as "double" or "list<int32>". Set in
+            `store.arrow_schema`.
+
+        Returns
+        -------
+        pyarrow.DataType
+            Matching type, a millisecond UTC timestamp for a kind that starts with "timestamp".
+        """
         if kind.startswith("timestamp"):
             return pa.timestamp("ms", tz="UTC")
         return {
@@ -189,7 +332,20 @@ class Store(Protocol):
         steady: np.ndarray | None = None,
         dated: bool = True,
     ) -> None:
-        """The exclusive end of each saved interval, int64 seconds since 1970-01-01 UTC."""
+        """The exclusive end of each saved interval, int64 seconds since 1970-01-01 UTC.
+
+        Parameters
+        ----------
+        ends_epoch_s : np.ndarray
+            Exclusive end of each saved interval, in int64 seconds since 1970-01-01 UTC.
+        bounds_epoch_s : np.ndarray | None, optional
+            Start and end of each saved interval, (time, 2), in seconds since 1970-01-01 UTC. None
+            writes no bounds.
+        steady : np.ndarray | None, optional
+            Flag of each saved interval, true for a steady one, None writes no flag.
+        dated : bool, optional
+            False when the project gives no date.
+        """
 
     def write_field(
         self,
@@ -202,6 +358,19 @@ class Store(Protocol):
         """A field of FIELDS. A time-varying one is written from time index `start`.
 
         `species` names the solute of a concentration, stored as `concentration_<slug>`.
+
+        Parameters
+        ----------
+        name : str
+            Name of the field, a key of `FIELDS`.
+        values : np.ndarray
+            Values of the field. A time-varying one has time as its first axis.
+        start : int, optional
+            Time index of the first slice of `values`, for a time-varying field.
+        species : str | None, optional
+            Name of the solute of a concentration, None for the other fields.
+        transport : str | None, optional
+            Name of the transport that computed the field, None for a flow field.
         """
 
     def write_array(
@@ -211,7 +380,19 @@ class Store(Protocol):
         dimension_names: tuple[str, ...] = (),
         attrs: dict[str, object] | None = None,
     ) -> None:
-        """A static array outside FIELDS, such as UGRID topology or terrain rasters."""
+        """A static array outside FIELDS, such as UGRID topology or terrain rasters.
+
+        Parameters
+        ----------
+        path : str
+            Path of the array in the store, `/` between groups.
+        values : np.ndarray
+            Values of the array.
+        dimension_names : tuple[str, ...], optional
+            Name of each axis.
+        attrs : dict[str, object] | None, optional
+            Attributes of the array, None for none.
+        """
 
     def write_state(
         self,
@@ -220,15 +401,58 @@ class Store(Protocol):
         attrs: dict[str, object] | None = None,
         dimension_names: tuple[str, ...] = (),
     ) -> None:
-        """An array of `final_state.zarr`, kept in float64 (or string ids) to restart a run."""
+        """An array of `final_state.zarr`, kept in float64 (or string ids) to restart a run.
+
+        Parameters
+        ----------
+        name : str
+            Name of the array in `final_state.zarr`.
+        values : np.ndarray
+            Numbers, kept in float64, or string identifiers.
+        attrs : dict[str, object] | None, optional
+            Attributes of the array, None for none.
+        dimension_names : tuple[str, ...], optional
+            Name of each axis.
+        """
 
     def write_table(self, name: str, frame) -> None:
-        """Rows of a table of TABLES, without the `run_id` column (the store adds it)."""
+        """Rows of a table of TABLES, without the `run_id` column (the store adds it).
+
+        Parameters
+        ----------
+        name : str
+            Name of a table, a key of `TABLES`.
+        frame : pandas.DataFrame
+            Rows to add to the table.
+        """
 
 
 @dataclass
 class MemoryStore:
-    """A store that keeps everything in dicts, for tests and scripts."""
+    """A store that keeps everything in dicts, for tests and scripts.
+
+    Parameters
+    ----------
+    precision : Precision, optional
+        Precision of the time-varying fields, "compact" or "exact".
+    time : np.ndarray | None, optional
+        Exclusive end of each saved interval, in int64 seconds since 1970-01-01 UTC, None before
+        `write_time`.
+    time_bounds : np.ndarray | None, optional
+        Start and end of each saved interval, in the same seconds, None without bounds.
+    period_steady : np.ndarray | None, optional
+        Flag of each saved interval, int8, 1 for a steady one, None without flags.
+    dated : bool, optional
+        False when the project gives no date.
+    fields : dict[str, np.ndarray], optional
+        Fields and static arrays, by field name or array path.
+    attrs : dict[str, dict[str, object]], optional
+        Attributes of some entries of `fields`, by the same key.
+    state : dict[str, np.ndarray], optional
+        Arrays of the final state, by name.
+    tables : dict[str, object], optional
+        One DataFrame per written table, by table name.
+    """
 
     precision: Precision = "compact"
     time: np.ndarray | None = None
@@ -247,6 +471,20 @@ class MemoryStore:
         steady: np.ndarray | None = None,
         dated: bool = True,
     ) -> None:
+        """Keep the time axis, its bounds and its steady flags.
+
+        Parameters
+        ----------
+        ends_epoch_s : np.ndarray
+            Exclusive end of each saved interval, in int64 seconds since 1970-01-01 UTC.
+        bounds_epoch_s : np.ndarray | None, optional
+            Start and end of each saved interval, (time, 2), in seconds since 1970-01-01 UTC. None
+            keeps no bounds.
+        steady : np.ndarray | None, optional
+            Flag of each saved interval, true for a steady one, None keeps no flag.
+        dated : bool, optional
+            False when the project gives no date.
+        """
         self.time = np.asarray(ends_epoch_s, dtype=np.int64)
         self.time_bounds = (
             None if bounds_epoch_s is None else np.asarray(bounds_epoch_s, dtype=np.int64)
@@ -262,6 +500,30 @@ class MemoryStore:
         species: str | None = None,
         transport: str | None = None,
     ) -> None:
+        """Keep a field of `FIELDS` in `fields`.
+
+        A time-varying field is masked, rounded to `precision` and written from time index `start`.
+        A static one is only masked.
+
+        Parameters
+        ----------
+        name : str
+            Name of the field, a key of `FIELDS`.
+        values : np.ndarray
+            Values of the field. A time-varying one has time as its first axis.
+        start : int, optional
+            Time index of the first slice of `values`, for a time-varying field.
+        species : str | None, optional
+            Name of the solute of a concentration, stored as `concentration_<slug>`, None for the
+            other fields.
+        transport : str | None, optional
+            Name of the transport that computed the field, None for a flow field.
+
+        Raises
+        ------
+        ValueError
+            When a time-varying field comes before `write_time`.
+        """
         check_field(name)
         values = np.asarray(values)
         timed = FIELDS[name].shape.startswith("time")
@@ -292,6 +554,19 @@ class MemoryStore:
         dimension_names: tuple[str, ...] = (),
         attrs: dict[str, object] | None = None,
     ) -> None:
+        """Keep a static array in `fields` under its path.
+
+        Parameters
+        ----------
+        path : str
+            Path of the array in the store, `/` between groups.
+        values : np.ndarray
+            Values of the array, copied.
+        dimension_names : tuple[str, ...], optional
+            Name of each axis, not kept by this store.
+        attrs : dict[str, object] | None, optional
+            Attributes of the array, None for none.
+        """
         del dimension_names
         self.fields[path] = np.array(values)
         if attrs:
@@ -304,6 +579,19 @@ class MemoryStore:
         attrs: dict[str, object] | None = None,
         dimension_names: tuple[str, ...] = (),
     ) -> None:
+        """Keep an array of the final state in `state`.
+
+        Parameters
+        ----------
+        name : str
+            Name of the array in the final state.
+        values : np.ndarray
+            Numbers, kept in float64 with no-data values as NaN, or string identifiers.
+        attrs : dict[str, object] | None, optional
+            Attributes of the array, not kept by this store.
+        dimension_names : tuple[str, ...], optional
+            Name of each axis, not kept by this store.
+        """
         del attrs, dimension_names
         arr = np.asarray(values)
         if arr.dtype.kind in "UST":
@@ -312,6 +600,15 @@ class MemoryStore:
             self.state[name] = mask_sentinels(np.asarray(arr, dtype=np.float64))
 
     def write_table(self, name: str, frame) -> None:
+        """Add rows to the DataFrame of a table in `tables`.
+
+        Parameters
+        ----------
+        name : str
+            Name of a table, a key of `TABLES`.
+        frame : pandas.DataFrame
+            Rows to add, put in the column order of the table.
+        """
         import pandas as pd
 
         frame = conform(name, frame)

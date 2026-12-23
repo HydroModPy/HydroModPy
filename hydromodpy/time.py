@@ -31,7 +31,23 @@ from hydromodpy.units import parse
 
 @dataclass(frozen=True, eq=False)
 class TimeAxis:
-    """The stress periods of a run. ``ends`` are exclusive and strictly increasing after ``start``."""
+    """The stress periods of a run. ``ends`` are exclusive and strictly increasing after ``start``.
+
+    Parameters
+    ----------
+    start : np.datetime64
+        Inclusive start of the first period, datetime64.
+    ends : np.ndarray
+        Exclusive end of each period, datetime64, strictly increasing after `start`.
+    steady : np.ndarray
+        True for each steady period.
+    nstp : np.ndarray
+        Number of solver substeps of each period.
+    tsmult : np.ndarray
+        Ratio between successive substeps of each period.
+    dated : bool, optional
+        False when the TOML gives no date, the axis being one period of 1 s.
+    """
 
     start: np.datetime64
     ends: np.ndarray
@@ -41,6 +57,13 @@ class TimeAxis:
     dated: bool = True  # False when the TOML gives no date: one period of 1 s
 
     def __post_init__(self) -> None:
+        """Check that the arrays match and that the ends increase.
+
+        Raises
+        ------
+        ValueError
+            When the arrays differ in size, are empty or the ends do not increase.
+        """
         n = self.ends.size
         if n == 0 or any(a.size != n for a in (self.steady, self.nstp, self.tsmult)):
             raise ValueError("a time axis holds one end, one steady flag, nstp and tsmult each")
@@ -49,26 +72,89 @@ class TimeAxis:
 
 
 def _edges(axis: TimeAxis) -> np.ndarray:
+    """Return the start followed by the end of each period.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run.
+
+    Returns
+    -------
+    np.ndarray
+        datetime64[s] array of one value more than the periods.
+    """
     return np.concatenate([np.asarray([axis.start], dtype="datetime64[s]"), axis.ends])
 
 
 def starts(axis: TimeAxis) -> np.ndarray:
-    """Return the inclusive start of each period, datetime64[s]."""
+    """Return the inclusive start of each period, datetime64[s].
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run.
+
+    Returns
+    -------
+    np.ndarray
+        Start of each period.
+    """
     return _edges(axis)[:-1]
 
 
 def lengths(axis: TimeAxis) -> np.ndarray:
-    """Return the length of each period in seconds, float64."""
+    """Return the length of each period in seconds, float64.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run.
+
+    Returns
+    -------
+    np.ndarray
+        Length of each period, in s.
+    """
     return np.diff(_edges(axis)).astype("timedelta64[s]").astype(np.float64)
 
 
 def ends_epoch_s(axis: TimeAxis) -> np.ndarray:
-    """Return the exclusive end of each period as int64 seconds since 1970."""
+    """Return the exclusive end of each period as int64 seconds since 1970.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run. From `Model.time` or `Sim.model`.
+
+    Returns
+    -------
+    np.ndarray
+        End of each period, in s since 1970.
+    """
     return axis.ends.astype("datetime64[s]").astype(np.int64)
 
 
 def _stamp(value: object, name: str) -> np.datetime64:
-    """Return a date-like as naive UTC datetime64[s]."""
+    """Return a date-like as naive UTC datetime64[s].
+
+    Parameters
+    ----------
+    value : object
+        Anything pandas reads as a timestamp. A zoned value is converted to UTC.
+    name : str
+        Name of the value in the refusal.
+
+    Returns
+    -------
+    np.datetime64
+        The instant.
+
+    Raises
+    ------
+    ValueError
+        When the value is not a date.
+    """
     try:
         ts = pd.Timestamp(value)  # type: ignore[arg-type]
     except (ValueError, TypeError) as exc:
@@ -84,6 +170,25 @@ def parse_step(step_value: object, step_unit: str | None = None) -> tuple[int, s
     """Return ``(count, unit)`` of a step, unit one of hour, day, month, year.
 
     ``("7 days", None)`` and ``(7, "day")`` both read ``(7, "day")``. In a step, ``m`` is a month.
+
+    Parameters
+    ----------
+    step_value : object
+        Positive integer, or text with its unit such as "7 days".
+    step_unit : str | None, optional
+        Unit of a bare number, such as `day` or `month`, None when the value holds it.
+
+    Returns
+    -------
+    count : int
+        Number of units.
+    unit : str
+        `hour`, `day`, `month` or `year`.
+
+    Raises
+    ------
+    ValueError
+        When the value is not a positive integer, or the unit is missing, unknown or contradictory.
     """
     if isinstance(step_value, bool) or not isinstance(step_value, int | float | str):
         raise ValueError(f"step_value = {step_value!r} must be a positive integer")
@@ -110,7 +215,24 @@ def parse_step(step_value: object, step_unit: str | None = None) -> tuple[int, s
 def _step_ends(
     start: np.datetime64, end_exclusive: np.datetime64, count: int, unit: str
 ) -> np.ndarray:
-    """Return the edges after ``start`` up to ``end_exclusive``, refusing a remainder."""
+    """Return the edges after ``start`` up to ``end_exclusive``, refusing a remainder.
+
+    Parameters
+    ----------
+    start : np.datetime64
+        Start of the window. From `time._stamp`.
+    end_exclusive : np.datetime64
+        Exclusive end of the window. Set in `time.axis`.
+    count : int
+        Number of units in a step. From `time.parse_step`.
+    unit : str
+        `hour`, `day`, `month` or `year`. From `time.parse_step`.
+
+    Returns
+    -------
+    np.ndarray
+        End of each step, datetime64[s].
+    """
     if unit in ("hour", "day"):
         step = count * (3600 if unit == "hour" else 86400)
         total = int((end_exclusive - start) / np.timedelta64(1, "s"))
@@ -131,6 +253,18 @@ def _step_ends(
 
 
 def _remainder(unit: str) -> ValueError:
+    """Build the refusal of a window that is not a whole number of steps.
+
+    Parameters
+    ----------
+    unit : str
+        Unit of the step. From `time.parse_step`.
+
+    Returns
+    -------
+    ValueError
+        Error to raise.
+    """
     return ValueError(
         f"the window is not a whole number of {unit} steps: end is the last day "
         "included, so the next day must fall on a step edge; change the end or the step"
@@ -152,6 +286,32 @@ def axis(
     read, since several steady periods are the same solve repeated.
     ``first_period_steady`` makes only period 0 steady. A window that is not a whole
     number of steps raises.
+
+    Parameters
+    ----------
+    start : object
+        First instant of the window.
+    end_inclusive : object
+        Last day of the window, or last hour for an hourly step, included.
+    step_value : object
+        Length of a period, a number or a text such as "1 month".
+    step_unit : str | None, optional
+        Unit of a bare `step_value`.
+    steady : bool, optional
+        True for one steady period over the whole window.
+    first_period_steady : bool, optional
+        True to make period 0 steady.
+
+    Returns
+    -------
+    TimeAxis
+        Stress periods with one substep each.
+
+    Raises
+    ------
+    ValueError
+        When a date or the step is not valid, the end precedes the start or the window is not a
+        whole number of steps.
     """
     t0 = _stamp(start, "start")
     t1 = _stamp(end_inclusive, "end")
@@ -175,7 +335,13 @@ def axis(
 
 
 def undated() -> TimeAxis:
-    """The axis of a run without dates: one steady period of 1 s from 1970-01-01."""
+    """The axis of a run without dates: one steady period of 1 s from 1970-01-01.
+
+    Returns
+    -------
+    TimeAxis
+        Axis flagged as not dated.
+    """
     t0 = np.datetime64("1970-01-01T00:00:00", "s")
     return TimeAxis(
         start=t0,
@@ -246,7 +412,18 @@ class TimeOptions(Options):
 
 
 def axis_of(options: TimeOptions) -> TimeAxis:
-    """The periods of a run, or its single undated one when it has no start."""
+    """The periods of a run, or its single undated one when it has no start.
+
+    Parameters
+    ----------
+    options : TimeOptions
+        Time keys, from `[run]`.
+
+    Returns
+    -------
+    TimeAxis
+        Stress periods with the substeps of the options.
+    """
     if options.start is None:
         return undated()
     a = axis(
@@ -266,6 +443,23 @@ def select(axis: TimeAxis, when: object) -> int:
     """Return the index of the period a date, ``"first"``, ``"last"`` or an index names.
 
     A date reads the period ``(start, end]`` that holds it. The first edge reads period 0.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run. Set in `runs.run.Run.period`.
+    when : object
+        Date, `first`, `last` or period index, a negative one counting from the end.
+
+    Returns
+    -------
+    int
+        Index of the period.
+
+    Raises
+    ------
+    ValueError
+        When `when` is not valid, out of range or outside the record.
     """
     n = axis.ends.size
     if isinstance(when, int | np.integer) and not isinstance(when, bool):
@@ -288,7 +482,18 @@ def select(axis: TimeAxis, when: object) -> int:
 
 
 def _calendar_unit(index: pd.DatetimeIndex) -> str | None:
-    """Return "M" or "Y" for a record of one sample per calendar month or year, else None."""
+    """Return "M" or "Y" for a record of one sample per calendar month or year, else None.
+
+    Parameters
+    ----------
+    index : pd.DatetimeIndex
+        Stamps of a record. Set in `time._match` or `time.observed_on_periods`.
+
+    Returns
+    -------
+    str | None
+        `M`, `Y` or None.
+    """
     if len(index) < 2 or not (index.is_month_end.all() or index.day.nunique() == 1):
         return None
     steps = np.diff(np.asarray(index.year * 12 + index.month, dtype=int))
@@ -312,6 +517,25 @@ def _sample_spans(
 
     In a calendar monthly or yearly record, each sample spans its whole calendar month or year.
     Otherwise, with two or more samples, each sample spans the median spacing of the record.
+
+    Parameters
+    ----------
+    index : pd.DatetimeIndex
+        Sorted stamps of a record, nanoseconds, naive UTC. Set in `time._match` or
+        `time.observed_on_periods`.
+
+    Returns
+    -------
+    starts : pd.DatetimeIndex
+        Start of the interval of each sample.
+    ends : pd.DatetimeIndex | None
+        End of that interval, None for a record of less than two samples without a calendar unit.
+    gap_limits : pd.DatetimeIndex | None
+        Latest next stamp that leaves no hole, None when `ends` is None.
+    weights : np.ndarray | None
+        Days of the month or year of each sample, None out of a calendar record.
+    is_calendar : bool
+        True for one sample per calendar month or year.
     """
     unit = _calendar_unit(index)
     if unit is not None:
@@ -340,6 +564,24 @@ def _match(axis: TimeAxis, stamps: object):
     of one sample per calendar month or year a sample stands for its own month or year.
     A period is uncovered when it lies before the record, when the record stops before the
     period ends, or when a hole longer than one step of the record crosses it.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run.
+    stamps : object
+        Sorted stamps of the record.
+
+    Returns
+    -------
+    tuple
+        Sample indices stamped in each period, index of the sample held by a period without one (-1
+        otherwise), uncovered periods and sample weights (None out of a calendar record).
+
+    Raises
+    ------
+    ValueError
+        When the record is empty or its stamps are not sorted.
     """
     index = pd.DatetimeIndex(stamps)
     if index.tz is not None:
@@ -393,6 +635,18 @@ def covers(axis: TimeAxis, stamps: object) -> bool:
 
     A period before the first stamp, after the end of the last step, where the record stops
     early, or across a hole longer than one step of the record is not covered.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run.
+    stamps : object
+        Sorted stamps of the record.
+
+    Returns
+    -------
+    bool
+        True when no period is uncovered.
     """
     return not _match(axis, stamps)[2]
 
@@ -403,6 +657,25 @@ def mean_on_periods(axis: TimeAxis, stamps: object, values: object) -> np.ndarra
     A period takes the mean of the samples stamped in it, weighted by the days of their
     month or year in a calendar record. A period with none takes the latest earlier sample
     (the first sample if the period lies before the record), whether it is covered or not.
+
+    Parameters
+    ----------
+    axis : TimeAxis
+        Stress periods of the run.
+    stamps : object
+        Sorted stamps of the record.
+    values : object
+        Samples of the record, time on the first axis.
+
+    Returns
+    -------
+    np.ndarray
+        One mean per period, time on the first axis.
+
+    Raises
+    ------
+    ValueError
+        When the values and stamps differ in number, or the record is empty or unsorted.
     """
     data = np.asarray(values, dtype=float)
     inside, fill, _, weights = _match(axis, stamps)
@@ -432,6 +705,24 @@ def observed_on_periods(
     record finer than the steps is averaged from halfway to the step before to halfway to the
     next one, another one gives its nearest sample, one step away at most. The samples without
     a value are left out first.
+
+    Parameters
+    ----------
+    starts : object
+        Start of each saved step.
+    ends : object
+        End of each saved step.
+    stamps : object
+        Stamps of the observed record.
+    values : object
+        Observed value at each stamp. Set in `runs.score.observed_on`.
+    how : Literal['mean', 'point']
+        `mean` for a flux, `point` for a state at the end of the step. From `runs.score.how_of`.
+
+    Returns
+    -------
+    np.ndarray
+        One value per step, NaN where the record says nothing.
     """
     starts, ends = (np.asarray(edge, dtype="datetime64[s]") for edge in (starts, ends))
     data = np.asarray(values, dtype=float)

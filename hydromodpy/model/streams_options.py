@@ -30,7 +30,25 @@ a flow, or all of it above a flow."""
 
 
 def transfer_amount(rule: str, value: float | str) -> float:
-    """The amount of a transfer rule: a share in [0, 1] for `factor`, else a discharge in m3/s."""
+    """The amount of a transfer rule: a share in [0, 1] for `factor`, else a discharge in m3/s.
+
+    Parameters
+    ----------
+    rule : str
+        Transfer rule, "factor", "upto", "excess" or "threshold".
+    value : float | str
+        Number or text with its unit, a share for "factor" and a discharge for the others.
+
+    Returns
+    -------
+    float
+        Share in [0, 1] for "factor", else a discharge in m3/s.
+
+    Raises
+    ------
+    ValueError
+        When the amount is negative or a factor exceeds 1.
+    """
     amount = read_si(value, "fraction" if rule == "factor" else "discharge")
     if rule == "factor" and not 0.0 <= amount <= 1.0:
         raise ValueError(f"a factor transfer moves a share in [0, 1], got {value}")

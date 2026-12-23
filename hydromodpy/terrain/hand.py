@@ -37,6 +37,31 @@ def height_above_stream(
     the stream it drains to gets 0. `elevation` is row 0 north, NaN or below -9000 where it
     has none. A flooded pixel is raised `fill_rise` m above the level it is reached from, so it
     has a neighbour to drain to, also on a flat. A pixel that reaches no stream, or has no elevation, is NaN.
+
+    Parameters
+    ----------
+    elevation : np.ndarray
+        Elevations of the DEM in m, (rows, columns), row 0 at the north, NaN or below -9000 where
+        there is none. From `Site.dem`.
+    streams : np.ndarray
+        Boolean mask of the stream pixels on the grid of the DEM, from `mesh.sizing.stream_pixels`.
+    dx : float
+        Width of a pixel, in m. From `RasterGrid.dx`.
+    dy : float
+        Height of a pixel, in m. From `RasterGrid.dy`.
+    fill_rise : float, optional
+        Rise in m above the level a flooded pixel is reached from, so it has a neighbour to drain
+        to, from `[[mesh.zones]]`.
+
+    Returns
+    -------
+    np.ndarray
+        Height in m of each pixel, NaN where it reaches no stream or has no elevation.
+
+    Raises
+    ------
+    MeshError
+        When the two grids differ in shape or no stream pixel lies on the DEM.
     """
     from scipy.ndimage import binary_dilation
 
@@ -77,6 +102,24 @@ def _filled(z: np.ndarray, valid: np.ndarray, seeds: np.ndarray, fill_rise: floa
 
     The flood always goes on from the lowest pixel it has reached. A neighbour as low or lower
     is on a flat or in a depression, and is raised just above it.
+
+    Parameters
+    ----------
+    z : np.ndarray
+        Elevations in m, (rows, columns). From `Site.dem`.
+    valid : np.ndarray
+        Mask of the pixels with an elevation. Set in `terrain.hand.height_above_stream`.
+    seeds : np.ndarray
+        Mask of the pixels the flood starts from, the stream pixels and the edge of the valid ones.
+        Set in `terrain.hand.height_above_stream`.
+    fill_rise : float
+        Rise in m added to a pixel as low as or lower than the level it is reached from. Set in
+        `mesh.sizing.refinement_regions`.
+
+    Returns
+    -------
+    np.ndarray
+        Filled elevations in m.
     """
     nrow, ncol = z.shape
     width = ncol + 2
@@ -109,7 +152,24 @@ def _filled(z: np.ndarray, valid: np.ndarray, seeds: np.ndarray, fill_rise: floa
 
 
 def _steepest_receiver(filled: np.ndarray, valid: np.ndarray, dx: float, dy: float) -> np.ndarray:
-    """The flat index of the neighbour each pixel drains to, the steepest way down, -1 without one."""
+    """The flat index of the neighbour each pixel drains to, the steepest way down, -1 without one.
+
+    Parameters
+    ----------
+    filled : np.ndarray
+        Filled elevations in m, (rows, columns). From `terrain.hand._filled`.
+    valid : np.ndarray
+        Mask of the pixels with an elevation. Set in `terrain.hand.height_above_stream`.
+    dx : float
+        Width of a pixel, in m. From `RasterGrid.dx`.
+    dy : float
+        Height of a pixel, in m. From `RasterGrid.dy`.
+
+    Returns
+    -------
+    np.ndarray
+        Flat index of the pixel each pixel drains to, -1 without one.
+    """
     nrow, ncol = filled.shape
     surface = np.where(valid, filled, np.inf)
     padded = np.pad(surface, 1, constant_values=np.inf)
@@ -130,6 +190,19 @@ def _first_stream(receiver: np.ndarray, stream: np.ndarray) -> np.ndarray:
     """The first stream pixel each pixel reaches, or the pixel where its path ends.
 
     Each pass doubles the length of the paths, so a path of n pixels takes log2(n) passes.
+
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Flat index of the pixel each pixel drains to, -1 without one. From
+        `terrain.hand._steepest_receiver`.
+    stream : np.ndarray
+        Flattened mask of the stream pixels. Set in `terrain.hand.height_above_stream`.
+
+    Returns
+    -------
+    np.ndarray
+        Flat index of the pixel each path stops at.
     """
     step = np.where(stream | (receiver < 0), np.arange(receiver.size), receiver)
     while True:

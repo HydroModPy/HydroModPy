@@ -83,6 +83,20 @@ def phase_document(
     """The project of a phase: the regime and the keys it changes, and the values found before.
 
     A trial is solved in one piece and is no calibration, so [calibration] and [run] chunk go.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of the case.
+    phase : PhaseOptions
+        Options of the phase, from `[calibration]`.
+    fixed : Mapping[str, float]
+        SI values by key found before this phase.
+
+    Returns
+    -------
+    Document
+        Project of the phase, without `[calibration]`, `[sites]` and `[run] chunk`.
     """
     document = project.document
     if document is None:
@@ -100,12 +114,42 @@ def phase_document(
 
 
 def with_values(document: Document, values: Mapping[str, float]) -> Document:
-    """The project with SI values by key laid over it."""
+    """The project with SI values by key laid over it.
+
+    Parameters
+    ----------
+    document : Document
+        Tables of the project.
+    values : Mapping[str, float]
+        SI value of each key to write.
+
+    Returns
+    -------
+    Document
+        Project with these values.
+    """
     return laid_over(document, set={k: written_value(document, k, v) for k, v in values.items()})
 
 
 def written_value(document: Document, key: str, value: float) -> float | str:
-    """An SI value as the project writes it at a key: in the unit of its table, or with its own."""
+    """An SI value as the project writes it at a key: in the unit of its table, or with its own.
+
+    Parameters
+    ----------
+    document : Document
+        Tables of the project.
+    key : str
+        Dotted key of the project. Set in `pipeline.calibrate._Play._write_found` or
+        `pipeline.trial.with_values`.
+    value : float
+        Value in SI. Set in `pipeline.calibrate._Play._write_found` or `pipeline.trial.with_values`.
+
+    Returns
+    -------
+    float | str
+        The value in the unit of its table, or a text with the unit written at the key, else
+        unchanged.
+    """
     beside, inside = _units_at(document, key)
     if beside:
         return value / float(to_si(1.0, beside))
@@ -119,6 +163,20 @@ def _units_at(document: Document, key: str) -> tuple[str | None, str | None]:
 
     The zones of a property and the seasons of a rate share the unit of their table. A rate is
     refused without a unit, so a number put in place of "0.8 mm/day" takes the same one.
+
+    Parameters
+    ----------
+    document : Document
+        Tables of the project.
+    key : str
+        Dotted key of the project.
+
+    Returns
+    -------
+    beside : str | None
+        Unit that the table of the number carries, None without one.
+    inside : str | None
+        Unit written in the text of the number, None without one or when the table carries one.
     """
     keys = keys_of(key)
     if keys[0] != "model":
@@ -135,7 +193,25 @@ def _units_at(document: Document, key: str) -> tuple[str | None, str | None]:
 
 
 def si_at(project: ProjectBase, key: str) -> float:
-    """The SI value a project has at a key."""
+    """The SI value a project has at a key.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project that holds the value. From `config.load.project_of`.
+    key : str
+        Dotted key of one number of the project.
+
+    Returns
+    -------
+    float
+        Value in SI.
+
+    Raises
+    ------
+    ConfigError
+        When the key holds no single number.
+    """
     keys = keys_of(key)
     if keys[0] == "model" and keys[1:] and keys[1] in PROPERTY_IDS:
         field_ = properties_of(project.model, transient=True).get(keys[1])
@@ -161,6 +237,20 @@ def si_at(project: ProjectBase, key: str) -> float:
 
 
 def _number(value: float | str) -> tuple[float, str]:
+    """Split a number from its unit.
+
+    Parameters
+    ----------
+    value : float | str
+        Number, or text with a unit.
+
+    Returns
+    -------
+    number : float
+        The number.
+    unit : str
+        Its unit, empty without one.
+    """
     from hydromodpy.units import parse
 
     return parse(value) if isinstance(value, str) else (float(value), "")
@@ -173,6 +263,28 @@ def bounds_in_si(
 
     A bound is what the project would write at this key. A bare number is then in the unit of its
     table, when the table has one, and in SI elsewhere.
+
+    Parameters
+    ----------
+    document : Document
+        Tables of the project.
+    key : str
+        Dotted key the parameter writes.
+    bounds : tuple[float | str, float | str]
+        Low and high bound as the project would write them at this key, a bare number in the unit of
+        its table when it has one, else in SI.
+
+    Returns
+    -------
+    low : float
+        Low bound in SI.
+    high : float
+        High bound in SI.
+
+    Raises
+    ------
+    ConfigError
+        When the key is in a section a parameter cannot write.
     """
     if keys_of(key)[0] not in TOUCHED:
         raise ConfigError(
@@ -195,7 +307,24 @@ def bounds_in_si(
 
 @dataclass(frozen=True)
 class CasePhase:
-    """One phase on one catchment, ready for its trials. Written on disk, read by the processes."""
+    """One phase on one catchment, ready for its trials. Written on disk, read by the processes.
+
+    Parameters
+    ----------
+    document : Document
+        Tables of the project of the phase, without the values of the trials, from
+        `pipeline.trial.phase_document`.
+    keys : dict[str, str]
+        Key of the project that each parameter writes.
+    prepared : Prepared
+        Project prepared up to its Model, from `pipeline.prepare.prepare_model`.
+    ready : Ready
+        Targets put on the cells and the steps, from `calibration.targets.prepare`.
+    key : str
+        Digest of what a score depends on, but for the values of the trial.
+    max_budget_error : float
+        Largest water budget error accepted, in %.
+    """
 
     document: Document  # of the phase, without the values of the trials
     keys: dict[str, str]  # parameter -> the key of the project it writes
@@ -207,7 +336,23 @@ class CasePhase:
 
 @dataclass
 class Bench:
-    """What a process keeps from one trial to the next."""
+    """What a process keeps from one trial to the next.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder where the solvers of the process write.
+    memory : MemoryNumbers
+        Numbers of cases and inputs kept in memory.
+    inputs : dict[str, Prepared], optional
+        Site and data already prepared, by digest.
+    cases : dict[Path, CasePhase], optional
+        Cases already read, by place.
+    last : dict[Path, Sim], optional
+        Flow the next trial of each case starts from, by place.
+    kept : dict[tuple, Sim], optional
+        Flows worth a run, by (place, mark).
+    """
 
     folder: Path  # where its solvers write
     memory: MemoryNumbers = MemoryNumbers()
@@ -218,12 +363,37 @@ class Bench:
 
 
 def open_bench(folder: Path, memory: MemoryNumbers = MemoryNumbers()) -> Bench:
-    """The bench of a process of `workers.py`."""
+    """The bench of a process of `workers.py`.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder where the solvers of the process write.
+    memory : MemoryNumbers, optional
+        Numbers of cases and inputs kept in memory.
+
+    Returns
+    -------
+    Bench
+        Empty bench.
+    """
     return Bench(folder, memory)
 
 
 def _newest(held: dict, key: Any, value: Any, size: int) -> None:
-    """Put a value last in a dict that holds `size` of them."""
+    """Put a value last in a dict that holds `size` of them.
+
+    Parameters
+    ----------
+    held : dict
+        Dict that keeps the newest values. From `Bench.cases` or `Bench.inputs`.
+    key : Any
+        Key of the value.
+    value : Any
+        Value put last.
+    size : int
+        Number of values kept. From `MemoryNumbers.cases_held` or `MemoryNumbers.inputs_held`.
+    """
     held.pop(key, None)
     held[key] = value
     while len(held) > size:
@@ -232,7 +402,33 @@ def _newest(held: dict, key: Any, value: Any, size: int) -> None:
 
 @dataclass(frozen=True)
 class Brief:
-    """What the session needs to know of a case that is ready."""
+    """What the session needs to know of a case that is ready.
+
+    Parameters
+    ----------
+    key : str
+        Digest of what a score depends on, but for the values of the trial.
+    signed : bool
+        True when the targets give a misfit that has a sign.
+    solves : bool
+        True when a trial needs a solve.
+    sizes : dict[str, int]
+        Number of observations of each target.
+    observed : dict[str, pd.DataFrame]
+        Table of each target, one row per observation.
+    compared : dict[str, dict]
+        Metric, share in the cost and accuracy of each target.
+    sources : list[dict]
+        What reads each file, and its checksum.
+    doubts : list[str]
+        What is wrong with the measurements, in words.
+    windows : list[tuple[str, str]]
+        First and last days compared.
+    cells : int
+        Number of cells of the grid.
+    warnings : list[str]
+        What the site, the data and the model said.
+    """
 
     key: str
     signed: bool
@@ -256,7 +452,30 @@ def prepare_case(
     phase: PhaseOptions,
     call: Call,
 ) -> Brief:
-    """Make once what the trials of a phase share, write it in `place`, and say what it holds."""
+    """Make once what the trials of a phase share, write it in `place`, and say what it holds.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    place : Path
+        File the case is written in.
+    document : Document
+        Tables of the project of the phase, from `pipeline.trial.phase_document`.
+    keys : Mapping[str, str]
+        Key of the project that each parameter writes.
+    options : CalibrationOptions
+        Options of the calibration, from `[calibration]`.
+    phase : PhaseOptions
+        Options of the phase, from `[calibration]`.
+    call : Call
+        Bounds of the session.
+
+    Returns
+    -------
+    Brief
+        What the session needs to know of the case.
+    """
     project = project_of(document)
     targets = {name: options.targets[name] for name in phase.targets}
     doubts = check_the_exits(targets, keys.values(), project.model)
@@ -329,7 +548,23 @@ def _check_the_floor(
     phase: PhaseOptions,
     call: Call,
 ) -> None:
-    """Build the model at the low bound of K, when a written floor could hold the conductance."""
+    """Build the model at the low bound of K, when a written floor could hold the conductance.
+
+    Parameters
+    ----------
+    inputs : Prepared
+        Prepared site and data, from `pipeline.prepare.prepare_inputs`.
+    document : Document
+        Tables of the project of the phase, from `pipeline.trial.phase_document`.
+    keys : Mapping[str, str]
+        Key of the project that each parameter writes.
+    options : CalibrationOptions
+        Options of the calibration, from `[calibration]`.
+    phase : PhaseOptions
+        Options of the phase, from `[calibration]`.
+    call : Call
+        Bounds of the session. Set in `pipeline.trial.prepare_case`.
+    """
     drain = project_of(document).model.drain
     moved = conductivities(keys.values())
     networks = [n for n in phase.targets if options.targets[n].kind == "network"]
@@ -354,6 +589,22 @@ def _windows(
     """The days the targets were fitted on, first and last. Without a period, the whole run.
 
     A map of the streams has no days, but its period says which ones the simulated network is of.
+
+    Parameters
+    ----------
+    targets : Mapping[str, TargetOptions]
+        Targets of the phase, by name. Set in `pipeline.trial.prepare_case`.
+    phase : PhaseOptions
+        Options of the phase, from `[calibration]`.
+    options : CalibrationOptions
+        Options of the calibration, from `[calibration]`.
+    model : Model
+        Model of the case, from `pipeline.prepare.prepare_model`.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        Sorted (first, last) days fitted on, empty when no target has days.
     """
     whole = None
     if model.time.dated:
@@ -367,7 +618,20 @@ def _windows(
 
 
 def _compared(ready: Ready, name: str) -> dict:
-    """How a target counts in the cost, for the width of the values found."""
+    """How a target counts in the cost, for the width of the values found.
+
+    Parameters
+    ----------
+    ready : Ready
+        Targets of the case, from `calibration.targets.prepare`.
+    name : str
+        Name of the target. Set in `pipeline.trial.prepare_case`.
+
+    Returns
+    -------
+    dict
+        Time step in days, metric, share, accuracy and sign flag of the target.
+    """
     target = ready.targets[name]
     # one signed number to bring to zero, a gap of a stream network or of a water balance
     signed = is_signed(target.options)
@@ -382,7 +646,18 @@ def _compared(ready: Ready, name: str) -> dict:
 
 
 def _sources(prepared: Prepared) -> list[dict]:
-    """The files the model and the targets read, with the section that reads each one."""
+    """The files the model and the targets read, with the section that reads each one.
+
+    Parameters
+    ----------
+    prepared : Prepared
+        Project of the case, from `pipeline.prepare.prepare_model`.
+
+    Returns
+    -------
+    list[dict]
+        One row per file read by the data, the site, the mesh and the model.
+    """
     project, step = prepared.project, prepared.step
     rows = [
         {
@@ -407,7 +682,20 @@ def _sources(prepared: Prepared) -> list[dict]:
 
 
 def _case_at(bench: Bench, place: Path) -> CasePhase:
-    """A case that is ready, from this process or from the disk."""
+    """A case that is ready, from this process or from the disk.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    place : Path
+        File of the case, written by `prepare_case`.
+
+    Returns
+    -------
+    CasePhase
+        Case, from the memory of the process or from the disk.
+    """
     case = bench.cases.get(place)
     if case is None:
         # written by `prepare_case` of this session, on this machine: it is no foreign pickle
@@ -428,7 +716,17 @@ def _case_at(bench: Bench, place: Path) -> CasePhase:
 
 @dataclass(frozen=True)
 class Played:
-    """The score of a trial on one catchment, and the time each step took."""
+    """The score of a trial on one catchment, and the time each step took.
+
+    Parameters
+    ----------
+    score : Score
+        Score of the trial on the catchment.
+    clock : dict[str, list]
+        [count, total_s, max_s] of each path, see `call.Clock`.
+    warnings : list[str]
+        What the trial warned.
+    """
 
     score: Score
     clock: dict[str, list]  # path -> [count, total_s, max_s], see `call.Clock`
@@ -448,6 +746,26 @@ def play_trial(
     `worth` are the marks of the trials whose flow is still worth keeping: the others are dropped
     first, and the flow of this trial is kept until the next one. None keeps no flow.
     `changes` are SI values of other keys of the project, to see what a fixed parameter moves.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    place : Path
+        File of the case, written by `pipeline.trial.prepare_case`.
+    values : Mapping[str, float]
+        Value of each parameter of the trial.
+    worth : Collection[Mark] | None, optional
+        Marks of the trials whose flow is still worth keeping, None to keep no flow.
+    limit_s : float | None, optional
+        Longest time of the solve, in seconds, None to keep the bounds of the case.
+    changes : Mapping[str, float] | None, optional
+        SI values of other keys of the project, to see what a fixed parameter moves.
+
+    Returns
+    -------
+    Played
+        Score of the trial, with its times and warnings.
     """
     case = _case_at(bench, place)
     for held in [k for k in bench.kept if k[0] == place and k[1] not in (worth or ())]:
@@ -476,11 +794,42 @@ def play_trial(
 
 
 def _writes(section: str, written: Collection[str]) -> bool:
+    """Tell whether one of the written keys is in a section.
+
+    Parameters
+    ----------
+    section : str
+        Name of the section.
+    written : Collection[str]
+        Keys that the trial writes. Set in `pipeline.trial.play_trial` or
+        `pipeline.trial.record_trial`.
+
+    Returns
+    -------
+    bool
+        True when at least one key is in the section.
+    """
     return any(keys_of(key)[0] == section for key in written)
 
 
 def _of_trial(case: CasePhase, written: Mapping[str, float], call: Call) -> Prepared:
-    """The project of a trial and its Model, on the cells of the case."""
+    """The project of a trial and its Model, on the cells of the case.
+
+    Parameters
+    ----------
+    case : CasePhase
+        Case of the catchment, from `pipeline.trial._case_at`.
+    written : Mapping[str, float]
+        SI value of each key that the trial writes. Set in `pipeline.trial.play_trial` or
+        `pipeline.trial.record_trial`.
+    call : Call
+        Bounds of the trial. From `Prepared.call` or set in `pipeline.trial.play_trial`.
+
+    Returns
+    -------
+    Prepared
+        Project of the trial and its Model, on the cells of the case.
+    """
     with call.clock.span("project"):
         project = project_of(with_values(case.document, written))
     prepared = dataclasses.replace(case.prepared, project=project, call=call)
@@ -497,7 +846,27 @@ def _of_trial(case: CasePhase, written: Mapping[str, float], call: Call) -> Prep
 
 
 def _flow(bench: Bench, place: Path, prepared: Prepared) -> Sim:
-    """The flow of a trial, from the one of the trial before when the solver can."""
+    """The flow of a trial, from the one of the trial before when the solver can.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    place : Path
+        File of the case.
+    prepared : Prepared
+        Project of the trial and its Model, from `pipeline.trial._of_trial`.
+
+    Returns
+    -------
+    Sim
+        Flow of the trial, started from the one of the trial before when the solver can.
+
+    Raises
+    ------
+    SolverError
+        When the solve fails.
+    """
     before = bench.last.pop(place, None)
     solver, options = solver_of(prepared.project)
     try:
@@ -514,14 +883,35 @@ def _flow(bench: Bench, place: Path, prepared: Prepared) -> Sim:
 
 
 def _forget(bench: Bench, sim: Sim) -> None:
-    """Delete the files of a flow that nothing holds any more."""
+    """Delete the files of a flow that nothing holds any more.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    sim : Sim
+        Flow whose files may be deleted.
+    """
     held = [*bench.last.values(), *bench.kept.values()]
     if sim.folder is not None and not any(one is sim for one in held):
         shutil.rmtree(Path(sim.folder).parent, ignore_errors=True)
 
 
 def _refuse_the_budget(store: MemoryStore, limit: float) -> None:
-    """Refuse a flow whose water budget does not close, its score would mean nothing."""
+    """Refuse a flow whose water budget does not close, its score would mean nothing.
+
+    Parameters
+    ----------
+    store : MemoryStore
+        Fields and tables read from the flow, in memory. Set in `pipeline.trial.play_trial`.
+    limit : float
+        Largest water budget error accepted, in %, from `CasePhase.max_budget_error`.
+
+    Raises
+    ------
+    CalibrationError
+        When the water budget is off by more than the limit.
+    """
     checks = store.tables.get("checks")
     if checks is None:
         return
@@ -551,6 +941,33 @@ def record_trial(
 
     `found` is its score, the run keeps the parts in its table `metrics`. `solve_again` solves it
     when the flow is gone.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    place : Path
+        File of the case.
+    values : Mapping[str, float]
+        Value of each parameter of the trial.
+    name : str
+        Name of the run.
+    facts : Mapping[str, Any]
+        Facts that go in the seal.
+    found : Score
+        Score of the trial, whose parts go in the table `metrics`.
+    solve_again : bool, optional
+        True to solve when the flow is gone.
+
+    Returns
+    -------
+    str | None
+        Name of the run, None when this process has not kept the flow.
+
+    Raises
+    ------
+    CalibrationError
+        When the values give another model than the one of the kept flow.
     """
     flow = bench.kept.pop((place, mark_of(values)), None)
     if flow is None and not solve_again:
@@ -575,7 +992,15 @@ def record_trial(
 
 
 def forget_case(bench: Bench, place: Path) -> None:
-    """Drop what a process holds of a case that is over."""
+    """Drop what a process holds of a case that is over.
+
+    Parameters
+    ----------
+    bench : Bench
+        What the process keeps between trials, from `pipeline.trial.open_bench`.
+    place : Path
+        File of the case that is over.
+    """
     held = [bench.kept.pop(k) for k in list(bench.kept) if k[0] == place]
     held += [bench.last.pop(place)] if place in bench.last else []
     bench.cases.pop(place, None)
@@ -588,11 +1013,34 @@ NEUTRAL = {"factor": 1.0, "scale": 1.0, "offset": 0.0}
 
 
 def fixed_values(project: ProjectBase, fitted: Collection[str]) -> dict[str, Any]:
-    """Every number of [model] that no parameter fits, the defaults too, with its key."""
+    """Every number of [model] that no parameter fits, the defaults too, with its key.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of the case.
+    fitted : Collection[str]
+        Keys that the parameters fit. Set in `pipeline.calibrate._Play.phases`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Value of every other number of `[model]` by key, the defaults too, without the neutral map
+        options.
+    """
     out: dict[str, Any] = {}
     fitted = {key.removesuffix(".value") for key in fitted}
 
     def walk(at: Any, path: tuple[str, ...]) -> None:
+        """Collect the fixed numbers under one place of the tables.
+
+        Parameters
+        ----------
+        at : Any
+            Table or value at the path. Set in `pipeline.trial.fixed_values`.
+        path : tuple[str, ...]
+            Keys that lead to it. Set in `pipeline.trial.fixed_values`.
+        """
         if isinstance(at, Mapping):
             for name, value in at.items():
                 walk(value, (*path, name))
@@ -609,7 +1057,18 @@ def fixed_values(project: ProjectBase, fitted: Collection[str]) -> dict[str, Any
 
 
 def _is_word(text: str) -> bool:
-    """Whether a text is no number with a unit."""
+    """Whether a text is no number with a unit.
+
+    Parameters
+    ----------
+    text : str
+        Text to test. Set in `pipeline.trial.fixed_values` or `pipeline.trial.si_at`.
+
+    Returns
+    -------
+    bool
+        True when the text is no number with a unit.
+    """
     try:
         _number(text)
     except ValueError:

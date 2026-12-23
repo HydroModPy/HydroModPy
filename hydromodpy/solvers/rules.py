@@ -13,7 +13,20 @@ from hydromodpy.model import TRAITS
 
 
 def section_at(sections: dict, path: str):
-    """The section a dotted path names, None when a part is absent."""
+    """The section a dotted path names, None when a part is absent.
+
+    Parameters
+    ----------
+    sections : dict
+        Sections of the project by name. Set in `solvers.rules.traits_of`.
+    path : str
+        Dotted path of a section, such as `model.wells`. Set in `solvers.rules.traits_of`.
+
+    Returns
+    -------
+    object
+        The section or value at the path, None when a part is absent.
+    """
     head, *rest = path.split(".")
     value = sections.get(head)
     for part in rest:
@@ -24,13 +37,42 @@ def section_at(sections: dict, path: str):
 
 
 def traits_of(model) -> list[str]:
-    """The traits the model asks for, in the order of `TRAITS`."""
+    """The traits the model asks for, in the order of `TRAITS`.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` section of the project.
+
+    Returns
+    -------
+    list[str]
+        Names of the traits of `TRAITS` that the section asks for.
+    """
     sections = {"model": model}
     return [name for name, (path, uses) in TRAITS.items() if uses(section_at(sections, path))]
 
 
 def refuse_the_traits_the_solver_ignores(solver, model) -> str | None:
-    """The flow solver must read every part of [model] the project asks for (E407)."""
+    """The flow solver must read every part of [model] the project asks for (E407).
+
+    Parameters
+    ----------
+    solver : Options
+        The `[solver]` section of the project.
+    model : ModelOptions
+        The `[model]` section of the project.
+
+    Returns
+    -------
+    str | None
+        Always None.
+
+    Raises
+    ------
+    SolverError
+        When the solver does not read a trait the project asks for.
+    """
     from hydromodpy.solvers import known_solvers
 
     known = known_solvers()
@@ -50,7 +92,20 @@ def refuse_the_traits_the_solver_ignores(solver, model) -> str | None:
 
 
 def solver_reads_the_mesh(solver, mesh) -> str | None:
-    """The flow solver must read the meshes of the engine [mesh] names."""
+    """The flow solver must read the meshes of the engine [mesh] names.
+
+    Parameters
+    ----------
+    solver : Options
+        The `[solver]` section of the project.
+    mesh : MeshOptions
+        The `[mesh]` section of the project.
+
+    Returns
+    -------
+    str | None
+        Sentence of the refusal, None when the solver reads the mesh.
+    """
     from hydromodpy.solvers import known_solvers
 
     meshes = known_solvers()[solver.name].MESHES
@@ -60,7 +115,20 @@ def solver_reads_the_mesh(solver, mesh) -> str | None:
 
 
 def refuse_a_transport_its_flow_does_not_feed(solver, transport) -> str | None:
-    """Each transport must follow a flow solver it can read, with the flows it needs (E407)."""
+    """Each transport must follow a flow solver it can read, with the flows it needs (E407).
+
+    Parameters
+    ----------
+    solver : Options
+        The `[solver]` section of the project.
+    transport : dict
+        The `[transport.<label>]` sections by label.
+
+    Returns
+    -------
+    str | None
+        Always None.
+    """
     from hydromodpy.solvers import known_solvers, refuse_the_flow
 
     transports = known_solvers("transport")

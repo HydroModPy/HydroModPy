@@ -26,7 +26,27 @@ from hydromodpy.terrain.streams import d8_receivers
 
 
 def burn(polygons, shape: tuple[int, int], transform, *, all_touched: bool = False) -> np.ndarray:
-    """Rasterize `(geometry, value)` pairs onto `shape` with affine `transform`, 0 outside."""
+    """Rasterize `(geometry, value)` pairs onto `shape` with affine `transform`, 0 outside.
+
+    Parameters
+    ----------
+    polygons : Iterable
+        Pairs of (geometry, value) to rasterize. Set in `terrain.lakes.lake_catchments` or
+        `terrain.reaches.reach_traces`.
+    shape : tuple[int, int]
+        Number of rows and of columns of the output. From `Raster.shape` or set in
+        `terrain.lakes.lake_catchments`.
+    transform : affine.Affine
+        Affine transform of the output grid. Set in `terrain.lakes.lake_catchments` or
+        `terrain.reaches.reach_traces`.
+    all_touched : bool, optional
+        Mark every pixel a geometry touches, not only those whose centre it covers.
+
+    Returns
+    -------
+    np.ndarray
+        Raster of the values, uint8, 0 outside the geometries.
+    """
     from rasterio import features
 
     return features.rasterize(
@@ -48,6 +68,22 @@ def lake_catchments(
 
     `watershed` restricts counted cells to the modelled catchment polygons (all grid cells
     when empty). A lake unreachable by any D8 path gets 0.0 m2.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer with Whitebox codes on a projected grid in metres. From `Site.pointer`.
+    lakes : Mapping[str, object]
+        Polygon of each lake by id, in the CRS of the pointer. Set in
+        `model.lakes.lake_runoff_areas`.
+    watershed : Sequence[object], optional
+        Polygons of the modelled catchment that restrict the counted cells, empty for all the grid.
+        Set in `model.lakes.lake_runoff_areas`.
+
+    Returns
+    -------
+    dict[str, float]
+        Area in m2 by lake id.
     """
     from affine import Affine
 

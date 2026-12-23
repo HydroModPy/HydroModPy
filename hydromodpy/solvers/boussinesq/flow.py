@@ -210,7 +210,21 @@ class Options(OptionsBase):
 
 @dataclass(frozen=True)
 class Forcing:
-    """Forcing of every stress period, SI, (nper, n) except `open_top` (nper,)."""
+    """Forcing of every stress period, SI, (nper, n) except `open_top` (nper,).
+
+    Parameters
+    ----------
+    recharge : np.ndarray
+        Recharge of each period and cell, (nper, n), in m/s.
+    wells : np.ndarray
+        Well rate of each period and cell, (nper, n), in m3/s, negative when pumping.
+    prescribed : np.ndarray
+        Fixed head of each period and cell, (nper, n), in m, NaN on free cells.
+    drain : np.ndarray
+        Conductance of the surface drain, (nper, n), in m2/s.
+    open_top : np.ndarray
+        True for the periods whose drain conductance is set by the user, (nper,).
+    """
 
     recharge: np.ndarray  # m/s
     wells: np.ndarray  # m3/s, negative when pumping
@@ -221,7 +235,27 @@ class Forcing:
 
 @dataclass(frozen=True)
 class Runtime:
-    """The nonlinear settings of one run, resolved from `Options`."""
+    """The nonlinear settings of one run, resolved from `Options`.
+
+    Parameters
+    ----------
+    engine : str
+        Name of the nonlinear engine.
+    surface : str
+        Name of the surface closure.
+    tol : float
+        Largest flow left without balance in a cell, in m3/s.
+    tol_state : float
+        Tolerance on the head, a relative change for the scipy engine, a margin in m for petsc.
+    max_iterations : int
+        Most Newton iterations of a step.
+    radius : float
+        Release depth of the regularised seepage, in m.
+    options : Options
+        Options of the solver, from `[solver]`.
+    on_iteration : object, optional
+        Function `(iteration, head, residual)` called by the Newton engines, None without one.
+    """
 
     engine: str
     surface: str
@@ -234,7 +268,18 @@ class Runtime:
 
 
 def mesh_of(model: Model) -> Mesh:
-    """Triangle areas, levels, K, S_y and the interior edges of the Model."""
+    """Triangle areas, levels, K, S_y and the interior edges of the Model.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, on a triangle mesh.
+
+    Returns
+    -------
+    Mesh
+        Triangle areas, levels, K, S_y and the interior edges.
+    """
     geo = geometry(model.grid)
     centres = np.asarray(model.grid.centres, dtype=float)[:, :2]
     inner = geo.edge_cells[:, 1] >= 0
@@ -253,7 +298,22 @@ def mesh_of(model: Model) -> Mesh:
 
 
 def prescribed_by_period(model: Model, nper: int, n: int) -> np.ndarray:
-    """Fixed head (nper, n) in m, NaN on free cells; `merge_fixed_heads` ranks a shared cell."""
+    """Fixed head (nper, n) in m, NaN on free cells; `merge_fixed_heads` ranks a shared cell.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    nper : int
+        Number of stress periods. From `TimeAxis.ends`.
+    n : int
+        Number of cells. From `Mesh.n`.
+
+    Returns
+    -------
+    np.ndarray
+        Fixed head, (nper, n), in m, NaN on free cells.
+    """
     out = np.full((nper, n), np.nan)
     rows = tuple(b for b in model.boundaries if isinstance(b, FixedHead))
     merged = merge_fixed_heads(rows, nper)
@@ -263,7 +323,27 @@ def prescribed_by_period(model: Model, nper: int, n: int) -> np.ndarray:
 
 
 def well_flux_by_period(model: Model, nper: int, n: int) -> np.ndarray:
-    """Net well rate (nper, n) in m3/s, negative when pumping."""
+    """Net well rate (nper, n) in m3/s, negative when pumping.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    nper : int
+        Number of stress periods. From `TimeAxis.ends`.
+    n : int
+        Number of cells. From `Mesh.n`.
+
+    Returns
+    -------
+    np.ndarray
+        Net well rate, (nper, n), in m3/s, negative when pumping.
+
+    Raises
+    ------
+    SolverError
+        When a well is not in layer 0 or has not one rate per period.
+    """
     out = np.zeros((nper, n))
     for well in model.wells:
         if well.layer != 0:
@@ -289,6 +369,25 @@ def drain_by_period(
     A cell without a row of the Drain boundary (a free stream cell) drains through K A / b,
     with b the bed thickness of the derived rows, `bed_m` when there is none. The ground is an outlet on every cell of
     this equation, so a drain cannot be kept to some cells: [model.drain] cells is refused.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    mesh : Mesh
+        Cells and edges of the aquifer. From `Sim.native` or `solvers.boussinesq.flow.mesh_of`.
+    nper : int
+        Number of stress periods. From `TimeAxis.ends`.
+    bed_m : float
+        Thickness of the bed the seepage crosses where no row tells it, in m, from `[solver]`
+        `seepage_bed`.
+
+    Returns
+    -------
+    conductance : np.ndarray
+        Drain conductance, (nper, n), in m2/s.
+    open_top : np.ndarray
+        True for the periods whose conductance the user set, (nper,).
     """
     k_area = mesh.K * mesh.area
     drain = next((b for b in model.boundaries if isinstance(b, Drain)), None)
@@ -309,6 +408,21 @@ def _derived_bed(rows: np.ndarray, k_area: np.ndarray, bed_m: float) -> float:
     """Bed thickness b (m) of the drain rows that hold K A / b, `bed_m` when none tells it.
 
     A row that varies between cells is derived: a configured conductance is one value.
+
+    Parameters
+    ----------
+    rows : np.ndarray
+        Drain conductance rows, one value per drain cell, in m2/s. Set in
+        `solvers.boussinesq.flow.drain_by_period`.
+    k_area : np.ndarray
+        K A of the drain cells. Set in `solvers.boussinesq.flow.drain_by_period`.
+    bed_m : float
+        Bed thickness to return when no row tells it, in m.
+
+    Returns
+    -------
+    float
+        Bed thickness b of the rows that hold K A / b, in m.
     """
     for row in rows:
         if np.unique(row).size > 1:
@@ -325,6 +439,21 @@ def _set_by_user(conductance: np.ndarray, k_area: np.ndarray, bed_m: float) -> b
     The Model keeps C only. A derived row has one bed thickness b = K A / C on every cell,
     a configured one has one C for all cells. Where K A is uniform the two only differ when
     C is not K A / `bed_m`.
+
+    Parameters
+    ----------
+    conductance : np.ndarray
+        Drain conductance of one period on the drain cells, in m2/s. Set in
+        `solvers.boussinesq.flow.drain_by_period`.
+    k_area : np.ndarray
+        K A of the drain cells. Set in `solvers.boussinesq.flow.drain_by_period`.
+    bed_m : float
+        Bed thickness of the derived rows when no row tells it, in m.
+
+    Returns
+    -------
+    bool
+        True when the row is a conductance of `[model.drain]` rather than K A / b.
     """
     drains = conductance > 0.0  # a filled sink keeps a row with C = 0
     derived = k_area / _derived_bed(conductance[None, :], k_area, bed_m)
@@ -332,7 +461,22 @@ def _set_by_user(conductance: np.ndarray, k_area: np.ndarray, bed_m: float) -> b
 
 
 def forcing_of(model: Model, mesh: Mesh, bed_m: float) -> Forcing:
-    """The forcing arrays of every period of the Model."""
+    """The forcing arrays of every period of the Model.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    mesh : Mesh
+        Cells and edges of the aquifer. From `Sim.native` or `solvers.boussinesq.flow.mesh_of`.
+    bed_m : float
+        Thickness of the bed the seepage crosses, in m, from `[solver]` `seepage_bed`.
+
+    Returns
+    -------
+    Forcing
+        Forcing arrays of every period.
+    """
     nper = int(model.time.ends.size)
     recharge = np.zeros((nper, mesh.n)) if model.recharge is None else model.recharge
     drain, open_top = drain_by_period(model, mesh, nper, bed_m)
@@ -348,7 +492,27 @@ def forcing_of(model: Model, mesh: Mesh, bed_m: float) -> Forcing:
 def step_of(
     forcing: Forcing, kper: int, dt: float | None, head_prev: np.ndarray, radius: float
 ) -> Step:
-    """The `Step` of period `kper`; `dt` is None at steady state."""
+    """The `Step` of period `kper`; `dt` is None at steady state.
+
+    Parameters
+    ----------
+    forcing : Forcing
+        Forcing arrays of every period. From `Sim.native` or `solvers.boussinesq.flow.forcing_of`.
+    kper : int
+        Index of the stress period.
+    dt : float | None
+        Length of the step, in s, None at steady state. Set in `solvers.boussinesq.flow.run`.
+    head_prev : np.ndarray
+        Head at the start of the step, (n,), in m. From `Sim.native` or set in
+        `solvers.boussinesq.flow.run`.
+    radius : float
+        Release depth of the regularised seepage, in m. From `Sim.native`.
+
+    Returns
+    -------
+    Step
+        Forcing of one step.
+    """
     return Step(
         recharge=forcing.recharge[kper],
         wells=forcing.wells[kper],
@@ -362,7 +526,25 @@ def step_of(
 
 
 def initial_head(model: Model, mesh: Mesh) -> np.ndarray:
-    """Head (m) at time zero from a head rule; a steady start guesses from the ground."""
+    """Head (m) at time zero from a head rule; a steady start guesses from the ground.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, with its initial rule.
+    mesh : Mesh
+        Cells and edges of the aquifer. From `solvers.boussinesq.flow.mesh_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Head at time zero, (n,), in m.
+
+    Raises
+    ------
+    SolverError
+        When the initial state is neither a head rule nor a steady start.
+    """
     start = model.initial
     if isinstance(start, HeadRule | SteadyStart):
         return start_heads(start, mesh.z_top, mesh.z_bot[None, :])[0]
@@ -376,7 +558,29 @@ def initial_head(model: Model, mesh: Mesh) -> np.ndarray:
 
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
-    """Refuse what the equation does not cover, then lay out the arrays of the run."""
+    """Refuse what the equation does not cover, then lay out the arrays of the run.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, on a triangle mesh.
+    options : Options
+        Options of the solver, from `[solver]`.
+    call : Call
+        Bounds and observers of the run.
+    upstream : tuple, optional
+        Not read, a flow follows no other solve.
+
+    Returns
+    -------
+    Sim
+        Run with its mesh and forcing arrays in `native`, not solved yet.
+
+    Raises
+    ------
+    SolverError
+        When the equation does not cover a feature or a setting, or a transient run has no S_y.
+    """
     del upstream
     n = model.grid.n_cells
     _refuse_unsupported(model, options, n)
@@ -396,7 +600,25 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
 
 
 def run(sim: Sim, on_step=None) -> Sim:
-    """March the stress periods: one steady solve, or `nstp` backward-Euler steps."""
+    """March the stress periods: one steady solve, or `nstp` backward-Euler steps.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run, from `solvers.boussinesq.flow.build`.
+    on_step : Callable[[StepView], object] | None, optional
+        Function called with the head at each Newton iteration and at the end of each step.
+
+    Returns
+    -------
+    Sim
+        Same Sim with the heads and fluxes of each period in `native`.
+
+    Raises
+    ------
+    SolverError
+        When a step does not converge or the run passes its time limit.
+    """
     nat = sim.native
     mesh, forcing, rt = nat["mesh"], nat["forcing"], nat["runtime"]
     engine = NEWTON_ENGINES[rt.engine]
@@ -451,7 +673,13 @@ def run(sim: Sim, on_step=None) -> Sim:
 
 
 def _warn_of_dry_cells(nat: dict) -> None:
-    """Warn when dry cells could not give the water the wells or the neighbours ask of them."""
+    """Warn when dry cells could not give the water the wells or the neighbours ask of them.
+
+    Parameters
+    ----------
+    nat : dict
+        `native` of a solved Sim. From `Sim.native`.
+    """
     lacking = _budget_terms(nat).get("budget_dry_deficit")
     if lacking is None:
         return
@@ -466,7 +694,20 @@ def _warn_of_dry_cells(nat: dict) -> None:
 
 
 def _steady_start(sim: Sim, engine) -> np.ndarray:
-    """Equilibrium head (m) of the period-mean forcing of the run."""
+    """Equilibrium head (m) of the period-mean forcing of the run.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run.
+    engine : Callable
+        Nonlinear engine `(mesh, step, head0, rt)`, from `NEWTON_ENGINES`.
+
+    Returns
+    -------
+    np.ndarray
+        Equilibrium head, (n,), in m.
+    """
     mesh, rt = sim.native["mesh"], sim.native["runtime"]
     forcing = forcing_of(steady_forcing(sim.model), mesh, sim.options.seepage_bed)
     step = step_of(forcing, 0, None, mesh.z_top, rt.radius)
@@ -477,7 +718,23 @@ def _steady_start(sim: Sim, engine) -> np.ndarray:
 
 
 def _observe(on_step, time: float, dt: float, iteration: int, head, balance) -> None:
-    """Show `on_step` a read-only head; iteration 0 is the converged step."""
+    """Show `on_step` a read-only head; iteration 0 is the converged step.
+
+    Parameters
+    ----------
+    on_step : Callable[[StepView], object] | None
+        Function that sees each step, None to do nothing.
+    time : float
+        Time of the end of the step since the start of the run, in s.
+    dt : float
+        Length of the step, in s.
+    iteration : int
+        Newton iteration, 0 for the converged step.
+    head : np.ndarray
+        Head of each cell, (n,), in m.
+    balance : np.ndarray
+        Residual of the balance of each cell.
+    """
     if on_step is None:
         return
     view = np.asarray(head, dtype=float).reshape(1, -1).view()
@@ -488,7 +745,19 @@ def _observe(on_step, time: float, dt: float, iteration: int, head, balance) -> 
 
 
 def _check(result: SolveResult) -> None:
-    """Refuse a solve that did not converge."""
+    """Refuse a solve that did not converge.
+
+    Parameters
+    ----------
+    result : SolveResult
+        Result of one nonlinear solve. Set in `solvers.boussinesq.flow._steady_start` or
+        `solvers.boussinesq.flow.run`.
+
+    Raises
+    ------
+    SolverError
+        When the solve did not converge.
+    """
     if not result.converged:
         raise SolverError(
             f"boussinesq did not converge ({result.reason}, residual "
@@ -502,6 +771,16 @@ def _storage_release(nat: dict) -> np.ndarray:
 
     A steady period has none, and a fixed-head cell neither: its flux is what crosses its faces,
     as in MODFLOW 6.
+
+    Parameters
+    ----------
+    nat : dict
+        `native` of a solved Sim. From `Sim.native`.
+
+    Returns
+    -------
+    np.ndarray
+        Storage term, (nper, n), in m3/s, positive when a cell releases water.
     """
     volume = storage_volume(nat["mesh"], np.vstack([nat["start"], nat["heads"]]))
     release = -np.diff(volume, axis=0) / nat["lengths"][:, None]
@@ -510,7 +789,18 @@ def _storage_release(nat: dict) -> np.ndarray:
 
 
 def _budget_terms(nat: dict) -> dict[str, np.ndarray]:
-    """Budget terms (nper, n) in m3/s, positive into the aquifer."""
+    """Budget terms (nper, n) in m3/s, positive into the aquifer.
+
+    Parameters
+    ----------
+    nat : dict
+        `native` of a solved Sim. From `Sim.native`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Budget terms by name, each (nper, n), in m3/s, positive into the aquifer.
+    """
     area = nat["mesh"].area
     flux = {
         name: np.stack([getattr(f, name) for f in nat["fluxes"]])
@@ -539,7 +829,17 @@ def _budget_terms(nat: dict) -> dict[str, np.ndarray]:
 
 
 def read(sim: Sim, store, keep=None) -> None:
-    """Write heads, water-table altitude, budget fields, tables, and the final head."""
+    """Write heads, water-table altitude, budget fields, tables, and the final head.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    store : store.Store
+        Store that receives the results.
+    keep : frozenset[str] | None, optional
+        Names of the fields to write, None for all.
+    """
     nat, time = sim.native, sim.model.time
     heads = nat["heads"]
     stamps = ends_epoch_s(time)[: heads.shape[0]]
@@ -570,7 +870,19 @@ def read(sim: Sim, store, keep=None) -> None:
 
 
 def _write_tables(nat: dict, terms: dict, catchment, store) -> None:
-    """Budgets per term, water balance per period, checks."""
+    """Budgets per term, water balance per period, checks.
+
+    Parameters
+    ----------
+    nat : dict
+        `native` of a solved Sim. From `Sim.native`.
+    terms : dict
+        Budget terms by name, each (nper, n), in m3/s. From `solvers.boussinesq.flow._budget_terms`.
+    catchment : np.ndarray | None
+        Cells of the catchment, from `model.descent.catchment_cells`.
+    store : store.Store
+        Store that receives the tables.
+    """
     import pandas as pd
 
     nper = nat["heads"].shape[0]
@@ -611,13 +923,42 @@ def _write_tables(nat: dict, terms: dict, catchment, store) -> None:
 
 
 def _discharge(nat: dict) -> np.ndarray:
-    """Outflow of the drain and of the seepage face of the domain per period, m3/s."""
+    """Outflow of the drain and of the seepage face of the domain per period, m3/s.
+
+    Parameters
+    ----------
+    nat : dict
+        `native` of a solved Sim. From `Sim.native`.
+
+    Returns
+    -------
+    np.ndarray
+        Outflow of the drain and of the seepage face of the domain per period, in m3/s.
+    """
     area = nat["mesh"].area
     return np.array([f.drain_flux.sum() + (f.excess_rate * area).sum() for f in nat["fluxes"]])
 
 
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
-    """Head (m) of a cell or discharge (m3/s) of the domain, per period."""
+    """Head (m) of a cell or discharge (m3/s) of the domain, per period.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    requests : Iterable[Request]
+        Head of a cell or discharge of the domain.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Values per period by request `id`, head in m, discharge in m3/s.
+
+    Raises
+    ------
+    LookupError
+        When a request is for another quantity or support.
+    """
     out: dict[str, np.ndarray] = {}
     for q in requests:
         if q.name == "head" and q.support == "cell":
@@ -641,7 +982,22 @@ def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
 
 
 def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
-    """(0, 0, cell) under the point, else the nearest centroid within one cell size."""
+    """(0, 0, cell) under the point, else the nearest centroid within one cell size.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run.
+    x : float
+        Abscissa of the point, in the coordinates of the grid.
+    y : float
+        Ordinate of the point, in the coordinates of the grid.
+
+    Returns
+    -------
+    tuple[int, int, int] | None
+        (0, 0, cell), None when the point is farther than one cell size from every centroid.
+    """
     grid = sim.model.grid
     cell = int(locate_point(grid, [[float(x), float(y)]])[0])
     if cell < 0:
@@ -655,7 +1011,22 @@ def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
 
 
 def top_active_layer(sim: Sim, row: int, col: int) -> int:
-    """The model has one layer."""
+    """The model has one layer.
+
+    Parameters
+    ----------
+    sim : Sim
+        Not read.
+    row : int
+        Not read.
+    col : int
+        Not read.
+
+    Returns
+    -------
+    int
+        Always 0.
+    """
     del sim, row, col
     return 0
 
@@ -664,7 +1035,20 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int:
 
 
 def _dense_matrix(triplets: tuple, n: int) -> np.ndarray:
-    """Dense (n, n) Jacobian from COO triplets."""
+    """Dense (n, n) Jacobian from COO triplets.
+
+    Parameters
+    ----------
+    triplets : tuple
+        Values, rows and columns of a sparse matrix, duplicates summed.
+    n : int
+        Number of rows and of columns.
+
+    Returns
+    -------
+    np.ndarray
+        Dense (n, n) matrix.
+    """
     data, rows, cols = triplets
     matrix = np.zeros((n, n))
     np.add.at(matrix, (rows, cols), data)
@@ -672,7 +1056,22 @@ def _dense_matrix(triplets: tuple, n: int) -> np.ndarray:
 
 
 def _solve_dense(triplets: tuple, rhs: np.ndarray, relative_residual: float) -> np.ndarray:
-    """LU solve of the dense Jacobian."""
+    """LU solve of the dense Jacobian.
+
+    Parameters
+    ----------
+    triplets : tuple
+        Jacobian as (data, rows, cols).
+    rhs : np.ndarray
+        Right-hand side, (n,).
+    relative_residual : float
+        Not read.
+
+    Returns
+    -------
+    np.ndarray
+        Solution of the system, (n,).
+    """
     del relative_residual
     return np.linalg.solve(_dense_matrix(triplets, rhs.size), rhs)
 
@@ -680,7 +1079,29 @@ def _solve_dense(triplets: tuple, rhs: np.ndarray, relative_residual: float) -> 
 def _solve_sparse(
     triplets: tuple, rhs: np.ndarray, relative_residual: float, numbers: NewtonSolve
 ) -> np.ndarray:
-    """Sparse LU solve, with a fading diagonal shift when the Jacobian is singular."""
+    """Sparse LU solve, with a fading diagonal shift when the Jacobian is singular.
+
+    Parameters
+    ----------
+    triplets : tuple
+        Jacobian as (data, rows, cols).
+    rhs : np.ndarray
+        Right-hand side, (n,).
+    relative_residual : float
+        Residual over the first one, which scales the diagonal shift.
+    numbers : NewtonSolve
+        Numbers of the Newton solver, from `[solver.newton_solve]`.
+
+    Returns
+    -------
+    np.ndarray
+        Solution of the system, (n,).
+
+    Raises
+    ------
+    LinAlgError
+        When the matrix stays singular after all shifts.
+    """
     from scipy import sparse
     from scipy.sparse import linalg
 
@@ -703,10 +1124,43 @@ def _solve_sparse(
 
 
 def _engine_local(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
-    """Dense Newton, then Powell's hybrid method, then a continuation on the release depth."""
+    """Dense Newton, then Powell's hybrid method, then a continuation on the release depth.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the first method that converges, else of the dense Newton.
+    """
     numbers = rt.options.newton_solve
 
     def dense_newton(mesh: Mesh, step: Step, guess: np.ndarray) -> SolveResult:
+        """Solve one step with the dense Newton.
+
+        Parameters
+        ----------
+        mesh : Mesh
+            Cells and edges of the aquifer.
+        step : Step
+            Forcing of the step.
+        guess : np.ndarray
+            First guess of the head, (n,), in m.
+
+        Returns
+        -------
+        SolveResult
+            Result of the solve.
+        """
         return newton(
             mesh,
             step,
@@ -729,7 +1183,24 @@ def _engine_local(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> Sol
 
 
 def _engine_scipy(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime) -> SolveResult:
-    """Powell's hybrid trust region (`scipy.optimize.root`) with the analytical Jacobian."""
+    """Powell's hybrid trust region (`scipy.optimize.root`) with the analytical Jacobian.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result, converged when scipy succeeds and the residual is within the tolerance.
+    """
     from scipy import optimize
 
     found = optimize.root(
@@ -753,10 +1224,42 @@ def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime)
 
     The line search reduces the Euclidean norm: on a large mesh the worst cell moves last,
     and the maximum norm would refuse good steps.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the sparse Newton, else of the continuation.
     """
     numbers = rt.options.newton_solve
 
     def sparse_newton(mesh: Mesh, step: Step, guess: np.ndarray) -> SolveResult:
+        """Solve one step with the sparse Newton.
+
+        Parameters
+        ----------
+        mesh : Mesh
+            Cells and edges of the aquifer.
+        step : Step
+            Forcing of the step.
+        guess : np.ndarray
+            First guess of the head, (n,), in m.
+
+        Returns
+        -------
+        SolveResult
+            Result of the solve.
+        """
         return newton(
             mesh,
             step,
@@ -783,21 +1286,60 @@ def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime)
 
 
 def engine_name(options: Options, n: int) -> str:
-    """The engine of a mesh of `n` cells."""
+    """The engine of a mesh of `n` cells.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+    n : int
+        Number of cells. From `Grid.n_cells`.
+
+    Returns
+    -------
+    str
+        Name of the engine, `auto` resolved.
+    """
     if options.engine != "auto":
         return options.engine
     return "local" if n <= options.dense_cells else "scipy_sparse"
 
 
 def surface_name(options: Options, engine: str) -> str:
-    """The surface closure of an engine."""
+    """The surface closure of an engine.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+    engine : str
+        Name of the engine. From `solvers.boussinesq.flow.engine_name`.
+
+    Returns
+    -------
+    str
+        Name of the closure, `auto` resolved.
+    """
     if options.surface != "auto":
         return options.surface
     return "complementarity" if engine == "petsc" else "regularized_partition"
 
 
 def runtime_of(options: Options, engine: str) -> Runtime:
-    """The settings of one run, engine defaults filled in."""
+    """The settings of one run, engine defaults filled in.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+    engine : str
+        Name of the engine. From `solvers.boussinesq.flow.engine_name`.
+
+    Returns
+    -------
+    Runtime
+        Settings of the run.
+    """
     numbers = options.newton_solve
     sparse = engine in ("scipy_sparse", "petsc")
     iterations = numbers.sparse_iterations if sparse else numbers.dense_iterations
@@ -813,7 +1355,22 @@ def runtime_of(options: Options, engine: str) -> Runtime:
 
 
 def _refuse_unsupported(model: Model, options: Options, n: int) -> None:
-    """Refuse the features and settings this solver cannot honour."""
+    """Refuse the features and settings this solver cannot honour.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    n : int
+        Number of cells. From `Grid.n_cells`.
+
+    Raises
+    ------
+    SolverError
+        When a setting or a feature is not supported (E407), or K is missing (E405).
+    """
     engine = engine_name(options, n)
     surface = surface_name(options, engine)
     refusals = (

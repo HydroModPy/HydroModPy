@@ -28,13 +28,48 @@ UNDETERMINED_LICENSE = "LicenseRef-undetermined"
 
 
 def lockfile_path(project_root: Path | str) -> Path:
-    """`<project root>/hydromodpy.lock`, the one address of the lockfile."""
+    """`<project root>/hydromodpy.lock`, the one address of the lockfile.
+
+    Parameters
+    ----------
+    project_root : Path | str
+        Folder of the project.
+
+    Returns
+    -------
+    Path
+        Path of `hydromodpy.lock` in this folder.
+    """
     return Path(project_root).expanduser() / LOCKFILE_NAME
 
 
 @dataclass(frozen=True)
 class LockedInput:
-    """One `[[input]]`: a row of the data cache, or a user file."""
+    """One `[[input]]`: a row of the data cache, or a user file.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data of the input.
+    source : str
+        Source name, `file` for a file of the user.
+    station_id : str | None
+        Station of a chronicle, None otherwise.
+    product : str | None
+        Product asked from the source, None when there is none.
+    path : str
+        Path of the file, relative to the project for a user file, to the data folder otherwise.
+    sha256 : str | None
+        SHA-256 digest of the file, None for an empty answer.
+    bytes : int | None
+        Size of the file in bytes, None when not recorded.
+    license : str | None
+        Licence of the data, None when not recorded.
+    fetched_at : str
+        Date written in the lockfile, empty when not set.
+    empty : bool, optional
+        True when the source answered nothing.
+    """
 
     variable: str
     source: str
@@ -50,13 +85,39 @@ class LockedInput:
 
 @dataclass(frozen=True)
 class LockedInputs:
-    """The lockfile of a frozen project, read once. `project_root` anchors user file paths."""
+    """The lockfile of a frozen project, read once. `project_root` anchors user file paths.
+
+    Parameters
+    ----------
+    project_root : Path
+        Folder that anchors the paths of the user files.
+    path : Path
+        Lockfile read.
+    inputs : tuple[LockedInput, ...]
+        Inputs of the lockfile.
+    """
 
     project_root: Path
     path: Path
     inputs: tuple[LockedInput, ...]
 
     def pinned(self, variable: str, source: str, station_id: str | None) -> list[LockedInput]:
+        """List the inputs pinned for a variable, source and station.
+
+        Parameters
+        ----------
+        variable : str
+            Kind of data.
+        source : str
+            Source name.
+        station_id : str | None
+            Station id, None for an input without station.
+
+        Returns
+        -------
+        list[LockedInput]
+            Matching inputs, possibly empty.
+        """
         return [
             i
             for i in self.inputs
@@ -66,7 +127,24 @@ class LockedInputs:
     def row(
         self, variable: str, source: str, station_id: str | None, path: str
     ) -> LockedInput | None:
-        """The input of the file at `path` (relative to the data folder), or None."""
+        """The input of the file at `path` (relative to the data folder), or None.
+
+        Parameters
+        ----------
+        variable : str
+            Kind of data.
+        source : str
+            Source name.
+        station_id : str | None
+            Station id, None for an input without station.
+        path : str
+            Path of the file, relative to the data folder.
+
+        Returns
+        -------
+        LockedInput | None
+            Matching input, or None.
+        """
         wanted = PurePosixPath(path)
         for item in self.pinned(variable, source, station_id):
             if PurePosixPath(item.path) == wanted:
@@ -76,7 +154,25 @@ class LockedInputs:
 
 @dataclass(frozen=True)
 class LockMismatch:
-    """A difference between the lockfile and the files on disk."""
+    """A difference between the lockfile and the files on disk.
+
+    Parameters
+    ----------
+    kind : str
+        Type of difference, "missing", "sha256" or "unpinned".
+    variable : str
+        Kind of data.
+    source : str
+        Source name.
+    station_id : str | None
+        Station id, None when there is none.
+    expected : Any
+        Digest written in the lockfile, None when there is none.
+    observed : Any
+        What is on disk, the new digest or the path of an unpinned file, None when nothing.
+    path : str | None, optional
+        Path of the file.
+    """
 
     kind: str  # "missing", "sha256" or "unpinned"
     variable: str
@@ -88,6 +184,23 @@ class LockMismatch:
 
 
 def _parse(path: Path | str):
+    """Parse a lockfile and check its schema.
+
+    Parameters
+    ----------
+    path : Path | str
+        Lockfile.
+
+    Returns
+    -------
+    tomlkit.TOMLDocument
+        Parsed document.
+
+    Raises
+    ------
+    StoreError
+        When the schema is not the one HydroModPy reads.
+    """
     import tomlkit
 
     target = Path(path)
@@ -102,7 +215,18 @@ def _parse(path: Path | str):
 
 
 def read_inputs(path: Path | str) -> list[LockedInput]:
-    """Every `[[input]]` of the lockfile. A record that is not `empty` carries its sha256."""
+    """Every `[[input]]` of the lockfile. A record that is not `empty` carries its sha256.
+
+    Parameters
+    ----------
+    path : Path | str
+        Lockfile.
+
+    Returns
+    -------
+    list[LockedInput]
+        Inputs in the order of the file.
+    """
     out: list[LockedInput] = []
     for item in _parse(path).get("input", []):
         empty = bool(item.get("empty", False))
@@ -124,7 +248,23 @@ def read_inputs(path: Path | str) -> list[LockedInput]:
 
 
 def locked_of(call: Call) -> LockedInputs | None:
-    """The lockfile of a frozen call, read once, or None when the call is not frozen."""
+    """The lockfile of a frozen call, read once, or None when the call is not frozen.
+
+    Parameters
+    ----------
+    call : Call
+        Run context, whose `lock` names the lockfile of a frozen run.
+
+    Returns
+    -------
+    LockedInputs | None
+        Content of the lockfile, None when the run is not frozen.
+
+    Raises
+    ------
+    DataError
+        When the lockfile does not exist.
+    """
     if call.lock is None:
         return None
     path = Path(call.lock)
@@ -136,7 +276,22 @@ def locked_of(call: Call) -> LockedInputs | None:
 
 
 def key_of(variable: str, source: str, station_id: str | None) -> str:
-    """The `variable/source/station` key of an input, the one a refusal names."""
+    """The `variable/source/station` key of an input, the one a refusal names.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    source : str
+        Source name.
+    station_id : str | None
+        Station id, None is written `-`.
+
+    Returns
+    -------
+    str
+        Text `variable/source/station`.
+    """
     return f"{variable}/{source}/{station_id or '-'}"
 
 
@@ -145,12 +300,36 @@ def reject_frozen(locked: LockedInputs | None, message: str) -> None:
 
     `message` says what the lockfile does not pin, in the words of the field, after the
     "Frozen data mode" prefix. The call sites build it from `key_of` and what they found.
+
+    Parameters
+    ----------
+    locked : LockedInputs | None
+        Lockfile of the frozen run, from `data.lock.locked_of`. None does nothing.
+    message : str
+        What the lockfile does not pin, written after "Frozen data mode".
+
+    Raises
+    ------
+    DataError
+        When the run is frozen.
     """
     if locked is not None:
         raise DataError(f"Frozen data mode {message}", code="E210")
 
 
 def _git_head(cwd: Path) -> str | None:
+    """Return the commit of the git repository that holds a folder.
+
+    Parameters
+    ----------
+    cwd : Path
+        Folder where git is run. Set in `data.lock.lock_project`.
+
+    Returns
+    -------
+    str | None
+        Commit hash, None without git or repository.
+    """
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
@@ -167,7 +346,24 @@ def _git_head(cwd: Path) -> str | None:
 def user_file_input(
     path: Path, *, variable: str, project_root: Path, license: str | None = None
 ) -> LockedInput:
-    """The input of one user file, its path relative to `project_root`."""
+    """The input of one user file, its path relative to `project_root`.
+
+    Parameters
+    ----------
+    path : Path
+        File of the user. Set in `data.lock.data_user_files.add`.
+    variable : str
+        Kind of data that reads the file.
+    project_root : Path
+        Folder the stored path is relative to.
+    license : str | None, optional
+        Licence of the file, None when nobody declared one.
+
+    Returns
+    -------
+    LockedInput
+        Input with the digest and size of the file.
+    """
     resolved = Path(path).resolve()
     relative = resolved.relative_to(Path(project_root).resolve(), walk_up=True).as_posix()
     return LockedInput(
@@ -184,7 +380,18 @@ def user_file_input(
 
 
 def cache_inputs(data_root: Path | None) -> list[LockedInput]:
-    """One input per row of the data cache. An empty row is pinned too, with no digest."""
+    """One input per row of the data cache. An empty row is pinned too, with no digest.
+
+    Parameters
+    ----------
+    data_root : Path | None
+        Data folder that holds the cache, None gives an empty list.
+
+    Returns
+    -------
+    list[LockedInput]
+        One input per cache row.
+    """
     from . import cache
 
     if data_root is None:
@@ -210,7 +417,25 @@ def cache_inputs(data_root: Path | None) -> list[LockedInput]:
 def data_user_files(
     data: Any, project_root: Path, data_root: Path | None = None
 ) -> list[LockedInput]:
-    """Every existing user file declared in a loaded `[data]` section, pinned relative to `project_root`."""
+    """Pin every existing user file declared in a loaded `[data]` section.
+
+    Paths are relative to `project_root`.
+
+    Parameters
+    ----------
+    data : Any
+        Loaded `[data]` section, from `data.options.data_class`.
+    project_root : Path
+        Folder of the project, the anchor of relative paths. From `ProjectBase.root` or set in
+        `data.lock.lock_project`.
+    data_root : Path | None, optional
+        Folder of the `data:` paths, `project_root` when None.
+
+    Returns
+    -------
+    list[LockedInput]
+        Inputs of the declared files that exist, each listed once per variable.
+    """
     from .chronicles import files_beside
     from .source import INPUT_PATHS, input_path
 
@@ -220,6 +445,16 @@ def data_user_files(
     seen: set[tuple[str, Path]] = set()
 
     def add(variable: str, raw: Path | str | None) -> None:
+        """Pin the files behind one declared path.
+
+        Parameters
+        ----------
+        variable : str
+            Kind of data that declares the path.
+        raw : Path | str | None
+            Path as written, a file or a folder, None is ignored. Set in
+            `data.lock.data_user_files`.
+        """
         if raw is None:
             return
         resolved = input_path(raw, variable, call).resolve()
@@ -259,6 +494,29 @@ def lock_project(
 
     Pass `data=project.data` (with `project_root=project.root`) to pin every file declared
     in a loaded project alongside the data cache.
+
+    Parameters
+    ----------
+    dest : Path | str
+        Lockfile to write. From `data.lock.lockfile_path`.
+    data_root : Path | None
+        Data folder whose cache rows are pinned, None for none.
+    data : Any, optional
+        Loaded `[data]` section whose user files are pinned, None for none. From
+        `api.verbs.project_of`.
+    user_files : Sequence[LockedInput], optional
+        Further inputs to write.
+    schema_sha256 : str | None, optional
+        Digest of the configuration schema, not written when None.
+    project_root : Path | str | None, optional
+        Folder that anchors the user files, the folder of `dest` when None. From `ProjectBase.root`.
+    now : datetime | None, optional
+        Time written in the file, the current UTC time when None.
+
+    Returns
+    -------
+    Path
+        Path of the written lockfile.
     """
     import tomlkit
 
@@ -313,7 +571,26 @@ def verify(
     project_root: Path | str | None = None,
     strict: bool = False,
 ) -> list[LockMismatch]:
-    """What differs between `lockfile` and the files on disk."""
+    """What differs between `lockfile` and the files on disk.
+
+    Parameters
+    ----------
+    data_root : Path | None
+        Data folder that holds the cache, None for none.
+    lockfile : Path | str
+        Lockfile to check. From `data.lock.lockfile_path`.
+    project_root : Path | str | None, optional
+        Folder that anchors the user files, the folder of the lockfile when None. From
+        `ProjectBase.root`.
+    strict : bool, optional
+        True to skip the cache files the lockfile does not list. It has no effect on an empty
+        lockfile.
+
+    Returns
+    -------
+    list[LockMismatch]
+        Differences found, empty when the files match.
+    """
     from . import cache
 
     lockfile = Path(lockfile)
@@ -325,6 +602,24 @@ def verify(
     named: set[str] = set()
 
     def mismatch(item: LockedInput, kind: str, expected: Any, observed: Any) -> LockMismatch:
+        """Build the mismatch of one locked input.
+
+        Parameters
+        ----------
+        item : LockedInput
+            Input of the lockfile. Set in `data.lock.verify`.
+        kind : str
+            Type of difference, "missing" or "sha256".
+        expected : Any
+            Digest written in the lockfile. Set in `data.lock.verify`.
+        observed : Any
+            Digest of the file on disk, None when nothing. From `io.sha256_file`.
+
+        Returns
+        -------
+        LockMismatch
+            Difference with the keys and path of the input.
+        """
         return LockMismatch(
             kind, item.variable, item.source, item.station_id, expected, observed, item.path
         )
@@ -361,7 +656,24 @@ def verify(
 
 
 def check_project(lockfile: Path, data_root: Path, *, data: Any, project_root: Path) -> None:
-    """Refuse when the lockfile and the files on disk differ. Nothing is written."""
+    """Refuse when the lockfile and the files on disk differ. Nothing is written.
+
+    Parameters
+    ----------
+    lockfile : Path
+        Lockfile to check. From `data.lock.lockfile_path`.
+    data_root : Path
+        Data folder that holds the cache.
+    data : Any
+        Loaded `[data]` section, from `data.options.data_class`.
+    project_root : Path
+        Folder of the project. From `ProjectBase.root`.
+
+    Raises
+    ------
+    DataError
+        When the lockfile does not exist or differs from the files on disk.
+    """
     if not lockfile.is_file():
         raise DataError(
             f"the check requires an existing lockfile at {lockfile}. {REMEDY}", code="E210"

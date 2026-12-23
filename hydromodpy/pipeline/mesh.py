@@ -52,7 +52,18 @@ from hydromodpy.terrain.streams import river_trace
 
 
 def raster_grid(site: Site) -> RasterGrid:
-    """The DEM grid of the site, row 0 at the north."""
+    """The DEM grid of the site, row 0 at the north.
+
+    Parameters
+    ----------
+    site : Site
+        Site whose DEM gives the grid. From `pipeline.ground.ground_of`.
+
+    Returns
+    -------
+    RasterGrid
+        Edges, cell size, shape and CRS of the DEM, in m.
+    """
     nrow, ncol = site.dem.shape
     return RasterGrid(
         xmin=site.xmin,
@@ -69,7 +80,27 @@ def raster_grid(site: Site) -> RasterGrid:
 
 @dataclass(frozen=True)
 class Structures:
-    """The lines and points of the model sections that the mesh follows, by id in table order."""
+    """The lines and points of the model sections that the mesh follows, by id in table order.
+
+    Parameters
+    ----------
+    lakes : tuple, optional
+        Pairs (lake id, Polygon), cut along the wall when the lake has one.
+    cutoff_walls : tuple, optional
+        Pairs (lake id, LineString).
+    barriers : tuple, optional
+        Pairs (barrier id, LineString).
+    contacts : object | None, optional
+        Shared edges between the zones of a support, None when there is none.
+    walls : dict, optional
+        Wall LineString by lake id, for the lake sizes.
+    footprints : dict, optional
+        Polygon by lake id, for the lake sizes.
+    wells : tuple, optional
+        Point (x, y) of each well, on the DEM grid.
+    stream_boundary : bool, optional
+        True when `[model.boundaries]` has a stream boundary.
+    """
 
     lakes: tuple = ()  # (lake id, Polygon), cut along the wall when the lake has one
     cutoff_walls: tuple = ()  # (lake id, LineString)
@@ -91,6 +122,22 @@ def contacts_of(
     edges of its polygons. A raster map and the national maps give none, their zones are
     sampled on the cells: the hundreds of small outcrops of a 1:50 000 map would set the
     size of the mesh.
+
+    Parameters
+    ----------
+    mesh : MeshOptions
+        Section `[mesh]`. From `Prepared.project`.
+    model : ModelOptions
+        Section `[model]`. From `Prepared.project`.
+    grid : RasterGrid
+        DEM grid of the site, from `pipeline.mesh.raster_grid`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, read for the geology. From `Prepared.step`.
+
+    Returns
+    -------
+    object | None
+        Contact lines, None when no parameter reads any.
     """
     if mesh.families.geology != "face" or mesh.engine in LUMPED:
         return None
@@ -121,6 +168,24 @@ def structures_of(
 
     `loaded` is the data the run loaded (the lake footprints of `lake_geometry`), `folder`
     the project folder a wall or barrier file resolves against.
+
+    Parameters
+    ----------
+    mesh : MeshOptions
+        Section `[mesh]`. From `Prepared.project`.
+    model : ModelOptions
+        Section `[model]`. From `Prepared.project`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, read for the lake footprints. From `Prepared.step`.
+    site : Site
+        Site of the run. From `pipeline.ground.ground_of`.
+    folder : Path
+        Project folder against which a wall or barrier file is resolved. From `Prepared.call`.
+
+    Returns
+    -------
+    Structures
+        Lines and well points that the mesh follows.
     """
     lakes = list(model.lakes)
     found = Structures()
@@ -156,6 +221,18 @@ def well_points(model: ModelOptions, grid: RasterGrid) -> tuple[tuple[float, flo
 
     A [row, col] address reads on the DEM grid, row 0 at the north; on a regular
     mesh that is not the DEM grid itself, the disk may sit one cell off.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        Section `[model]`, read for its wells. From `Prepared.project`.
+    grid : RasterGrid
+        DEM grid of the site, from `pipeline.mesh.raster_grid`.
+
+    Returns
+    -------
+    tuple[tuple[float, float], ...]
+        Point (x, y) in m of each well.
     """
     points = []
     for options in model.wells.values():
@@ -174,6 +251,20 @@ def follows_rivers(mesh: MeshOptions, synthetic: bool, *, stream_boundary: bool 
     above the stream, needs the traced network. A triangulation read from a file needs it
     only when the model carries a `stream` boundary, to match the lines when the file has
     no `river::` groups. A regular or lumped mesh does not.
+
+    Parameters
+    ----------
+    mesh : MeshOptions
+        Section `[mesh]`. From `Prepared.project`.
+    synthetic : bool
+        True for a synthetic site. Set in `pipeline.mesh.mesh_inputs`.
+    stream_boundary : bool, optional
+        True when the model has a `stream` boundary. From `Structures.stream_boundary`.
+
+    Returns
+    -------
+    bool
+        True when the mesh step needs the traced rivers.
     """
     if synthetic or mesh.engine == "regular" or mesh.engine in LUMPED:
         return False
@@ -184,8 +275,21 @@ def follows_rivers(mesh: MeshOptions, synthetic: bool, *, stream_boundary: bool 
 
 
 def largest_part(geometry: object) -> object:
-    """A polygon as it is, or the largest part of a multipolygon: the domain is meshed as
-    its largest piece."""
+    """Keep the largest part of a multipolygon.
+
+    A polygon is returned as it is. The domain is meshed as its largest piece.
+
+    Parameters
+    ----------
+    geometry : object
+        Polygon or multipolygon, None for none. Set in `pipeline.mesh.domain_of` or
+        `pipeline.mesh.mesh_inputs`.
+
+    Returns
+    -------
+    object
+        Polygon, None when there is none.
+    """
     if geometry is None or geometry.geom_type == "Polygon":
         return geometry
     return max(getattr(geometry, "geoms", ()), key=lambda part: part.area, default=None)
@@ -196,7 +300,27 @@ EXTENT_POLYGONS = {"catchment": "watershed", "buffered_catchment": "watershed_bu
 
 
 def domain_of(options: SiteOptions, site: Site, grid: RasterGrid) -> object:
-    """The polygon of the active extent: the DEM rectangle, or the catchment, buffered or not."""
+    """The polygon of the active extent: the DEM rectangle, or the catchment, buffered or not.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    site : Site
+        Site whose polygons give the catchment. From `pipeline.ground.ground_of`.
+    grid : RasterGrid
+        DEM grid of the site, from `pipeline.mesh.raster_grid`.
+
+    Returns
+    -------
+    object
+        Polygon of the active extent.
+
+    Raises
+    ------
+    MeshError
+        When the extent needs a catchment that the site does not have.
+    """
     from shapely.geometry import box
 
     if options.synthetic is not None or options.extent == "box":
@@ -219,6 +343,19 @@ def run_field_of(run: Run, field: str) -> RunField:
     """The least and the largest value of a field over a previous run, per cell of its mesh.
 
     The seepage is the drain outflow over the area of the cell, in m/s.
+
+    Parameters
+    ----------
+    run : Run
+        Previous run that is read. From `runs.restart.run_named`.
+    field : str
+        Name of the zone field: "water_table_depth" or "seepage". Set in
+        `pipeline.mesh.mesh_inputs`.
+
+    Returns
+    -------
+    RunField
+        Least and largest value per cell of the mesh of the run.
     """
     grid = run.grid()
     values = np.atleast_2d(np.asarray(run.field(RUN_FIELDS[field]).values, dtype=float))
@@ -234,7 +371,18 @@ def run_field_of(run: Run, field: str) -> RunField:
 
 
 def triangulation_of(path: Path) -> Triangulation:
-    """The triangulation of a `.msh` file, or of the `.msh` a bundle folder names."""
+    """The triangulation of a `.msh` file, or of the `.msh` a bundle folder names.
+
+    Parameters
+    ----------
+    path : Path
+        A `.msh` file or a bundle folder, from `[mesh] path`.
+
+    Returns
+    -------
+    Triangulation
+        Triangulation read from the file.
+    """
     if path.is_dir():
         from hydromodpy.mesh.msh import read_bundle
 
@@ -249,7 +397,33 @@ def mesh_inputs(
     call: Call,
     structures: Structures = Structures(),
 ) -> tuple[MeshInputs, object]:
-    """The inputs of the planner and the declared outlet (a shapely Point or None)."""
+    """The inputs of the planner and the declared outlet (a shapely Point or None).
+
+    Parameters
+    ----------
+    mesh : MeshOptions
+        Section `[mesh]`. From `Prepared.project`.
+    options : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    site : Site
+        Site of the run. From `pipeline.ground.ground_of`.
+    call : Call
+        Project folder and bounds of the run. From `Prepared.call`.
+    structures : Structures, optional
+        Lines and well points of the model, from `pipeline.mesh.structures_of`.
+
+    Returns
+    -------
+    inputs : MeshInputs
+        Inputs of the planner.
+    outlet : object
+        Declared outlet as a shapely Point, None without one.
+
+    Raises
+    ------
+    MeshError
+        When the mesh follows rivers and none was traced.
+    """
     from shapely.geometry import Point
 
     synthetic = options.synthetic is not None
@@ -337,6 +511,29 @@ def mesh_of(
 
     `structures` holds the lines and well points of the model sections; a mesh without
     them follows the site alone.
+
+    Parameters
+    ----------
+    mesh : MeshOptions
+        Section `[mesh]`. From `Prepared.project`.
+    options : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    site : Site
+        Site of the run. From `pipeline.ground.ground_of`.
+    call : Call
+        Project folder and bounds of the run. From `Prepared.call`.
+    structures : Structures, optional
+        Lines and well points of the model, from `pipeline.mesh.structures_of`.
+
+    Returns
+    -------
+    Grid
+        Grid of the run.
+
+    Raises
+    ------
+    ConfigError
+        When the engine is not known.
     """
     engines = with_plugins("mesh.engine", ENGINES)
     if mesh.engine not in engines:

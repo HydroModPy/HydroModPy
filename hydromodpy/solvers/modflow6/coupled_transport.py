@@ -38,6 +38,28 @@ def followed(flow: Sim, call: Call, tag: str) -> Iterator[tuple[object, dict]]:
 
     It gives the flopy simulation and the arguments of its DISV package: the cells of the
     transport are the ones of the flow.
+
+    Parameters
+    ----------
+    flow : Sim
+        Solved flow of MODFLOW 6. Set in `solvers.modflow6.particles.build` or
+        `solvers.modflow6.solute.build`.
+    call : Call
+        Call of the run, which holds the work folder.
+    tag : str
+        Short name of the transport.
+
+    Yields
+    ------
+    simulation : object
+        flopy simulation loaded from the copy of the flow.
+    disv : dict
+        Arguments of the DISV package of the transport, the cells of the flow.
+
+    Raises
+    ------
+    SolverError
+        When the MODFLOW 6 files of the flow are gone (E406).
     """
     import flopy
 
@@ -66,6 +88,12 @@ def cross_the_top_face(folder: Path) -> None:
     particle leaves with the seepage, and the mean travel time from the water table of a steady
     aquifer is n V / Q, as it must be. MODPATH takes the same three terms at the same face. The heads do not
     change, no equation of the flow reads the auxiliary.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the copied flow, whose DRN, RCHA and EVTA files are rewritten. Set in
+        `solvers.modflow6.particles.build`.
     """
     for path in sorted(folder.iterdir()):
         if path.suffix not in (".drn", ".rcha", ".evta"):
@@ -90,7 +118,23 @@ def cross_the_top_face(folder: Path) -> None:
 
 
 def write_beside(simulation, model, solution, exchange) -> None:
-    """Write the files of a transport beside those of its flow, and name them in `mfsim.nam`."""
+    """Write the files of a transport beside those of its flow, and name them in `mfsim.nam`.
+
+    Parameters
+    ----------
+    simulation : flopy.mf6.MFSimulation
+        Simulation that holds the flow and the transport. From
+        `solvers.modflow6.coupled_transport.followed`.
+    model : flopy.mf6.MFModel
+        Model of the transport. Set in `solvers.modflow6.particles.build` or
+        `solvers.modflow6.solute.build`.
+    solution : flopy.mf6.ModflowIms | flopy.mf6.ModflowEms
+        Solution package of the transport. Set in `solvers.modflow6.particles.build` or
+        `solvers.modflow6.solute.build`.
+    exchange : flopy.mf6.MFPackage
+        Exchange between the flow and the transport. Set in `solvers.modflow6.particles.build` or
+        `solvers.modflow6.solute.build`.
+    """
     packages.refuse_long_paths(simulation)
     for part in (model, solution, exchange, simulation.name_file):
         part.write()
@@ -102,6 +146,11 @@ def play_both(sim: Sim) -> None:
     When the flow was run with a forcing function, its record `flow.applied_forcing` is
     replayed here, so the transport moves in the water the user saw. The time limit and the
     stop flag are the ones of the call of the transport.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built transport, whose `native` holds the Sim of its flow.
     """
     flow, folder = replace(sim.native["flow"], call=sim.call), sim.folder
     options = flow.options

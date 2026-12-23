@@ -26,7 +26,24 @@ from hydromodpy.runs.run import Run
 def draw_asked(
     asked: FiguresOptions, kind: Literal["run", "session", "sites"], subject: Any, folder: Path
 ) -> list[Path]:
-    """Draw the figures of a project whose subject is `kind`, and give their files."""
+    """Draw the figures of a project whose subject is `kind`, and give their files.
+
+    Parameters
+    ----------
+    asked : FiguresOptions
+        Figures to draw, their style and formats, from `[figures]`.
+    kind : Literal['run', 'session', 'sites']
+        What the subject is: a run, a calibration session or the table of the sites.
+    subject : Any
+        The run, the session or the table that the figures draw.
+    folder : Path
+        Folder of the figures.
+
+    Returns
+    -------
+    list[Path]
+        Files written, empty when `[figures]` draws nothing.
+    """
     if not asked.draw:
         return []
     # matplotlib is imported by a project with figures only
@@ -52,7 +69,22 @@ def draw_asked(
 
 
 def write_report(asked: FiguresOptions, subject: Any, folder: Path) -> list[Path]:
-    """Write the page of `[figures] report`, and give its file."""
+    """Write the page of `[figures] report`, and give its file.
+
+    Parameters
+    ----------
+    asked : FiguresOptions
+        Figures and style of the report, from `[figures]`.
+    subject : Any
+        What the report is about.
+    folder : Path
+        Folder where `report.html` is written.
+
+    Returns
+    -------
+    list[Path]
+        The report file alone, empty when no report is asked or it failed.
+    """
     if not asked.report:
         return []
     from hydromodpy.figures.report import report
@@ -69,8 +101,20 @@ def write_report(asked: FiguresOptions, subject: Any, folder: Path) -> list[Path
 
 
 def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
-    """Draw the figures of a complete run, then its report. In a run cut in windows, each draws
-    the times it holds, and the report is the one of the last window."""
+    """Draw the figures of a complete run, then its report.
+
+    In a run cut in windows, each window draws the times it holds, and the report is the one of the
+    last window.
+
+    Parameters
+    ----------
+    asked : FiguresOptions
+        Figures and report to draw, from `[figures]`.
+    done : Run
+        Complete run.
+    call : Call
+        Bounds and clock of the run.
+    """
     if not (asked.draw or asked.report):
         return
     parts = done.chain()
@@ -91,7 +135,20 @@ def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
 
 
 def _within(part: Run, table: dict[str, Any]) -> dict[str, Any] | None:
-    """A figure with the times a window holds, None when it holds none of them."""
+    """A figure with the times a window holds, None when it holds none of them.
+
+    Parameters
+    ----------
+    part : Run
+        One window of a run. Set in `pipeline.figures.draw_run`.
+    table : dict[str, Any]
+        Table of one figure, from `[figures]`.
+
+    Returns
+    -------
+    dict[str, Any] | None
+        The table with the times the window holds, None when it holds none.
+    """
     time, period = table.get("time"), table.get("period")
     try:
         if isinstance(time, list):
@@ -103,7 +160,20 @@ def _within(part: Run, table: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _failure(name: str, error: Exception) -> DisplayError:
-    """The refusal of a figure, or the failure of the library that draws it."""
+    """The refusal of a figure, or the failure of the library that draws it.
+
+    Parameters
+    ----------
+    name : str
+        Name of the figure.
+    error : Exception
+        Exception raised while drawing.
+
+    Returns
+    -------
+    DisplayError
+        The display error that names the figure.
+    """
     if isinstance(error, HmpError):
         return DisplayError(f"figure {name} is not drawn: {error.message}", code="E700")
     words = " ".join(str(error).split())

@@ -67,6 +67,31 @@ def report(
     Without `path`, the page of a run or a session goes in `figures/` of its folder. The maps
     of a campaign show at most `mapped_cases` cases. `also` adds the tables of `[figures.draw]`
     that draw this subject. `style` is the look of the figures.
+
+    Parameters
+    ----------
+    subject : Run | Session | pd.DataFrame
+        Run, calibration session or result table of a campaign to report.
+    path : str | Path | None, optional
+        HTML file to write, None for `figures/report.html` in the folder of a run or a session.
+    figures : Iterable[str] | None, optional
+        Names of the figures to draw, None for the default ones of the subject.
+    also : Mapping[str, Mapping[str, Any]] | None, optional
+        Tables of `[figures.draw]`, the ones that draw this subject are added.
+    mapped_cases : int, optional
+        Largest number of cases shown by the maps of a campaign.
+    style : Style | None, optional
+        Look of the figures, None for their own.
+
+    Returns
+    -------
+    Path
+        Path of the HTML page.
+
+    Raises
+    ------
+    UsageError
+        When a table of a campaign has no `path`, or a named figure draws another subject.
     """
     kind = kind_of(subject)
     if path is None:
@@ -111,7 +136,21 @@ def report(
 
 
 def _told_by(sites: pd.DataFrame, mapped_cases: int) -> list[tuple[str, dict[str, Any]]]:
-    """The maps and the distribution of each score and parameter that is not the same everywhere."""
+    """The maps and the distribution of each score and parameter that is not the same everywhere.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per site.
+    mapped_cases : int
+        Largest number of cases shown by the maps.
+
+    Returns
+    -------
+    list[tuple[str, dict[str, Any]]]
+        Names of the figures with their options, for each numeric column that is not the same
+        everywhere.
+    """
     after = list(sites.columns).index("catchment_area") + 1 if "catchment_area" in sites else 0
     cases = list(sites["case"].dropna().unique()) if "case" in sites else []
     # a map shows one case, so the first ones are drawn, and the distribution holds them all
@@ -125,6 +164,22 @@ def _told_by(sites: pd.DataFrame, mapped_cases: int) -> list[tuple[str, dict[str
 
 
 def _of_run(run: Run, drawn: list[Drawn]) -> tuple[str, list]:
+    """Build the title and the sections of the report of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run to report.
+    drawn : list[Drawn]
+        Figures drawn for this run.
+
+    Returns
+    -------
+    title : str
+        Title of the page, the name of the run.
+    sections : list
+        Headings of the page, each with its content.
+    """
     outcome, judged = run.outcome(), label(run)
     provenance = run.provenance()
     about = {
@@ -155,10 +210,42 @@ def _of_run(run: Run, drawn: list[Drawn]) -> tuple[str, list]:
 
 
 def _of_session(session: Session, drawn: list[Drawn]) -> tuple[str, list]:
+    """Build the title and the sections of the report of a calibration session.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session to report.
+    drawn : list[Drawn]
+        Figures drawn for this session.
+
+    Returns
+    -------
+    title : str
+        Title of the page, the name of the session.
+    sections : list
+        Headings of the page, each with its content.
+    """
     return session.name, [("Figures", drawn), ("What was found", [session.report()])]
 
 
 def _of_sites(sites: pd.DataFrame, drawn: list[Drawn]) -> tuple[str, list]:
+    """Build the title and the sections of the report of a campaign.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per site.
+    drawn : list[Drawn]
+        Figures drawn for this table.
+
+    Returns
+    -------
+    title : str
+        Title of the page, the number of cases.
+    sections : list
+        Headings of the page, each with its content.
+    """
     table = pd.DataFrame(sites.drop(columns="geometry", errors="ignore"))
     counts = table["status"].value_counts().to_dict() if "status" in table else {}
     return f"{len(table)} cases", [("The campaign", [counts, table]), ("Figures", drawn)]

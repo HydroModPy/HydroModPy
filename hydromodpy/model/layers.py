@@ -31,14 +31,34 @@ NODATA_M = -9999.0
 
 @dataclass(frozen=True)
 class LayerStack:
-    """Layer bottoms (m) and cell activity flags (`idomain`), both shaped (nlay, ...)."""
+    """Layer bottoms (m) and cell activity flags (`idomain`), both shaped (nlay, ...).
+
+    Parameters
+    ----------
+    botm : np.ndarray
+        Bottom elevation of each layer in m, (nlay, ...).
+    idomain : np.ndarray
+        Activity flag of each cell, (nlay, ...): 1 active, -1 vertical pass-through, 0 outside the
+        domain.
+    """
 
     botm: np.ndarray
     idomain: np.ndarray
 
 
 def layer_proportions(layers: Layers) -> np.ndarray:
-    """Cumulative fraction of column thickness reached at the bottom of each layer."""
+    """Cumulative fraction of column thickness reached at the bottom of each layer.
+
+    Parameters
+    ----------
+    layers : Layers
+        Table `[model.layers]`, cut by `n`, `growth` or `shares`.
+
+    Returns
+    -------
+    np.ndarray
+        Cumulative fraction at the bottom of each layer, (nlay,).
+    """
     if layers.shares is not None:
         return np.cumsum(np.asarray(layers.shares, dtype=float))
     n = layers.n
@@ -52,7 +72,30 @@ def layer_proportions(layers: Layers) -> np.ndarray:
 def base_interfaces(
     top: np.ndarray, bottom: np.ndarray, layers: list[SurfaceLayer], bases: dict[str, np.ndarray]
 ) -> np.ndarray:
-    """Compute `(nlay + 1, n)` interface elevations (m) clamped between `bottom` and `top`."""
+    """Compute `(nlay + 1, n)` interface elevations (m) clamped between `bottom` and `top`.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Top elevation of the valid cells in m, (n,). Set in `model.layers.layer_stack`.
+    bottom : np.ndarray
+        Aquifer base of the valid cells in m, (n,). Set in `model.layers.layer_stack`.
+    layers : list[SurfaceLayer]
+        Entries of `[model.layers] surfaces`, from the top down. From `Layers.surfaces`.
+    bases : dict[str, np.ndarray]
+        Altitude maps of the bases in m, by name, NaN where missing. Set in
+        `model.layers.layer_stack`.
+
+    Returns
+    -------
+    np.ndarray
+        Interface elevations in m, (nlay + 1, n), from the top down.
+
+    Raises
+    ------
+    ConfigError
+        When the base of a layer is missing on some cells (E101).
+    """
     interfaces = [top]
     above = top
     for layer in layers[:-1]:
@@ -78,7 +121,23 @@ def base_interfaces(
 
 
 def pinch_out(interfaces: np.ndarray, min_thickness: list[float], mode: str) -> LayerStack:
-    """Resolve layers thinner than `min_thickness` (m) on valid cells."""
+    """Resolve layers thinner than `min_thickness` (m) on valid cells.
+
+    Parameters
+    ----------
+    interfaces : np.ndarray
+        Interface elevations in m, (nlay + 1, n), from the top down. From
+        `model.layers.base_interfaces`.
+    min_thickness : list[float]
+        Thickness in m under which each layer pinches out. Set in `model.layers.layer_stack`.
+    mode : str
+        `pass_through` or `keep_min_thickness`, from `[model.layers] pinch_out`.
+
+    Returns
+    -------
+    LayerStack
+        Layer bottoms in m and their `idomain`.
+    """
     z = np.array(interfaces, dtype=float, copy=True)
     nlay = z.shape[0] - 1
     minimum = np.asarray(min_thickness, dtype=float).reshape(nlay, 1)
@@ -107,7 +166,27 @@ def layer_stack(
     layers: Layers,
     bases: dict[str, np.ndarray] | None = None,
 ) -> LayerStack:
-    """Build layer bottoms (m) and `idomain` for all cells; invalid cells get nodata and 0."""
+    """Build layer bottoms (m) and `idomain` for all cells; invalid cells get nodata and 0.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Top elevation of the cells in m. Set in `model.column.layered_column`.
+    bottom : np.ndarray
+        Aquifer base of the cells in m, shaped like `top`. Set in `model.column.layered_column`.
+    invalid : np.ndarray
+        Mask of the cells outside the domain. Set in `model.column.layered_column`.
+    layers : Layers
+        Table `[model.layers]`. From `ColumnOptions.layers`.
+    bases : dict[str, np.ndarray] | None, optional
+        Altitude maps of the layer bases in m, by name, read only with `surfaces`. From
+        `model.column._surfaces_on_cells`.
+
+    Returns
+    -------
+    LayerStack
+        Layer bottoms in m and `idomain`, (nlay, ...), invalid cells at `NODATA_M` and 0.
+    """
     top, bottom = np.asarray(top, dtype=float), np.asarray(bottom, dtype=float)
     invalid = np.asarray(invalid, dtype=bool)
     if layers.surfaces is not None:
@@ -132,7 +211,20 @@ def layer_stack(
 
 
 def assert_bottom_below_top(top: np.ndarray, bottom: np.ndarray) -> None:
-    """Refuse columns with no valid cells or with `bottom >= top` on any valid cell."""
+    """Refuse columns with no valid cells or with `bottom >= top` on any valid cell.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Top elevation of the cells in m. Set in `model.column.layered_column`.
+    bottom : np.ndarray
+        Aquifer base of the cells in m. Set in `model.column.layered_column`.
+
+    Raises
+    ------
+    ConfigError
+        When no cell is valid, or a valid cell has its bottom at or above its top (E101).
+    """
     valid = np.isfinite(top) & np.isfinite(bottom) & (top > NODATA_M) & (bottom > NODATA_M)
     if not np.any(valid):
         raise ConfigError(
@@ -150,7 +242,22 @@ def assert_bottom_below_top(top: np.ndarray, bottom: np.ndarray) -> None:
 
 
 def check_interfaces(top: np.ndarray, botm: np.ndarray, idomain: np.ndarray) -> None:
-    """Verify every active cell (`idomain > 0`) has positive thickness and pass-through `>= 0`."""
+    """Verify every active cell (`idomain > 0`) has positive thickness and pass-through `>= 0`.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Top elevation of the cells in m, (n,). Set in `model.column.layered_column`.
+    botm : np.ndarray
+        Bottom elevation of each layer in m, (nlay, n). From `LayerStack.botm`.
+    idomain : np.ndarray
+        Activity flag of each cell, (nlay, n). From `LayerStack.idomain`.
+
+    Raises
+    ------
+    SolverError
+        When an active cell has no thickness or a pass-through cell a negative one (E405).
+    """
     interfaces = np.vstack([np.asarray(top, dtype=float).reshape(1, -1), np.atleast_2d(botm)])
     thickness = interfaces[:-1] - interfaces[1:]
     domain = np.atleast_2d(idomain)

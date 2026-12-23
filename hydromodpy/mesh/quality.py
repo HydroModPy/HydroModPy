@@ -73,6 +73,49 @@ class MeshQA:
     triangles with a corner under `sharp_angle`. ``n_concave_cells`` counts the cells with a
     corner beyond 180 degrees plus `straight_corner`. ``share_skewed`` is the share of the
     faces above `skewed_angle`, ``share_uneven`` the one above `uneven_cells`.
+
+    Parameters
+    ----------
+    n_cells : int
+        Number of cells.
+    area_sum_m2 : float
+        Sum of the cell areas, in m2.
+    domain_area_m2 : float | None
+        Area of the domain, in m2, None without a domain.
+    area_sum_rel_error : float | None
+        Relative gap between the two areas, None without a domain.
+    area_quantiles_m2 : dict[str, float]
+        Quantiles of the cell areas, in m2.
+    size_quantiles_m : dict[str, float]
+        Quantiles of the cell sizes, in m.
+    neighbour_ratio : dict[str, float]
+        Quantiles of the size ratio of neighbor cells, with `share_uneven`.
+    center_offset : dict[str, float]
+        Quantiles of the distance from centre to area centroid over the cell size.
+    nonorthogonality_deg : dict[str, float]
+        Quantiles of the non-orthogonality angles, in degrees, with `share_skewed`.
+    bisection_offset : dict[str, float]
+        Quantiles of the bisection offsets, with `n_cells_off_middle`.
+    min_angle_deg : dict[str, float]
+        Quantiles of the smallest corner of each cell, in degrees, with `n_sharp_triangles`.
+    max_angle_deg : dict[str, float]
+        Quantiles of the largest corner of each cell, in degrees.
+    n_concave_cells : int
+        Number of concave cells.
+    min_face_length_m : float
+        Length above which a face is measured, in m.
+    n_degenerate_faces : int
+        Number of faces shorter than `shortest_side`.
+    n_duplicate_vertices_in_cells : int
+        Number of repeated corners in the cells.
+    families : dict[str, dict[str, float]]
+        Counts and lengths of each line family, by name.
+    declarations : dict[str, bool]
+        What the engine states about its mesh.
+    notes : tuple[str, ...], optional
+        Notes of the grid.
+    extras : dict[str, float], optional
+        Other measures, such as the median distance of the side cells to their side.
     """
 
     n_cells: int
@@ -97,7 +140,13 @@ class MeshQA:
     extras: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Check that the engine stated each declaration, and only those."""
+        """Check that the engine stated each declaration, and only those.
+
+        Raises
+        ------
+        ValueError
+            When `declarations` does not hold exactly the keys of `DECLARATION_KEYS`.
+        """
         if set(self.declarations) != DECLARATION_KEYS:
             raise ValueError(
                 f"declarations must state exactly {sorted(DECLARATION_KEYS)}, "
@@ -106,7 +155,21 @@ class MeshQA:
 
 
 def _stats(values: np.ndarray, keys: Sequence[str]) -> dict[str, float]:
-    """Return the named percentiles (``pNN``), ``min`` and ``max`` of ``values``."""
+    """Return the named percentiles (``pNN``), ``min`` and ``max`` of ``values``.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Values to summarize.
+    keys : Sequence[str]
+        Statistics to give, "pNN", "min" or "max". Set in `mesh.quality._cell_shape_qa` or
+        `mesh.quality.quality`.
+
+    Returns
+    -------
+    dict[str, float]
+        Value by key, NaN for no value.
+    """
     values = np.asarray(values, dtype=float)
     if values.size == 0:
         return {key: float("nan") for key in keys}
@@ -122,7 +185,18 @@ def _stats(values: np.ndarray, keys: Sequence[str]) -> dict[str, float]:
 
 
 def _n_duplicate_corners(padded: np.ndarray) -> int:
-    """Count the corners that repeat a vertex already in the same cell."""
+    """Count the corners that repeat a vertex already in the same cell.
+
+    Parameters
+    ----------
+    padded : np.ndarray
+        Node ids of each cell, -1 padded, from `grid.geometry`.
+
+    Returns
+    -------
+    int
+        Number of repeated corners.
+    """
     rows = np.sort(padded, axis=1)
     repeated = (rows[:, 1:] == rows[:, :-1]) & (rows[:, 1:] >= 0)
     return int(repeated.sum())
@@ -132,6 +206,16 @@ def edge_size_ratio(geo: Geometry) -> np.ndarray:
     """Per edge, the larger over the smaller side (square root of the area) of its cells.
 
     ``NaN`` on a boundary edge, which has one cell only.
+
+    Parameters
+    ----------
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+
+    Returns
+    -------
+    np.ndarray
+        Ratio of each edge.
     """
     size = np.sqrt(geo.areas)
     interior = geo.edge_cells[:, 1] >= 0
@@ -149,6 +233,23 @@ def edge_nonorthogonality(
     """Per kept edge, the angle [deg] between the centre-to-centre vector and the face normal.
 
     ``NaN`` on every other edge and where the two centres coincide.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        Cell centres (n_cells, 2), in m. From `Grid.centres` or set in
+        `mesh.quality.nonorthogonality_summary`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    keep : np.ndarray
+        Boolean per edge, True for the interior edges to measure.
+
+    Returns
+    -------
+    np.ndarray
+        Angle of each edge, in degrees.
     """
     cells = geo.edge_cells[keep]
     nodes = geo.edge_nodes[keep]
@@ -165,7 +266,18 @@ def edge_nonorthogonality(
 
 
 def _vertex_mean(grid: Grid) -> np.ndarray:
-    """(n_cells, 2): the mean of the corners of each cell."""
+    """(n_cells, 2): the mean of the corners of each cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells.
+
+    Returns
+    -------
+    np.ndarray
+        Mean of the corners, (n_cells, 2).
+    """
     rows = geometry(grid).padded
     xy = np.asarray(grid.vertices, dtype=float)[:, :2]
     held = rows >= 0
@@ -183,6 +295,20 @@ def nonorthogonality_summary(
 
     `centres` are the (n_cells, 2) cell centres, the vertex mean of each cell when None.
     Every entry is zero on a grid without a measured connection.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells.
+    centres : np.ndarray | None, optional
+        Cell centres (n_cells, 2) in m, None for the mean of the corners.
+    skewed_angle : float, optional
+        Angle above which a connection counts as skewed, in degrees.
+
+    Returns
+    -------
+    dict[str, float]
+        Statistics by name.
     """
     if grid.n_cells == 0:
         angles = np.empty(0, dtype=float)
@@ -214,6 +340,23 @@ def edge_bisection_offset(
     The distance runs along the face, from its middle to the crossing point, over the face
     length: 0 when the line bisects the face, 0.5 when it passes through a face end.
     ``NaN`` where the line of the centres is parallel to the face.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        Cell centres (n_cells, 2), in m. From `Grid.centres`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    keep : np.ndarray
+        Boolean per edge, True for the interior edges to measure. Set in
+        `mesh.quality._cell_shape_qa` or `mesh.quality.cell_quality`.
+
+    Returns
+    -------
+    np.ndarray
+        Offset of each edge, as a share of its length.
     """
     cells = geo.edge_cells[keep]
     nodes = geo.edge_nodes[keep]
@@ -243,6 +386,18 @@ def _cell_corner_angles(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
 
     The angle at a reflex corner exceeds 180. ``NaN`` on the padding, at a corner next to
     a zero-length edge and in a cell of zero area.
+
+    Parameters
+    ----------
+    padded : np.ndarray
+        Node ids of each cell, -1 padded, from `grid.geometry`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+
+    Returns
+    -------
+    np.ndarray
+        Angle of each corner, in degrees.
     """
     padded = np.asarray(padded, dtype=np.int64)
     count = (padded >= 0).sum(axis=1)
@@ -272,7 +427,22 @@ def _cell_corner_angles(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
 
 
 def cell_angle_range(padded: np.ndarray, vertices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The smallest and the largest interior angle [deg] of each cell."""
+    """The smallest and the largest interior angle [deg] of each cell.
+
+    Parameters
+    ----------
+    padded : np.ndarray
+        Node ids of each cell, -1 padded, from `grid.geometry`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+
+    Returns
+    -------
+    smallest : np.ndarray
+        Smallest angle of each cell, in degrees.
+    largest : np.ndarray
+        Largest angle of each cell, in degrees.
+    """
     angles = _cell_corner_angles(padded, vertices)
     measured = ~np.isnan(angles)
     smallest = np.where(measured, angles, np.inf).min(axis=1)
@@ -284,7 +454,20 @@ def cell_angle_range(padded: np.ndarray, vertices: np.ndarray) -> tuple[np.ndarr
 
 
 def cell_edge_max(geo: Geometry, per_edge: np.ndarray) -> np.ndarray:
-    """The largest value of ``per_edge`` over the interior edges of each cell."""
+    """The largest value of ``per_edge`` over the interior edges of each cell.
+
+    Parameters
+    ----------
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    per_edge : np.ndarray
+        One value per edge, NaN where there is none.
+
+    Returns
+    -------
+    np.ndarray
+        Value of each cell, NaN without any.
+    """
     valid = ~np.isnan(per_edge) & (geo.edge_cells[:, 1] >= 0)
     cells = geo.edge_cells[valid]
     values = per_edge[valid]
@@ -302,7 +485,26 @@ def _cell_shape_qa(
     min_face_length_m: float,
     numbers: QualityNumbers,
 ) -> dict[str, Any]:
-    """The shape entries of the QA: bisection offsets and corner angles."""
+    """The shape entries of the QA: bisection offsets and corner angles.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        Cell centres (n_cells, 2), in m. From `Grid.centres`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    min_face_length_m : float
+        Length above which a face is measured, in m. Set in `mesh.quality.quality`.
+    numbers : QualityNumbers
+        Quality thresholds, from `[mesh.quality]`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Entries of `MeshQA` for the shapes.
+    """
     interior = geo.edge_cells[:, 1] >= 0
     offsets = edge_bisection_offset(
         centres, vertices, geo, interior & (geo.edge_length > min_face_length_m)
@@ -333,6 +535,18 @@ def quality_warnings(qa: MeshQA, numbers: QualityNumbers = QualityNumbers()) -> 
     """Return one sentence per quality threshold the mesh crosses.
 
     The sentences go to the build log. `numbers` are the ones `quality` measured with. A mesh is never refused for them.
+
+    Parameters
+    ----------
+    qa : MeshQA
+        Report of the mesh, from `mesh.quality.quality`.
+    numbers : QualityNumbers, optional
+        Quality thresholds, from `[mesh.quality]`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Sentences.
     """
     warnings = []
     sharp = int(qa.min_angle_deg["n_sharp_triangles"])
@@ -374,6 +588,16 @@ def note_warnings(notes: Sequence[str]) -> tuple[str, ...]:
 
     Constant engine statements (side-head placement, gmsh reproducibility, read-mesh
     descriptions) stay on `grid.notes` without warning on every ordinary run.
+
+    Parameters
+    ----------
+    notes : Sequence[str]
+        Notes of a grid, from `Grid.notes`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Notes without the constant engine statements.
     """
     return tuple(note for note in notes if not note.startswith(_ENGINE_STATEMENTS))
 
@@ -389,6 +613,21 @@ def cell_quality(
     Returns `cell_area` [m2], `neighbour_ratio` [-], `center_offset` [-],
     `nonorthogonality` [deg], `bisection_offset` [-], `min_angle` [deg], `max_angle` [deg]
     and `concavity` [deg] (reflex excess above 180 deg, 0 for convex cells).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells.
+    min_face_length_m : float | None, optional
+        Length above which a face is measured, in m, None for `short_side` of the median face
+        length.
+    numbers : QualityNumbers, optional
+        Quality thresholds, from `[mesh.quality]`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Array by measure name.
     """
     geo = geometry(grid)
     vertices = np.asarray(grid.vertices, dtype=float)[:, :2]
@@ -414,13 +653,39 @@ def cell_quality(
 
 
 def _is_member(sorted_keys: np.ndarray, probe: np.ndarray) -> np.ndarray:
-    """Element-wise, whether `probe` is in the non-empty sorted array `sorted_keys`."""
+    """Element-wise, whether `probe` is in the non-empty sorted array `sorted_keys`.
+
+    Parameters
+    ----------
+    sorted_keys : np.ndarray
+        Sorted keys, not empty. Set in `mesh.quality._chain_qa`.
+    probe : np.ndarray
+        Keys to look up. Set in `mesh.quality._chain_qa`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean per probed key.
+    """
     found = np.minimum(np.searchsorted(sorted_keys, probe), sorted_keys.size - 1)
     return sorted_keys[found] == probe
 
 
 def _chain_qa(grid: Grid, chains: Sequence[Chain]) -> dict[str, float]:
-    """Breaks and face-step share of the cell chains of one family."""
+    """Breaks and face-step share of the cell chains of one family.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. Set in `pipeline.mesh.mesh_of`.
+    chains : Sequence[Chain]
+        Cell chains of one family. Set in `mesh.quality.quality`.
+
+    Returns
+    -------
+    dict[str, float]
+        Counts of chains, cells and breaks, and share of face steps.
+    """
     geo = geometry(grid)
     n_cells, n_nodes = geo.n_cells, geo.n_nodes
     starts = [chain.cells[:-1] for chain in chains]
@@ -455,6 +720,24 @@ def mixed_cells(
     Each cell is shrunk by `tolerance_m` first, so a line that follows a cell edge within
     the tolerance (a conformal face) is not a crossing. A cell is crossed when the length of
     `source` inside it exceeds `crossed_share` of its side.
+
+    Parameters
+    ----------
+    source : object
+        Shapely lines, in the frame of the vertices. Set in `mesh.voronoi._mixed_cells`.
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+    tolerance_m : float
+        Distance by which each cell is shrunk, in m. Set in `mesh.voronoi._mixed_cells`.
+    crossed_share : float
+        Least length inside a cell, as a share of its side, from `[mesh.touch]`.
+
+    Returns
+    -------
+    np.ndarray
+        Ids of the crossed cells.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -478,7 +761,22 @@ def mixed_cells(
 
 
 def _face_family_qa(rows: np.ndarray, table: FaceTable, vertices: np.ndarray) -> dict[str, float]:
-    """Face count and total length [m] of one face family."""
+    """Face count and total length [m] of one face family.
+
+    Parameters
+    ----------
+    rows : np.ndarray
+        Rows of one family in the face table. Set in `mesh.quality.quality`.
+    table : FaceTable
+        Face table of the mesh, from `Grid.faces`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+
+    Returns
+    -------
+    dict[str, float]
+        Number of faces and total length in m.
+    """
     start = vertices[table.node_a[rows]]
     stop = vertices[table.node_b[rows]]
     length = np.hypot(*(stop - start).T)
@@ -501,6 +799,25 @@ def quality(
     `min_face_length_m` (default `grid.touch.short_side` of the median face length). The notes of the grid are
     the notes of the report, and the median distance of the side cells to their side is
     added to `extras`.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. Set in `pipeline.mesh.mesh_of`.
+    domain : object | None, optional
+        Area the grid must cover, for the area check, from `MeshInputs.domain`.
+    declarations : Mapping[str, bool] | None, optional
+        Statements of the engine, None for the table of the engine. Set in `pipeline.mesh.mesh_of`.
+    min_face_length_m : float | None, optional
+        Length above which a face is measured, in m, None for `short_side` of the median face
+        length.
+    numbers : QualityNumbers, optional
+        Quality thresholds, from `[mesh.quality]`.
+
+    Returns
+    -------
+    MeshQA
+        Report of the mesh.
     """
     if declarations is None:
         declarations = DECLARATIONS.get(grid.engine, DEFAULT_DECLARATIONS)
@@ -566,14 +883,47 @@ def quality(
 
 
 def _world_xy(point: np.ndarray, origin: tuple[float, float]) -> tuple[float, float]:
-    """Shift a local point (x, y) [m] by `origin` into the project CRS."""
+    """Shift a local point (x, y) [m] by `origin` into the project CRS.
+
+    Parameters
+    ----------
+    point : np.ndarray
+        Local point (x, y), in m.
+    origin : tuple[float, float]
+        Shift (x, y) of the local frame in the project CRS, in m. From `LocalFrame.origin`.
+
+    Returns
+    -------
+    x : float
+        x in the project CRS, in m.
+    y : float
+        y in the project CRS, in m.
+    """
     return float(point[0]) + origin[0], float(point[1]) + origin[1]
 
 
 def _coverage_fault_xy(
     grid: Grid, domain: object, origin: tuple[float, float]
 ) -> tuple[float, float]:
-    """Locate a gap, overhang or overlap in project CRS [m]; called only on refusal."""
+    """Locate a gap, overhang or overlap in project CRS [m]; called only on refusal.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells, which does not cover the domain. Set in
+        `mesh.voronoi._dual_tessellation` or `mesh.voronoi._grid_of_seeds`.
+    domain : object
+        Area to cover. Set in `mesh.voronoi._generated` or `mesh.voronoi.dual`.
+    origin : tuple[float, float]
+        Shift (x, y) of the local frame in the project CRS, in m. From `LocalFrame.origin`.
+
+    Returns
+    -------
+    x : float
+        x of the fault, in m.
+    y : float
+        y of the fault, in m.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -597,7 +947,20 @@ def _coverage_fault_xy(
 
 
 def _convex_cells(padded: np.ndarray, vertices: np.ndarray) -> np.ndarray:
-    """True per cell whose corners all turn the same way, i.e. a convex ring."""
+    """True per cell whose corners all turn the same way, i.e. a convex ring.
+
+    Parameters
+    ----------
+    padded : np.ndarray
+        Node ids of each cell, -1 padded, from `grid.geometry`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean per cell.
+    """
     rows = np.asarray(padded, dtype=np.int64)
     held = rows >= 0
     count = held.sum(axis=1)
@@ -627,6 +990,22 @@ def check_domain_coverage(
     domain area to `AREA_TOLERANCE_REL`. `grid` and `domain` are in the same frame;
     `origin` shifts reported coordinates into the project CRS [m]. Refuses with
     `MeshError` (E301) naming the first fault location and remediation.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells, in the local frame. Set in `mesh.voronoi._dual_tessellation` or
+        `mesh.voronoi._grid_of_seeds`.
+    domain : object
+        Area the cells must cover, in the same frame. Set in `mesh.voronoi._generated` or
+        `mesh.voronoi.dual`.
+    origin : tuple[float, float], optional
+        Shift (x, y) of this frame in the project CRS, in m. From `LocalFrame.origin`.
+
+    Raises
+    ------
+    MeshError
+        When a cell is degenerate, invalid or wrongly concave, or the areas do not add up.
     """
     import shapely
 
@@ -695,6 +1074,25 @@ def check_stream_chains(
     line is refused. `lines` maps a family name to its lines in chain order, in the same
     frame as `grid`; `origin` shifts reported coordinates into the project CRS [m].
     Refuses with `MeshError` (E301) naming the first fault and its coordinates.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells, in the local frame. Set in `mesh.voronoi._grid_of_seeds`.
+    chains : Sequence[Chain] | None, optional
+        Cell chains to check, None for those of the grid. From `ConstraintPlan.chains`.
+    lines : Mapping[str, Sequence] | None, optional
+        Lines of each family in chain order, in the frame of the grid, None to skip the coverage.
+        From `ConstraintPlan.source_lines`.
+    origin : tuple[float, float], optional
+        Shift (x, y) of this frame in the project CRS, in m. From `LocalFrame.origin`.
+    river_cover : float, optional
+        Least share of its line a chain must cover, from `[mesh.quality]`.
+
+    Raises
+    ------
+    MeshError
+        When a cell id is out of range, two chain cells share no face or a line is poorly covered.
     """
     import shapely
 
@@ -782,7 +1180,21 @@ def check_stream_chains(
 
 
 def _line_point(geom: object) -> tuple[float, float]:
-    """One representative point (x, y) [m] on a line or multi-line geometry."""
+    """One representative point (x, y) [m] on a line or multi-line geometry.
+
+    Parameters
+    ----------
+    geom : object
+        LineString or MultiLineString. Set in `mesh.quality.check_imposed_faces` or
+        `mesh.quality.check_stream_chains`.
+
+    Returns
+    -------
+    x : float
+        x of the point, in m.
+    y : float
+        y of the point, in m.
+    """
     if geom.geom_type == "LineString" and geom.length > 0.0:
         pt = geom.interpolate(0.5, normalized=True)
     else:
@@ -791,7 +1203,17 @@ def _line_point(geom: object) -> tuple[float, float]:
 
 
 def _warn_open_shore(x: float, y: float, share: float) -> None:
-    """The one `UserWarning` of an open lake shore, with its place in the project CRS."""
+    """The one `UserWarning` of an open lake shore, with its place in the project CRS.
+
+    Parameters
+    ----------
+    x : float
+        x of the first gap, in the project CRS, in m. From `mesh.quality._world_xy`.
+    y : float
+        y of the first gap, in the project CRS, in m. From `mesh.quality._world_xy`.
+    share : float
+        Share of the shore followed by faces, in [0, 1].
+    """
     warn(
         f"lakes: shore left open ({100.0 * share:.1f}% followed, first at ({x:.3f}, {y:.3f})): "
         "refine mesh.lakes.cell_size to close narrow arms",
@@ -822,6 +1244,26 @@ def check_imposed_faces(
     lines clipped to the domain: with a raw coarse ring a right mesh can read as off the
     line, and a line that extends outside the domain reads as a gap. `grid` and `lines`
     are in the same frame; `origin` shifts reported coordinates into the project CRS [m].
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells, in the local frame. Set in `mesh.voronoi._grid_of_seeds`.
+    lines : Mapping[str, Sequence]
+        Imposed face lines by family, in the frame of the grid. Set in `mesh.voronoi._generated`.
+    committed : Mapping[str, Sequence] | None, optional
+        Stretches the faces of a family must cover, default the lines, from
+        `mesh.voronoi.imposed_face_lines`.
+    origin : tuple[float, float], optional
+        Shift (x, y) of this frame in the project CRS, in m. From `LocalFrame.origin`.
+    open_shore : float, optional
+        Largest share of a line without a face, from `[mesh.quality]`.
+
+    Raises
+    ------
+    MeshError
+        When a family has no faces, a face is not a sound mesh edge or lies off its line, or a line
+        other than a lake has a gap.
     """
     import shapely
 
@@ -858,7 +1300,24 @@ def check_imposed_faces(
 
 
 def _faces_exist(grid: Grid, name: str, rows: np.ndarray, vertices: np.ndarray) -> None:
-    """Every face row is a mesh edge, its cells are the two cells of that edge, its zones fit."""
+    """Every face row is a mesh edge, its cells are the two cells of that edge, its zones fit.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. Set in `mesh.voronoi._grid_of_seeds`.
+    name : str
+        Name of the family. Set in `mesh.quality.check_imposed_faces`.
+    rows : np.ndarray
+        Rows of the family in the face table. Set in `mesh.quality.check_imposed_faces`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+
+    Raises
+    ------
+    MeshError
+        When a face is not a mesh edge, or its cells, boundary mark or zones disagree with the grid.
+    """
     table = grid.faces
     node_a, node_b = table.node_a[rows], table.node_b[rows]
     edges = edge_ids(grid, node_a, node_b)
@@ -919,6 +1378,26 @@ def _faces_on_line(
 
     A row that only crosses the line at one end can bridge a degenerate stretch (a
     pinched shore); a row wholly off the line is a misplaced face.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. Set in `mesh.voronoi._grid_of_seeds`.
+    name : str
+        Name of the family. Set in `mesh.quality.check_imposed_faces`.
+    rows : np.ndarray
+        Rows of the family in the face table. Set in `mesh.quality.check_imposed_faces`.
+    source : object
+        Imposed lines of the family. Set in `mesh.quality.check_imposed_faces`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+    origin : tuple
+        Shift (x, y) of the local frame in the project CRS, in m. From `LocalFrame.origin`.
+
+    Raises
+    ------
+    MeshError
+        When a face lies farther than `vertex_merge` from its line.
     """
     import shapely
 
@@ -948,7 +1427,30 @@ def _faces_cover(
     origin: tuple,
     open_shore: float,
 ) -> None:
-    """The imposed lines are covered by the face rows; a lake gap warns, any other refuses."""
+    """The imposed lines are covered by the face rows; a lake gap warns, any other refuses.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. Set in `mesh.voronoi._grid_of_seeds`.
+    name : str
+        Name of the family. Set in `mesh.quality.check_imposed_faces`.
+    rows : np.ndarray
+        Rows of the family in the face table. Set in `mesh.quality.check_imposed_faces`.
+    source : object
+        Lines the faces must cover. Set in `mesh.quality.check_imposed_faces`.
+    vertices : np.ndarray
+        Node coordinates (n_nodes, 2), in m. From `Grid.vertices`.
+    origin : tuple
+        Shift (x, y) of the local frame in the project CRS, in m. From `LocalFrame.origin`.
+    open_shore : float
+        Largest share of the line without a face. From `QualityNumbers.open_shore`.
+
+    Raises
+    ------
+    MeshError
+        When a line other than a lake shore has a gap.
+    """
     import shapely
 
     table = grid.faces

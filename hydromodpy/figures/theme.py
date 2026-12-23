@@ -34,12 +34,36 @@ Width = Annotated[Literal["single", "medium", "double"], "width on the page: 85,
 
 
 def style_of(drawn: Figure | Axes) -> Style:
-    """The style of a figure or of its axes, the default look for a figure made elsewhere."""
+    """The style of a figure or of its axes, the default look for a figure made elsewhere.
+
+    Parameters
+    ----------
+    drawn : Figure | Axes
+        Figure or axes, from `figures.theme.new_figure` or made elsewhere.
+
+    Returns
+    -------
+    Style
+        Style kept on the figure, the default one when it has none.
+    """
     return getattr(drawn.figure, "hydromodpy_style", None) or Style()
 
 
 def colours(count: int, style: Style = Style()) -> list[str]:
-    """`count` colours, the ones of `series_colours` in turn."""
+    """`count` colours, the ones of `series_colours` in turn.
+
+    Parameters
+    ----------
+    count : int
+        Number of colours.
+    style : Style, optional
+        Look that gives `series_colours`.
+
+    Returns
+    -------
+    list[str]
+        Colours of the series, taken in turn.
+    """
     cycle = style.series_colours
     return [cycle[i % len(cycle)] for i in range(count)]
 
@@ -59,6 +83,28 @@ def new_figure(
     """An empty figure and the array of its axes, (rows, columns).
 
     `height` is the height of one panel as a share of its width. The figure keeps `style`.
+
+    Parameters
+    ----------
+    width : str, optional
+        Width on the page, "single", "medium" or "double".
+    height : float, optional
+        Height of one panel as a share of its width.
+    rows : int, optional
+        Number of rows of panels.
+    columns : int, optional
+        Number of columns of panels.
+    style : Style, optional
+        Look of the figure, which keeps it.
+    **subplots : Any
+        Options passed to `Figure.subplots`.
+
+    Returns
+    -------
+    fig : Figure
+        Empty figure.
+    axes : np.ndarray
+        Axes of the figure, (rows, columns).
     """
     across = getattr(style, f"{width}_width") * MM
     fig = Figure(
@@ -72,7 +118,19 @@ def new_figure(
 
 
 def dress(ax: Axes, xlabel: str = "", ylabel: str = "", *, grid: bool = True) -> None:
-    """The frame, the ticks and the labels of a plot. A time axis writes short dates."""
+    """The frame, the ticks and the labels of a plot. A time axis writes short dates.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to dress, from `figures.theme.new_figure`.
+    xlabel : str, optional
+        Label of the x axis.
+    ylabel : str, optional
+        Label of the y axis.
+    grid : bool, optional
+        True draws the major grid.
+    """
     style = style_of(ax)
     size, line = style.text_size, style.line_width
     ax.set_xlabel(xlabel, fontsize=size)
@@ -96,7 +154,20 @@ def dress(ax: Axes, xlabel: str = "", ylabel: str = "", *, grid: bool = True) ->
 
 
 def title(ax: Axes, left: str = "", right: str = "") -> None:
-    """What a panel shows on its left, and when or how well on its right, above it when both are long."""
+    """Write the title of a panel on its left and on its right.
+
+    What the panel shows goes on the left, when or how well on the right, above it when both are
+    long.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the panel, from `figures.theme.new_figure`.
+    left : str, optional
+        What the panel shows.
+    right : str, optional
+        When or how well, written below a line break when both texts are long.
+    """
     style = style_of(ax)
     room = 72 * ax.figure.get_figwidth() * ax.get_position().width  # points, before the layout
     letters = 0.55  # the usual width of a letter, in shares of its size
@@ -108,7 +179,13 @@ def title(ax: Axes, left: str = "", right: str = "") -> None:
 
 
 def letter(axes: Sequence[Axes]) -> None:
-    """(a), (b), ... before the left title of each panel, when there are several."""
+    """(a), (b), ... before the left title of each panel, when there are several.
+
+    Parameters
+    ----------
+    axes : Sequence[Axes]
+        Panels of a figure, nothing is written when there is only one.
+    """
     if len(axes) < 2:
         return
     for i, ax in enumerate(axes):
@@ -118,14 +195,36 @@ def letter(axes: Sequence[Axes]) -> None:
 
 
 def legend(ax: Axes, **options: Any) -> None:
-    """The legend of the axes, without a frame that hides the data. Nothing when no artist has a label."""
+    """Draw the legend of the axes, without a frame that hides the data.
+
+    Nothing is drawn when no artist has a label.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes that receive the legend.
+    **options : Any
+        Options passed to `Axes.legend`, over the default ones.
+    """
     if ax.get_legend_handles_labels()[0]:
         size = style_of(ax).small_text_size
         ax.legend(**{"fontsize": size, "framealpha": 0.8, "edgecolor": "none"} | options)
 
 
 def note(ax: Axes, text: str, x: float = 0.02, y: float = 0.98) -> None:
-    """A short text in a corner of the axes, in shares of the axes."""
+    """A short text in a corner of the axes, in shares of the axes.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes that receive the text. From `figures.theme.new_figure`.
+    text : str
+        Short text to write.
+    x : float, optional
+        Horizontal position as a share of the axes, below 0.5 aligned left.
+    y : float, optional
+        Vertical position as a share of the axes, above 0.5 aligned top.
+    """
     style = style_of(ax)
     ax.text(
         x,
@@ -144,8 +243,15 @@ def note(ax: Axes, text: str, x: float = 0.02, y: float = 0.98) -> None:
 
 
 def map_frame(ax: Axes) -> None:
-    """The frame of a map: metres on both axes at the same scale, no tick, since a scale bar says the
-    size."""
+    """Draw the frame of a map, with the same scale on both axes.
+
+    The axes are in metres and carry no tick, since a scale bar says the size.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    """
     ax.set_aspect("equal")
     ax.set_xticks([])
     ax.set_yticks([])
@@ -156,7 +262,13 @@ def map_frame(ax: Axes) -> None:
 
 
 def scale_bar(ax: Axes) -> None:
-    """A bar of a round length in metres, close to a fifth of the width of the map."""
+    """A bar of a round length in metres, close to a fifth of the width of the map.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of a map in metres, its limits already set.
+    """
     style = style_of(ax)
     ink, paper = style.colours.ink, style.colours.paper
     (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
@@ -188,7 +300,24 @@ def scale_bar(ax: Axes) -> None:
 
 
 def colour_bar(ax: Axes, drawn: Any, label: str = "", extend: str = "neither") -> Any:
-    """The colour bar of a map, on its right and as tall as it."""
+    """The colour bar of a map, on its right and as tall as it.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map, the bar is on their right and as tall as them.
+    drawn : Any
+        Artist that carries the colours.
+    label : str, optional
+        Label of the bar.
+    extend : str, optional
+        "neither", "min", "max" or "both", the ends of the bar drawn as arrows.
+
+    Returns
+    -------
+    Any
+        Colour bar.
+    """
     style = style_of(ax)
     bar = ax.figure.colorbar(drawn, ax=ax, fraction=0.05, pad=0.02, aspect=30, extend=extend)
     bar.outline.set_linewidth(style.line_width)
@@ -204,6 +333,12 @@ def fit_the_map(fig: Figure) -> None:
     """Give the figure the height its maps need, so a wide catchment leaves no white band.
 
     The layout moves with the size of the figure, so the height settles in a few passes.
+
+    Parameters
+    ----------
+    fig : Figure
+        Figure whose height is set to what its maps need. From `figures.site._card_figure` or
+        `figures.theme.new_figure`.
     """
     ax = next((a for a in fig.axes if a.get_aspect() == 1.0), None)
     if ax is None:
@@ -225,7 +360,21 @@ def fit_the_map(fig: Figure) -> None:
 
 
 def signed(fig: Figure, run: Run) -> Figure:
-    """The figure with a line under it: the run, its version of HydroModPy and how far to trust it."""
+    """The figure with a line under it: the run, its version of HydroModPy and how far to trust it.
+
+    Parameters
+    ----------
+    fig : Figure
+        Figure that receives the footer. From `figures.site._card_figure` or
+        `figures.theme.new_figure`.
+    run : Run
+        Run named in the footer, with its version of HydroModPy and its trust label.
+
+    Returns
+    -------
+    Figure
+        Same figure.
+    """
     style = style_of(fig)
     version = run.provenance()["hydromodpy"]["version"]
     text = f"{run.name} · HydroModPy {version} · {run.label().name}"

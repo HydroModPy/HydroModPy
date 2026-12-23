@@ -76,12 +76,45 @@ class Options(OptionsBase):
 
 
 def advance(depth: float, rate: float, dt: float, tau: float) -> float:
-    """Depth (m) after `dt` seconds at a constant recharge `rate` (m/s)."""
+    """Depth (m) after `dt` seconds at a constant recharge `rate` (m/s).
+
+    Parameters
+    ----------
+    depth : float
+        Stored water depth at the start, in m. Set in `solvers.reservoir.integrate`.
+    rate : float
+        Constant recharge over the interval, in m/s. Set in `solvers.reservoir.integrate`.
+    dt : float
+        Length of the interval, in s. Set in `solvers.reservoir.integrate`.
+    tau : float
+        Time constant of the reservoir, in s. From `Sim.native`.
+
+    Returns
+    -------
+    float
+        Stored depth at the end, in m.
+    """
     return float(tau * rate + (depth - tau * rate) * np.exp(-dt / tau))
 
 
 def tau_seconds(options: Options) -> float:
-    """Time constant (s), from the text of [solver] time_constant, e.g. "30 days"."""
+    """Time constant (s), from the text of [solver] time_constant, e.g. "30 days".
+
+    Parameters
+    ----------
+    options : Options
+        Options of the reservoir, from `[solver]`.
+
+    Returns
+    -------
+    float
+        Time constant in s.
+
+    Raises
+    ------
+    ConfigError
+        When the time constant is not positive.
+    """
     tau = float(options.time_constant)
     if tau <= 0.0:
         raise ConfigError(
@@ -98,6 +131,32 @@ def cut_on_periods(
 
     `edges` are the step bounds as dates, one more than the `values` in m/s. Returns the
     (rate, duration, period) of each piece, the uncut steps when `lengths` is empty.
+
+    Parameters
+    ----------
+    edges : np.ndarray
+        Bounds of the native recharge steps as dates, one more than `values`. Set in
+        `solvers.reservoir.build`.
+    values : np.ndarray
+        Recharge of each native step, in m/s. Set in `solvers.reservoir.build`.
+    lengths : np.ndarray
+        Length of each period in s, empty to keep the native steps. From `time.lengths`.
+    start : np.datetime64
+        Start of the run. From `TimeAxis.start`.
+
+    Returns
+    -------
+    rate : np.ndarray
+        Recharge of each piece, in m/s.
+    duration : np.ndarray
+        Length of each piece, in s.
+    period : np.ndarray
+        Period index of each piece.
+
+    Raises
+    ------
+    SolverError
+        When there is not one more edge than values or a recharge is negative.
     """
     edges = np.asarray(edges, dtype="datetime64[s]")
     if edges.size != values.size + 1:
@@ -129,6 +188,35 @@ def integrate(
     """Stored and released depth (m) at the end of each interval of constant recharge.
 
     `limit` bounds the wall clock of the loop, in s; the stop flag of the call is checked too.
+
+    Parameters
+    ----------
+    rate : np.ndarray
+        Recharge of each interval, in m/s. From `Sim.native`.
+    durations : np.ndarray
+        Length of each interval, in s. From `Sim.native`.
+    tau : float
+        Time constant in s, from `solvers.reservoir.tau_seconds`.
+    s0 : float
+        Stored depth at the start, in m. From `Sim.native`.
+    call : Call | None, optional
+        Bounds and stop flag of this run, None to check no stop. From `Sim.call`.
+    on_step : Callable | None, optional
+        Function given a `StepView` after each interval, None for none.
+    limit : float | None, optional
+        Wall clock time the loop may take, in s, None for no limit. From `solvers.time_limit`.
+
+    Returns
+    -------
+    stored : np.ndarray
+        Stored depth at the end of each interval, in m.
+    released : np.ndarray
+        Released depth over each interval, in m.
+
+    Raises
+    ------
+    SolverError
+        When the loop runs past `limit`.
     """
     stored = np.empty(rate.size)
     released = np.empty(rate.size)
@@ -162,7 +250,31 @@ def integrate(
 
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
-    """Lay out the recharge pieces of a one-cell catchment model."""
+    """Lay out the recharge pieces of a one-cell catchment model.
+
+    Parameters
+    ----------
+    model : Model
+        Model of a one-cell catchment with a recharge.
+    options : Options
+        Options of the reservoir, from `[solver]`.
+    call : Call
+        Bounds and stop flag of this run.
+    upstream : tuple, optional
+        Not used.
+
+    Returns
+    -------
+    Sim
+        Sim holding the recharge pieces, the area, the time constant and the initial storage.
+
+    Raises
+    ------
+    DataError
+        When the native recharge record does not cover the start of the run.
+    SolverError
+        When the mesh has more than one cell, the Model has no recharge or a recharge is negative.
+    """
     del upstream
     if model.grid.n_cells != 1:
         raise SolverError(
@@ -210,7 +322,20 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
 
 
 def run(sim: Sim, on_step=None) -> Sim:
-    """Integrate the reservoir, sum it per period and measure the mass closure."""
+    """Integrate the reservoir, sum it per period and measure the mass closure.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built reservoir, from `solvers.reservoir.build`.
+    on_step : Callable | None, optional
+        Function given a `StepView` after each interval, not called in a fully steady run.
+
+    Returns
+    -------
+    Sim
+        The same Sim, with its series and mass closure in `native`.
+    """
     import pandas as pd
 
     nat = sim.native
@@ -247,7 +372,17 @@ def run(sim: Sim, on_step=None) -> Sim:
 
 
 def read(sim: Sim, store, keep=None) -> None:
-    """Write the discharge and storage series, the period budgets and the closure checks."""
+    """Write the discharge and storage series, the period budgets and the closure checks.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved reservoir, from `solvers.reservoir.run`.
+    store : Store
+        Store of the run that receives the results.
+    keep : frozenset[str] | None, optional
+        Not used.
+    """
     del keep
     import pandas as pd
 
@@ -319,7 +454,25 @@ def read(sim: Sim, store, keep=None) -> None:
 
 
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
-    """Discharge (m3/s) or storage depth (m) of the catchment, per period."""
+    """Discharge (m3/s) or storage depth (m) of the catchment, per period.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved reservoir, from `solvers.reservoir.run`.
+    requests : Iterable[Request]
+        Quantities asked, on the domain or on cell (0, 0, 0).
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Series of each request by its id, discharge in m3/s and storage depth in m.
+
+    Raises
+    ------
+    LookupError
+        When a support or a name is not served.
+    """
     columns = {
         "discharge": "discharge_m3_s",
         "reservoir_storage": "reservoir_storage_m",

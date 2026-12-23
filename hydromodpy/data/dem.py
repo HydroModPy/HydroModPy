@@ -99,7 +99,13 @@ _BDALTI_OTHER = (
 
 
 def bdalti_archives() -> dict[str, str]:
-    """Department code to archive name (no `.7z`) of the static BD ALTI 25 m ASC index."""
+    """Department code to archive name (no `.7z`) of the static BD ALTI 25 m ASC index.
+
+    Returns
+    -------
+    dict[str, str]
+        Archive name of each department code.
+    """
     names = {
         code: f"BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D{code}_{date}"
         for code, date in (w.split(":") for w in _BDALTI_MAINLAND.split())
@@ -276,14 +282,38 @@ class DemData(DataSection):
 
 @dataclass(frozen=True)
 class DemLoaded(Loaded):
-    """A loaded DEM: one raster, its conditioning state and the digest of its file."""
+    """A loaded DEM: one raster, its conditioning state and the digest of its file.
+
+    Parameters
+    ----------
+    state : str, optional
+        `raw`, to be filled and breached by the terrain chain, or `conditioned`, used as it is.
+    sha256 : str | None, optional
+        SHA-256 digest of the DEM file, None when not computed.
+    """
 
     state: str = "raw"
     sha256: str | None = None
 
 
 def _read_raster(path: Path) -> Raster:
-    """The DEM of one file as a `Raster`, no-data as NaN, refused when it declares no CRS."""
+    """The DEM of one file as a `Raster`, no-data as NaN, refused when it declares no CRS.
+
+    Parameters
+    ----------
+    path : Path
+        GeoTIFF or ESRI ASCII grid. From `data.dem._file_at` or `data.dem._ign_hit`.
+
+    Returns
+    -------
+    Raster
+        DEM in m, no-data as NaN.
+
+    Raises
+    ------
+    DataError
+        When the format, the CRS or the grid is refused.
+    """
     import rasterio
 
     if path.suffix.lower() not in (".tif", ".tiff", ".asc"):
@@ -302,7 +332,22 @@ def _read_raster(path: Path) -> Raster:
 
 
 def _loaded(path: Path, state: str, warnings: tuple[str, ...] = ()) -> DemLoaded:
-    """The `DemLoaded` of one processed or user file, with its warnings."""
+    """The `DemLoaded` of one processed or user file, with its warnings.
+
+    Parameters
+    ----------
+    path : Path
+        DEM file, processed or of the user. From `data.dem._file_at` or `data.dem._ign_hit`.
+    state : str
+        `raw` or `conditioned`.
+    warnings : tuple[str, ...], optional
+        Warnings carried by the result. From `data.dem._rge_warnings`.
+
+    Returns
+    -------
+    DemLoaded
+        DEM with its state and digest.
+    """
     return DemLoaded(
         variable="dem",
         rasters=(_read_raster(path),),
@@ -314,7 +359,23 @@ def _loaded(path: Path, state: str, warnings: tuple[str, ...] = ()) -> DemLoaded
 
 
 def _file_at(path: Path) -> Path:
-    """The DEM file a path names, the first one of a folder. Refused (E200) when it is not there."""
+    """The DEM file a path names, the first one of a folder. Refused (E200) when it is not there.
+
+    Parameters
+    ----------
+    path : Path
+        DEM file, or folder that holds one.
+
+    Returns
+    -------
+    Path
+        Absolute path of the file.
+
+    Raises
+    ------
+    DataError
+        When the path does not exist.
+    """
     if not path.exists():
         raise DataError(f"[data.dem] file source path not found: {path}. Check 'path'", code="E200")
     if path.is_dir():
@@ -323,7 +384,22 @@ def _file_at(path: Path) -> Path:
 
 
 def read_file(spec: Any, request: Request, call: Call) -> DemLoaded:
-    """The DEM of `spec.path`, where it lies. A folder gives its first DEM file."""
+    """The DEM of `spec.path`, where it lies. A folder gives its first DEM file.
+
+    Parameters
+    ----------
+    spec : Any
+        Path and state of the DEM, from `[data.dem]`.
+    request : Request
+        Request of the source, not used.
+    call : Call
+        Call of the run, not used.
+
+    Returns
+    -------
+    DemLoaded
+        DEM of the file.
+    """
     return _loaded(_file_at(Path(spec.path)), spec.state)
 
 
@@ -331,6 +407,20 @@ def check_file(spec: DemFile, outlet: tuple[float, float] | None, call: Call) ->
     """Refuse a DEM file that is not there (E200) and an outlet outside it (E201).
 
     Only the header of the file is read, so this is fast on a DEM of any size.
+
+    Parameters
+    ----------
+    spec : DemFile
+        Entry `file` of `[data.dem]`. From `api.verbs.project_of`.
+    outlet : tuple[float, float] | None
+        Outlet (x, y) in the CRS of the DEM, None to check the file only, from `[site]`.
+    call : Call
+        Its bounds and roots resolve and check the path. From `ProjectBase.call`.
+
+    Raises
+    ------
+    DataError
+        When the file is missing or the outlet lies outside it.
     """
     import rasterio
     from rasterio.transform import rowcol
@@ -356,21 +446,71 @@ dem_file = source("dem", "file", kind="files")(read_file)
 
 
 def request_hash(bbox: Sequence[float], departments: Sequence[str] = ()) -> str:
-    """The 8 characters that name a processed raster: the box (2 decimals) and the departments."""
+    """The 8 characters that name a processed raster: the box (2 decimals) and the departments.
+
+    Parameters
+    ----------
+    bbox : Sequence[float]
+        Box (xmin, ymin, xmax, ymax). From `data.france.bbox_2154`.
+    departments : Sequence[str], optional
+        Department codes, empty when they do not name the raster. From
+        `data.dem.bdalti_departments`.
+
+    Returns
+    -------
+    str
+        First 8 hex digits of the MD5.
+    """
     part = "" if not departments else "_" + "_".join(sorted(departments))
     text = f"{bbox[0]:.2f}_{bbox[1]:.2f}_{bbox[2]:.2f}_{bbox[3]:.2f}{part}"
     return hashlib.md5(text.encode()).hexdigest()[:8]
 
 
 def _part(path: Path) -> Path:
-    """The temporary name a file is written under before its rename."""
+    """The temporary name a file is written under before its rename.
+
+    Parameters
+    ----------
+    path : Path
+        Final file. From `data.dem._ign_hit`.
+
+    Returns
+    -------
+    Path
+        Hidden `.part` path beside it.
+    """
     return path.with_name(f".{path.name}.{os.getpid()}.part")
 
 
 def _ign_hit(
     call: Call, spec: Any, folder: Path, name: str, bbox, stem: str, version: str | None = None
 ) -> tuple[Path, cache.Row | None]:
-    """The processed raster of an IGN source and its cache row, None when it is to be built."""
+    """The processed raster of an IGN source and its cache row, None when it is to be built.
+
+    Parameters
+    ----------
+    call : Call
+        Data folder and lockfile of the run.
+    spec : Any
+        Entry of `[data.dem]`, whose `refresh` skips the cache.
+    folder : Path
+        Cache folder of the DEM, `data/dem` under the data root.
+    name : str
+        Name of the source, `bdalti` or `rgealti`.
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154, in m, from `data.france.bbox_2154`.
+    stem : str
+        File name of the processed raster. Set in `data.dem.dem_bdalti` or `data.dem.dem_rgealti`.
+    version : str | None, optional
+        Processing version the raster must have, None for any. From `data.dem._rge_version`.
+
+    Returns
+    -------
+    tif : Path
+        Path of the processed raster.
+    row : cache.Row | None
+        Cache row, or None when the raster is to be built.
+    """
     processed = folder / "processed"
     processed.mkdir(parents=True, exist_ok=True)
     tif = processed / stem
@@ -382,7 +522,23 @@ def _ign_hit(
 
 
 def _record(tif: Path, name: str, bbox, call: Call, source_unit: str, **provenance: Any) -> None:
-    """The sidecar of a processed raster just built."""
+    """The sidecar of a processed raster just built.
+
+    Parameters
+    ----------
+    tif : Path
+        Processed raster just written. From `data.dem._ign_hit`.
+    name : str
+        Name of the source.
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154, in m, from `data.france.bbox_2154`.
+    call : Call
+        Data folder and lockfile of the run.
+    source_unit : str
+        Tag of the product, its resolution and format, written as `source_unit`.
+    **provenance : Any
+        Other values of `data.cache.record`.
+    """
     cache.record(
         call.data_root,
         tif,
@@ -399,8 +555,22 @@ def _record(tif: Path, name: str, bbox, call: Call, source_unit: str, **provenan
 
 
 def bdalti_departments(spec: DemBdAlti, bbox) -> list[str]:
-    """The department codes the BD ALTI is asked for: `departments`, else those of the French
-    `regions`, else those the box (EPSG:2154) meets."""
+    """List the department codes the BD ALTI is asked for.
+
+    The codes of `departments`, else those of the French `regions`, else those the box meets.
+
+    Parameters
+    ----------
+    spec : DemBdAlti
+        Departments, regions and country, from `[data.dem]`.
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154, in m, from `data.france.bbox_2154`.
+
+    Returns
+    -------
+    list[str]
+        Department codes.
+    """
     if spec.departments:
         return sorted({france.department_code(d) for d in spec.departments})
     if spec.regions and spec.country.upper() == "FR":
@@ -415,6 +585,20 @@ def _discover_archive(call: Call, code: str, spec: DemBdAlti) -> str | None:
     Geoplateforme takes them. None means it does not answer, and the caller falls back to the
     static index: a newer edition is found only when the service answers. A frozen run never
     asks the live service.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, addresses and lockfile of the run.
+    code : str
+        Department code. Set in `data.dem._archives_of`.
+    spec : DemBdAlti
+        Entry `bdalti` of `[data.dem]`, whose `crs` filters the service.
+
+    Returns
+    -------
+    str | None
+        Archive name without `.7z`, or None.
     """
     import xml.etree.ElementTree as ET
 
@@ -452,7 +636,29 @@ def _discover_archive(call: Call, code: str, spec: DemBdAlti) -> str | None:
 
 
 def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -> list[Path]:
-    """The archive of each department, discovered at the Geoplateforme, else from the static index."""
+    """The archive of each department, discovered at the Geoplateforme, else from the static index.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, addresses and lockfile of the run.
+    spec : DemBdAlti
+        Entry `bdalti` of `[data.dem]`.
+    codes : Sequence[str]
+        Department codes, from `data.dem.bdalti_departments`.
+    raw : Path
+        Folder of the downloaded archives. Set in `data.dem.dem_bdalti`.
+
+    Returns
+    -------
+    list[Path]
+        Path of each archive.
+
+    Raises
+    ------
+    DataError
+        When a department has no archive.
+    """
     from filelock import FileLock
 
     index = bdalti_archives()
@@ -481,7 +687,27 @@ def _archives_of(call: Call, spec: DemBdAlti, codes: Sequence[str], raw: Path) -
 
 
 def _extract(archive: Path, extracted: Path, force: bool) -> list[Path]:
-    """The ASC files of one archive, extracted once under `extracted`."""
+    """The ASC files of one archive, extracted once under `extracted`.
+
+    Parameters
+    ----------
+    archive : Path
+        `.7z` archive of a department. Set in `data.dem.dem_bdalti`.
+    extracted : Path
+        Folder of the extractions. Set in `data.dem.dem_bdalti`.
+    force : bool
+        Extract again.
+
+    Returns
+    -------
+    list[Path]
+        Paths of the ASC files.
+
+    Raises
+    ------
+    DataError
+        When no 7z extractor is available.
+    """
     from filelock import FileLock
 
     dest = (
@@ -528,7 +754,19 @@ def _extract(archive: Path, extracted: Path, force: bool) -> list[Path]:
 
 
 def _mask_sea(mosaic: np.ndarray) -> np.ndarray:
-    """BD ALTI writes the sea as 0 m: a zero region that touches the edge or no-data is sea."""
+    """BD ALTI writes the sea as 0 m: a zero region that touches the edge or no-data is sea.
+
+    Parameters
+    ----------
+    mosaic : np.ndarray
+        Elevations in m, (bands, rows, columns) of floats, changed in place. Set in
+        `data.dem.dem_bdalti`.
+
+    Returns
+    -------
+    np.ndarray
+        The same array, the sea set to -9999.
+    """
     from scipy import ndimage
 
     for band in mosaic:
@@ -545,7 +783,27 @@ def _mask_sea(mosaic: np.ndarray) -> np.ndarray:
 
 @source("dem", "bdalti", period="refused", selectors=("extent",), license=IGN_LICENSE)
 def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
-    """The BD ALTI 25 m over the box: department archives, extracted, merged, sea masked."""
+    """The BD ALTI 25 m over the box: department archives, extracted, merged, sea masked.
+
+    Parameters
+    ----------
+    spec : DemBdAlti
+        Entry `bdalti` of `[data.dem]`.
+    request : Request
+        Box and CRS asked, and the cache folder.
+    call : Call
+        Bounds, data folder and lockfile of the run.
+
+    Returns
+    -------
+    DemLoaded
+        DEM in EPSG:2154, state `raw`.
+
+    Raises
+    ------
+    DataError
+        When no department, archive or ASC file is found.
+    """
     import rasterio
     from rasterio.merge import merge
 
@@ -605,7 +863,26 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
 
 
 def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float]:
-    """The box grown outward to whole pixels of `res` metres."""
+    """The box grown outward to whole pixels of `res` metres.
+
+    Parameters
+    ----------
+    bbox : Sequence[float]
+        Box (xmin, ymin, xmax, ymax), in m. From `data.france.bbox_2154`.
+    res : float
+        Pixel size in m. Set in `data.dem.dem_rgealti`.
+
+    Returns
+    -------
+    xmin : float
+        West edge, in m.
+    ymin : float
+        South edge, in m.
+    xmax : float
+        East edge, in m.
+    ymax : float
+        North edge, in m.
+    """
     import math
 
     x0, y0, x1, y1 = (float(v) for v in bbox)
@@ -618,7 +895,22 @@ def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float
 
 
 def _tiles(snapped: Sequence[float], res: float, px: int):
-    """The WMS tiles of the snapped box as `(col0, row0, width, height, box)` in EPSG:2154."""
+    """The WMS tiles of the snapped box as `(col0, row0, width, height, box)` in EPSG:2154.
+
+    Parameters
+    ----------
+    snapped : Sequence[float]
+        Box (xmin, ymin, xmax, ymax) on whole pixels, in m, from `data.dem._snap`.
+    res : float
+        Pixel size in m. Set in `data.dem.dem_rgealti`.
+    px : int
+        Longest side of a tile, in pixels. From `NetworkNumbers.tile_pixels`.
+
+    Yields
+    ------
+    tuple
+        Column and row of the first pixel, width, height and box of each tile.
+    """
     rows, cols = round((snapped[3] - snapped[1]) / res), round((snapped[2] - snapped[0]) / res)
     for r0 in range(0, rows, px):
         h = min(px, rows - r0)
@@ -629,7 +921,25 @@ def _tiles(snapped: Sequence[float], res: float, px: int):
 
 
 def _fetch_tile(call: Call, tile: tuple) -> np.ndarray:
-    """One WMS tile as float32, no-data (-99999 and the blend below -9990) as NaN."""
+    """One WMS tile as float32, no-data (-99999 and the blend below -9990) as NaN.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, network numbers and addresses of the request.
+    tile : tuple
+        Tile `(col0, row0, width, height, box)`, from `data.dem._tiles`.
+
+    Returns
+    -------
+    np.ndarray
+        Elevations in m, (rows, columns) float32, NaN on no-data.
+
+    Raises
+    ------
+    DataError
+        When the service fails or answers another or an unreadable grid.
+    """
     from rasterio.errors import RasterioIOError
     from rasterio.io import MemoryFile
 
@@ -680,7 +990,20 @@ def _fetch_tile(call: Call, tile: tuple) -> np.ndarray:
 
 
 def mask_rge_alti(data: np.ndarray, numbers: WaterMaskNumbers = WaterMaskNumbers()) -> np.ndarray:
-    """NaN on no-data, the flat water plateau (-5 m) and the blend of no-data next to them."""
+    """NaN on no-data, the flat water plateau (-5 m) and the blend of no-data next to them.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Elevations of the RGE ALTI in m, NaN on no-data. Set in `data.dem._mask_by_strips`.
+    numbers : WaterMaskNumbers, optional
+        Reach, width and tolerances of the mask, from `[data.dem.water_mask]`.
+
+    Returns
+    -------
+    np.ndarray
+        Masked copy, float32.
+    """
     from scipy import ndimage
 
     values = np.asarray(data, dtype="float32")
@@ -703,6 +1026,29 @@ def _mask_by_strips(
     A pixel is foreign when it is valid and outside `outline`, the French department outlines
     widened by `border.buffer`: there the WMS serves another source, and the pixels are kept as
     the server answered them.
+
+    Parameters
+    ----------
+    raw : rasterio dataset
+        Raster of the tiles, open for reading. Set in `data.dem.dem_rgealti`.
+    dst : rasterio dataset
+        Masked raster, open for writing. Set in `data.dem.dem_rgealti`.
+    snapped : tuple of float
+        Box (xmin, ymin, xmax, ymax) of the raster in EPSG:2154, in m, from `data.dem._snap`.
+    res : float
+        Pixel size in m. Set in `data.dem.dem_rgealti`.
+    outline : shapely geometry, optional
+        French department outlines in EPSG:2154, None to count no foreign pixel. Set in
+        `data.dem.dem_rgealti`.
+    mask : WaterMaskNumbers, optional
+        Numbers of the water mask, from `[data.dem.water_mask]`.
+
+    Returns
+    -------
+    valid_n : int
+        Number of valid pixels.
+    foreign_n : int
+        Number of valid pixels outside the outline.
     """
     from rasterio.features import rasterize
     from rasterio.transform import from_origin
@@ -738,8 +1084,28 @@ def _mask_by_strips(
 def foreign_warning(
     bbox, valid_n: int, foreign_n: int, border: BorderNumbers = BorderNumbers()
 ) -> str | None:
-    """The warning when more than `border.warning_share` of the valid pixels lie outside the
-    French department outlines, where the RGE ALTI layer serves another source."""
+    """Write the warning about pixels outside France.
+
+    It is given when more than `border.warning_share` of the valid pixels lie outside the French
+    department outlines, where the RGE ALTI layer serves another source.
+
+    Parameters
+    ----------
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154, in m, from `data.france.bbox_2154`.
+    valid_n : int
+        Number of valid pixels. From `data.dem._ign_hit` or set in `data.dem.dem_rgealti`.
+    foreign_n : int
+        Number of valid pixels outside the outlines. From `data.dem._ign_hit` or set in
+        `data.dem.dem_rgealti`.
+    border : BorderNumbers, optional
+        Buffer and share of the warning, from `[data.dem.border]`.
+
+    Returns
+    -------
+    str | None
+        The warning, or None.
+    """
     if not valid_n or foreign_n / valid_n <= border.warning_share:
         return None
     return (
@@ -751,7 +1117,20 @@ def foreign_warning(
 
 
 def _rge_version(spec: DemRgeAlti) -> tuple[str, str]:
-    """The processing version of the raster and the suffix of its file name, empty at defaults."""
+    """The processing version of the raster and the suffix of its file name, empty at defaults.
+
+    Parameters
+    ----------
+    spec : DemRgeAlti
+        Entry `rgealti` of `[data.dem]`.
+
+    Returns
+    -------
+    version : str
+        Processing version written in the sidecar.
+    suffix : str
+        Suffix of the file name.
+    """
     if spec.water_mask == WaterMaskNumbers() and spec.border.buffer == BorderNumbers().buffer:
         return RGE_ALTI_PROCESSING_VERSION, ""
     numbers = f"{spec.water_mask.model_dump_json()}{spec.border.buffer}"
@@ -760,14 +1139,50 @@ def _rge_version(spec: DemRgeAlti) -> tuple[str, str]:
 
 
 def _rge_warnings(bbox, drawn: Mapping[str, Any], border: BorderNumbers) -> tuple[str, ...]:
-    """The warnings of an RGE ALTI raster, from the pixel counts its sidecar keeps."""
+    """The warnings of an RGE ALTI raster, from the pixel counts its sidecar keeps.
+
+    Parameters
+    ----------
+    bbox : tuple of float
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154, in m, from `data.france.bbox_2154`.
+    drawn : Mapping[str, Any]
+        Pixel counts of the raster, `valid_pixels` and `outside_france_pixels`. From
+        `data.dem._ign_hit` or set in `data.dem.dem_rgealti`.
+    border : BorderNumbers
+        Buffer and share of the warning, from `[data.dem.border]`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The warnings, empty when there is none.
+    """
     warning = foreign_warning(bbox, drawn["valid_pixels"], drawn["outside_france_pixels"], border)
     return () if warning is None else (warning,)
 
 
 @source("dem", "rgealti", period="refused", selectors=("extent",), license=IGN_LICENSE)
 def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
-    """The RGE ALTI over the box, from WMS tiles. The box grows outward to whole pixels."""
+    """The RGE ALTI over the box, from WMS tiles. The box grows outward to whole pixels.
+
+    Parameters
+    ----------
+    spec : DemRgeAlti
+        Entry `rgealti` of `[data.dem]`.
+    request : Request
+        Box and CRS asked, and the cache folder.
+    call : Call
+        Bounds, data folder and lockfile of the run.
+
+    Returns
+    -------
+    DemLoaded
+        DEM in EPSG:2154, state `raw`.
+
+    Raises
+    ------
+    DataError
+        When the box is empty, too large or outside France, or holds no elevation.
+    """
     import rasterio
     from rasterio.transform import from_origin
     from rasterio.windows import Window

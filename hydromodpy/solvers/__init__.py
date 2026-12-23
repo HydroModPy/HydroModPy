@@ -90,11 +90,24 @@ and `column`; no solver reads them, a rebuild that moves them moves those fields
 class Sim:
     """What every solver returns, one shape for all.
 
-    `native` is the own state of the solver, documented at the top of its module, with
-    no promise from one version to the next. `folder` is where the solver writes its
-    files, moved into the run folder when it is kept. `solver` is the module of the
-    solver once the Sim went through `solve`, its name or its module path before. `applied_forcing` is the
-    file of the forcings a function set during the run (`solvers/forcing.py`), None without one.
+    Parameters
+    ----------
+    model : Model
+        Model the solver runs.
+    options : BaseModel
+        Options of the solver, from the `[solver]` table, or a `[transport.<label>]` one for a
+        transport.
+    call : Call
+        Bounds and observers of the run.
+    solver : ModuleType | str
+        Module of the solver once the Sim went through `solve`, its name or its module path before.
+    native : object
+        Own state of the solver, documented at the top of its module, with no promise from one
+        version to the next.
+    folder : Path | None, optional
+        Folder where the solver writes its files, moved into the run folder when it is kept.
+    applied_forcing : Path | None, optional
+        File of the forcings a function set during the run (`solvers/forcing.py`), None without one.
     """
 
     model: Model
@@ -108,7 +121,23 @@ class Sim:
 
 @dataclass(frozen=True)
 class StepView:
-    """What `on_step` sees at each step or outer iteration of a flow solver."""
+    """What `on_step` sees at each step or outer iteration of a flow solver.
+
+    Parameters
+    ----------
+    time : float
+        Time of the end of the step since the start of the run, in s.
+    dt : float
+        Length of the step, in s.
+    iteration : int
+        Number of the step or of the outer iteration, as the solver counts it.
+    head : np.ndarray
+        Head of each cell, read-only, (nlay, n).
+    residual : np.ndarray | None
+        Residual of the balance of each cell, None when the solver gives none.
+    native : object
+        Object specific to the solver, with no promise across versions.
+    """
 
     time: float  # s since the start of the run, end of the step
     dt: float  # s
@@ -122,10 +151,21 @@ class StepView:
 class Request:
     """One quantity asked of a solver after a run, served by `observe` in one batch.
 
-    `id` keys the answer. `name` is a field or series name (`head`, `discharge`, `stage`,
-    `volume`, a budget term). `support` is `domain`, `cell`, `station`, `lake` or `reach`;
-    `key` names the lake, reach or station, `cell` is (layer, row, col) with row 0 on a
-    mesh without rows. `times` is `"all"`, `"last"` or a tuple of step indices.
+    Parameters
+    ----------
+    id : str
+        Key of the answer.
+    name : str
+        Name of a field or of a series, such as `head`, `discharge`, `stage`, `volume` or a budget
+        term.
+    support : str
+        Where the quantity is read: `domain`, `cell`, `station`, `lake` or `reach`.
+    key : str | None, optional
+        Name of the lake, reach or station, None otherwise.
+    cell : tuple[int, int, int] | None, optional
+        Cell as (layer, row, col), row 0 on a mesh without rows.
+    times : object, optional
+        `"all"`, `"last"` or a tuple of step indices.
     """
 
     id: str
@@ -137,11 +177,22 @@ class Request:
 
 
 def time_limit(options: BaseModel, call: Call) -> float | None:
-    """The seconds one solve may take, None without a limit. `options` are those of the flow solver,
-    which a transport shares.
+    """Give the seconds one solve may take, None without a limit.
 
     The least of the `time_limit` of the options, of the seconds of the call and of what is
     left before its deadline, so a solve never runs past what the call allows.
+
+    Parameters
+    ----------
+    options : BaseModel
+        Options of the flow solver, which a transport shares, from `[solver]`.
+    call : Call
+        Bounds of the run, with its seconds and its deadline. From `Sim.call` or `Sim.native`.
+
+    Returns
+    -------
+    float | None
+        Seconds, None when nothing limits the solve.
     """
     limits = [options.time_limit, call.bounds.seconds]
     if call.deadline is not None:
@@ -169,6 +220,35 @@ def execute(
 
     The binary runs in its own process group, so a stop of the call, the time limit or
     Ctrl-C kills it with its children. `FORT_BUFFERED` is set for the child only.
+
+    Parameters
+    ----------
+    args : list[str]
+        Command line, the path of the binary first.
+    folder : Path
+        Folder the binary runs in.
+    call : Call
+        Stop flag of the run, checked while the binary runs. From `Sim.call` or `Sim.native`.
+    limit_s : float | None
+        Longest time the binary may take, in s, None without a limit, from `solvers.time_limit`.
+    label : str
+        Name of the program in the error messages.
+    last_words : str, optional
+        Text the output must hold, compared in lower case.
+    exit_codes : Mapping[int, str], optional
+        Error code of the exit codes that do not mean E401, no convergence. Set in
+        `solvers.modflow6.run_modflow.binary_steps`.
+
+    Returns
+    -------
+    str
+        Output of the binary, its standard error merged in.
+
+    Raises
+    ------
+    SolverError
+        When the binary is missing or ended by a signal, runs over the time limit or does not end
+        normally.
     """
     import subprocess
 
@@ -227,7 +307,20 @@ def execute(
 
 @contextmanager
 def work_folder(call: Call, name: str) -> Iterator[Path]:
-    """A folder no other run uses, where a build writes; it goes when the build fails."""
+    """A folder no other run uses, where a build writes; it goes when the build fails.
+
+    Parameters
+    ----------
+    call : Call
+        Call of the run, whose `work` folder, else `<root>/.hmp/work`, takes the new one.
+    name : str
+        Name of the folder, inside a new folder of random name.
+
+    Yields
+    ------
+    Path
+        Created folder, removed with its parent when the block fails.
+    """
     base = call.work or Path(call.root) / ".hmp" / "work"
     folder = base / uuid.uuid4().hex[:12] / name
     folder.mkdir(parents=True)
@@ -243,6 +336,19 @@ def bring(files: Iterable[Path], folder: Path) -> None:
 
     A hard link costs no disk, and a head or budget file has several GB on a long run. The
     file is copied when the disk cannot link it.
+
+    Parameters
+    ----------
+    files : Iterable[Path]
+        Files of the finished flow.
+    folder : Path
+        Folder of the transport, which gets a hard link of each file, or a copy. From
+        `solvers.work_folder`.
+
+    Raises
+    ------
+    SolverError
+        When a file of the flow is gone.
     """
     for file in files:
         if not file.is_file():
@@ -258,13 +364,43 @@ def bring(files: Iterable[Path], folder: Path) -> None:
 
 
 def known_solvers(kind: str = "flow"):
-    """The solvers of one kind and the plugins of `hydromodpy.solver` of this kind, frozen."""
+    """The solvers of one kind and the plugins of `hydromodpy.solver` of this kind, frozen.
+
+    Parameters
+    ----------
+    kind : str, optional
+        Kind of the solvers, `"flow"` or `"transport"`.
+
+    Returns
+    -------
+    MappingProxyType
+        Solver modules by name, read-only, plugins included.
+    """
     known = with_plugins("solver", {"flow": SOLVERS, "transport": TRANSPORTS}[kind])
     return MappingProxyType({name: s for name, s in known.items() if s.KIND == kind})
 
 
 def module_of(name: str | ModuleType, known=None) -> ModuleType:
-    """The module of a solver name or module path, or the module itself. A flow by default."""
+    """The module of a solver name or module path, or the module itself. A flow by default.
+
+    Parameters
+    ----------
+    name : str | ModuleType
+        Name or module path of a solver, or the module itself.
+    known : Mapping[str, ModuleType] | None, optional
+        Solvers to look in, by name, None for the flow solvers. Set in `solvers._module_of_sim` or
+        `solvers.solve`.
+
+    Returns
+    -------
+    ModuleType
+        Module of the solver.
+
+    Raises
+    ------
+    KeyError
+        When no known solver has this name.
+    """
     if isinstance(name, ModuleType):
         return name
     known = known_solvers() if known is None else known
@@ -277,20 +413,53 @@ def module_of(name: str | ModuleType, known=None) -> ModuleType:
 
 
 def name_of(module: ModuleType) -> str:
-    """The name a user gives to a solver module, the name of its file when it is not registered."""
+    """The name a user gives to a solver module, the name of its file when it is not registered.
+
+    Parameters
+    ----------
+    module : ModuleType
+        Module of a solver. From `solvers._module_of_sim` or `solvers.module_of`.
+
+    Returns
+    -------
+    str
+        Registered name of the solver, else the name of its module file.
+    """
     known = known_solvers(module.KIND)
     return next((n for n, m in known.items() if m is module), module.__name__.rpartition(".")[2])
 
 
 def _module_of_sim(sim: Sim) -> ModuleType:
-    """The solver of a Sim, a flow or a transport: a Sim built directly holds its module path."""
+    """The solver of a Sim, a flow or a transport: a Sim built directly holds its module path.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built or solved run, of a flow or of a transport.
+
+    Returns
+    -------
+    ModuleType
+        Module of its solver.
+    """
     if isinstance(sim.solver, ModuleType):
         return sim.solver
     return module_of(sim.solver, {**known_solvers(), **known_solvers("transport")})
 
 
 def check(module: ModuleType) -> list[str]:
-    """What a module lacks of the solver contract, one sentence per gap. Empty is good."""
+    """What a module lacks of the solver contract, one sentence per gap. Empty is good.
+
+    Parameters
+    ----------
+    module : ModuleType
+        Module to hold against the solver contract.
+
+    Returns
+    -------
+    list[str]
+        One sentence per gap, empty when the module is complete.
+    """
     problems = [f"no {n}" for n in (*NAMES, *FUNCTIONS) if not hasattr(module, n)]
     if problems:
         return problems
@@ -314,7 +483,14 @@ def check(module: ModuleType) -> list[str]:
 
 
 def check_storage(model: Model) -> None:
-    """Refuse a zero storage in a transient run, on a built Model as on `replace(model, Sy=...)`."""
+    """Refuse a zero storage in a transient run, on a built Model as on `replace(model, Sy=...)`.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, whose `Sy` and `Ss` are checked on its active cells. From
+        `Prepared.model`.
+    """
     active = np.asarray(model.column.idomain) > 0
     require_positive_storage(
         model.Sy, model.Ss, active=active, convertible=active, steady=model.time.steady
@@ -343,6 +519,18 @@ def check_content(model: Model, solver: ModuleType) -> None:
 
     The rules refuse a project that asks for it. This one also holds for a Model a script
     changed or gave to another solver.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run. From `Prepared.model`.
+    solver : ModuleType
+        Module of the flow solver. From `solvers.module_of`.
+
+    Raises
+    ------
+    SolverError
+        When the Model holds a part or a boundary the solver does not read (E407).
     """
     dropped = [
         name for name, uses in CONTENT_TRAITS.items() if name not in solver.SUPPORTS and uses(model)
@@ -358,7 +546,20 @@ def check_content(model: Model, solver: ModuleType) -> None:
 
 
 def check_uptake(model: Model, solver: ModuleType) -> None:
-    """Refuse (E407) an uptake the flow solver would drop: a negative recharge gives one too."""
+    """Refuse (E407) an uptake the flow solver would drop: a negative recharge gives one too.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run. From `Prepared.model`.
+    solver : ModuleType
+        Module of the flow solver. From `solvers.module_of`.
+
+    Raises
+    ------
+    SolverError
+        When the Model asks for evapotranspiration and the solver takes none (E407).
+    """
     asked = model.evaporation is not None and bool(np.any(model.evaporation.rate > 0.0))
     if not asked or "etp" in solver.SUPPORTS:
         return
@@ -374,8 +575,23 @@ def check_uptake(model: Model, solver: ModuleType) -> None:
 def refuse_the_flow(transport: str, requires: tuple, flow: str, writes: tuple[str, ...]) -> None:
     """Refuse (E407) a flow a transport cannot follow: another solver, or a field it lacks.
 
-    `requires` is the REQUIRES of the transport, `flow` the name of the flow solver and
-    `writes` its WRITES.
+    Parameters
+    ----------
+    transport : str
+        Name of the transport. From `solvers.name_of` or set in
+        `solvers.rules.refuse_a_transport_its_flow_does_not_feed`.
+    requires : tuple
+        `REQUIRES` of the transport, pairs `("flow", solver)` or `("field", name)`. From
+        `solvers.known_solvers` or `solvers.module_of`.
+    flow : str
+        Name of the flow solver.
+    writes : tuple[str, ...]
+        `WRITES` of the flow solver. From `solvers.known_solvers` or `solvers.module_of`.
+
+    Raises
+    ------
+    SolverError
+        When the transport follows another solver or reads a field the flow does not compute (E407).
     """
     flows = [name for need, name in requires if need == "flow"]
     if flows and flow not in flows:
@@ -394,7 +610,23 @@ def refuse_the_flow(transport: str, requires: tuple, flow: str, writes: tuple[st
 
 
 def _check_upstream(s: ModuleType, transport: str, upstream: tuple) -> None:
-    """Refuse a transport that does not follow exactly one solved flow it can read."""
+    """Refuse a transport that does not follow exactly one solved flow it can read.
+
+    Parameters
+    ----------
+    s : ModuleType
+        Module of the transport. From `solvers.module_of`.
+    transport : str
+        Name of the transport. From `solvers.name_of`.
+    upstream : tuple
+        Sims the transport follows, one solved flow expected. Set in
+        `pipeline.run._solve_and_record`.
+
+    Raises
+    ------
+    SolverError
+        When there is not exactly one flow, or one the transport cannot follow (E407).
+    """
     if len(upstream) != 1:
         raise SolverError(
             f"the transport {transport} follows one solved flow and got {len(upstream)}, "
@@ -406,7 +638,28 @@ def _check_upstream(s: ModuleType, transport: str, upstream: tuple) -> None:
 
 
 def play(sim: Sim, on_step=None, forcing=None) -> Sim:
-    """Run a built simulation. `forcing` is a function that sets forcings at each step."""
+    """Run a built simulation. `forcing` is a function that sets forcings at each step.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run. Set in `pipeline.run._solve_and_record` or `solvers.solve`.
+    on_step : Callable[[StepView], object] | None, optional
+        Function called with each step as it ends. From `Asked.on_step`.
+    forcing : Callable | None, optional
+        Function that sets the forcings at each step, see `solvers/forcing.py`. From
+        `Asked.forcing`.
+
+    Returns
+    -------
+    Sim
+        Sim the solver returns after the run.
+
+    Raises
+    ------
+    SolverError
+        When a forcing is given to a solver that cannot change one during a run (E407).
+    """
     s = _module_of_sim(sim)
     with doing(sim.call, "solve"):
         if forcing is None:
@@ -440,6 +693,35 @@ def solve(
     `previous` is rerun only with its own options, when the fields that moved are within
     `MUTABLE` once the `LABEL_FIELDS` are left out; the solver's `rerun` refuses (None) any finer case it
     cannot serve, and `solve` builds then.
+
+    Parameters
+    ----------
+    model : Model
+        Model to solve.
+    name : str | ModuleType
+        Name of a solver of `SOLVERS`, or of `TRANSPORTS` with an `upstream`, or a module.
+    options : BaseModel
+        Options of the solver, from `[solver]` or `[transport.<label>]`.
+    call : Call
+        Bounds and observers of the run.
+    upstream : tuple, optional
+        Solved flow a transport follows, `(sim,)`, empty for a flow.
+    previous : Sim | None, optional
+        Sim to run again with its own options when only `MUTABLE` fields moved, `LABEL_FIELDS` left
+        out.
+    on_step : Callable[[StepView], object] | None, optional
+        Function called with each step as it ends.
+    forcing : Callable | None, optional
+        Function that sets the forcings at the start of each step (`solvers/forcing.py`).
+    build_only : bool, optional
+        True to stop after the build, without running.
+    label : str | None, optional
+        Name of the `[transport.<label>]` table, the solute or the particles in the store.
+
+    Returns
+    -------
+    Sim
+        Sim of the run, built only when `build_only`.
     """
     known = known_solvers("transport" if upstream else "flow")
     if not upstream and isinstance(name, str) and name not in known and name in TRANSPORTS:
@@ -472,13 +754,37 @@ def solve(
 
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Hand the results of a run to a store, through the module that built it."""
+    """Hand the results of a run to a store, through the module that built it.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    store : store.Store
+        Store that receives the results.
+    keep : frozenset[str] | None, optional
+        Names of the results to write, None for all.
+    """
     _module_of_sim(sim).read(sim, store, keep)
 
 
 def options_class(kind: str = "flow"):
-    """The type of a [solver] table, or of a [transport.<label>] one: the options of any solver
-    of the kind, picked by the key that names it (`name` for a flow, `solver` for a transport)."""
+    """Give the type of a `[solver]` table or of a `[transport.<label>]` one.
+
+    It is the options of any solver of the kind, picked by the key that names it (`name` for a flow,
+    `solver` for a transport).
+
+    Parameters
+    ----------
+    kind : str, optional
+        Kind of the solvers, `"flow"` or `"transport"`.
+
+    Returns
+    -------
+    type
+        Options class of the only solver, else a union of the classes with this key as
+        discriminator.
+    """
     key = {"flow": "name", "transport": "solver"}[kind]
     classes = tuple(module.Options for module in known_solvers(kind).values())
     return Annotated[Union[classes], Field(discriminator=key)] if len(classes) > 1 else classes[0]  # noqa: UP007

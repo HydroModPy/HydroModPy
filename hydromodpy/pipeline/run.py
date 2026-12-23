@@ -92,7 +92,27 @@ STORAGE_KEYS = {"mantissa_bits"}  # the other keys of [run.storage] change the f
 
 @dataclass(frozen=True)
 class Asked:
-    """What the caller of `run` asked, the same for each window."""
+    """What the caller of `run` asked, the same for each window.
+
+    Parameters
+    ----------
+    model : Model | None
+        Model of the project changed by a script, None to take the one of the project.
+    force : bool
+        True to solve even when a completed run has the same solution.
+    resume : bool
+        True to open the last failed or stopped run of this name again, in the same folder.
+    on_step : Callable[[StepView], None] | None, optional
+        Function that sees each step of the flow as it ends.
+    forcing : Callable | None, optional
+        Function that sets the recharge, the wells or the lake runoff at the start of each step.
+    solved : Sim | None, optional
+        The flow, when it is solved already.
+    facts : Mapping[str, Any], optional
+        Facts added to the ones of the seal.
+    scores : pd.DataFrame | None, optional
+        Rows of the table `metrics`.
+    """
 
     model: Model | None
     force: bool
@@ -106,7 +126,21 @@ class Asked:
 
 @dataclass(frozen=True)
 class Window:
-    """One window of a chain: its rank from 1, its stress periods, and the run it starts from."""
+    """One window of a chain: its rank from 1, its stress periods, and the run it starts from.
+
+    Parameters
+    ----------
+    index : int
+        Rank of the window in its chain, from 1.
+    count : int
+        Number of windows of the chain.
+    periods : slice
+        Stress periods of the window, from `model.periods.windows`.
+    chain : str | None, optional
+        run_id of the first window, None in the first one.
+    previous : Run | None, optional
+        Run the window starts from.
+    """
 
     index: int
     count: int
@@ -130,15 +164,37 @@ def run(
 ) -> Run:
     """Play a project and give its run, under `runs/` of `call.root`.
 
-    A completed run of the project with the same solution is given back, unless `force`.
-    `resume` opens the last failed or stopped run of this name again, in the same folder.
-    `model` is the Model of the project changed by a script: what differs is kept in the run.
-    `on_step` sees each step of the flow as it ends. `forcing` sets the recharge, the wells or the
-    lake runoff at the start of each step (`solvers/forcing.py`), and what it set is kept too.
-    A project cut in windows gives its last window, and `Run.chain` gives them all.
-    `show` draws the steps on the terminal as `hmp run` does. The log `logs/run.log` is always there.
-    `draw=False` leaves the figures of the project to the caller. A delivery that fails is raised
-    at the end; a caller that still has work to do collects it in `undelivered` and raises it.
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to play.
+    call : Call | None, optional
+        Bounds of the run, completed by the project.
+    model : Model | None, optional
+        Model of the project changed by a script: what differs is kept in the run.
+    force : bool, optional
+        Solve even when a completed run of the project has the same solution, which is otherwise
+        given back.
+    resume : bool, optional
+        Open the last failed or stopped run of this name again, in the same folder.
+    on_step : Callable[[StepView], None] | None, optional
+        Function that sees each step of the flow as it ends.
+    forcing : Callable | None, optional
+        Function that sets the recharge, the wells or the lake runoff at the start of each step
+        (`solvers/forcing.py`). What it set is kept in the run.
+    draw : bool, optional
+        False leaves the figures of the project to the caller.
+    show : bool, optional
+        Draw the steps on the terminal as `hmp run` does. The log `logs/run.log` is always there.
+    undelivered : list[Exception] | None, optional
+        List that collects the failed deliveries, for a caller that still has work to do and raises
+        them. None raises the first one at the end.
+
+    Returns
+    -------
+    Run
+        Run of the project, under `runs/` of `call.root`. A project cut in windows gives its last
+        window, and `Run.chain` gives them all.
     """
     call = shared_time(project.call(call, show=show))
     asked = Asked(model, force, resume, on_step, forcing)
@@ -178,6 +234,28 @@ def record_solved(
     Everything but the solve is the one of `run`: the claim, the key, the results, the transports,
     the seal. The caller draws the figures. `facts` go in the seal and `scores` in the table `metrics`. Without `solved`, the flow
     is solved.
+
+    Parameters
+    ----------
+    prepared : Prepared
+        Project with its built Model. From `pipeline.prepare.prepare_model` or set in
+        `pipeline.trial.record_trial`.
+    solved : Sim | None
+        The flow already solved, None to solve it here. Set in `pipeline.trial.record_trial`.
+    facts : Mapping[str, Any]
+        Facts that go in the seal.
+    scores : pd.DataFrame | None, optional
+        Rows of the table `metrics`. From `calibration.targets.score_rows`.
+    force : bool, optional
+        Solve even when a completed run has the same solution.
+    undelivered : list[Exception] | None, optional
+        List that collects the failed deliveries. None raises the first one. Set in
+        `pipeline.calibrate.promote`.
+
+    Returns
+    -------
+    Run
+        Sealed run.
     """
     project = prepared.project
     asked = Asked(None, force, resume=False, solved=solved, facts=facts, scores=scores)
@@ -191,7 +269,16 @@ def record_solved(
 
 
 def _hand_over(failed: list[Exception], to: list[Exception] | None) -> None:
-    """Give the failed deliveries to the caller that collects them, else raise the first one."""
+    """Give the failed deliveries to the caller that collects them, else raise the first one.
+
+    Parameters
+    ----------
+    failed : list[Exception]
+        Errors of the deliveries that failed. Set in `pipeline.run.record_solved` or
+        `pipeline.run.run`.
+    to : list[Exception] | None
+        List of the caller that collects them, None to raise the first one.
+    """
     if to is not None:
         to.extend(failed)
     elif failed:
@@ -199,14 +286,47 @@ def _hand_over(failed: list[Exception], to: list[Exception] | None) -> None:
 
 
 def shared_time(call: Call) -> Call:
-    """The call with an end: the site, the data and every solve of the run share its seconds."""
+    """The call with an end: the site, the data and every solve of the run share its seconds.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds of the run, whose seconds start to count here. From `ProjectBase.call`.
+
+    Returns
+    -------
+    Call
+        Call with a deadline when its bounds give seconds, else unchanged.
+    """
     if call.bounds.seconds is None or call.deadline is not None:
         return call
     return dataclasses.replace(call, deadline=time.monotonic() + call.bounds.seconds)
 
 
 def _play_windows(project: ProjectBase, call: Call, asked: Asked) -> Run:
-    """The windows of a chain, one after the other. A completed one is not solved again."""
+    """The windows of a chain, one after the other. A completed one is not solved again.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project cut in windows by [run] chunk.
+    call : Call
+        Bounds of the run. Set in `pipeline.run.run`.
+    asked : Asked
+        What the caller of `run` asked, the same for each window. Set in `pipeline.run.run`.
+
+    Returns
+    -------
+    Run
+        Run of the last window.
+
+    Raises
+    ------
+    PipelineError
+        When resume is asked and no window failed or was stopped.
+    SolverError
+        When a forcing function is given.
+    """
     if asked.forcing is not None:
         raise SolverError(
             "a forcing function counts its time from the start of the run, which a run in windows "
@@ -233,7 +353,27 @@ def _play_windows(project: ProjectBase, call: Call, asked: Asked) -> Run:
 def play_window(
     project: ProjectBase, call: Call, index: int, model: Model | None, previous: Run | None
 ) -> Run:
-    """One window of a chain alone, under the name of the project, from the run before it."""
+    """One window of a chain alone, under the name of the project, from the run before it.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project cut in windows by [run] chunk. Set in `pipeline.replay.replay`.
+    call : Call
+        Bounds of the run. Set in `pipeline.replay.replay`.
+    index : int
+        Rank of the window in its chain, from 1. From `Run.provenance`.
+    model : Model | None
+        Model of the project changed by a script, None to take the one of the project, from
+        `runs.identity.edited` in a replay.
+    previous : Run | None
+        Run the window starts from, None for the first window, from `pipeline.replay.before`.
+
+    Returns
+    -------
+    Run
+        Run of the window.
+    """
     cuts = windows(time_of(project.run), project.run.chunk)
     chain = None if previous is None else previous.provenance()["chain"]["id"]
     window = Window(index, len(cuts), cuts[index - 1], chain, previous)
@@ -249,7 +389,31 @@ def _play(
     window: Window | None = None,
     prepared: Prepared | None = None,
 ) -> tuple[Run, Prepared]:
-    """One run folder, from its claim to its seal. Give the run, and what was prepared."""
+    """One run folder, from its claim to its seal. Give the run, and what was prepared.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to play.
+    call : Call
+        Bounds of the run.
+    asked : Asked
+        What the caller of `run` asked, the same for each window.
+    name : str
+        Name of the run folder.
+    window : Window | None, optional
+        Window to solve, None for a run in one piece. Set in `pipeline.run._play_windows` or
+        `pipeline.run.play_window`.
+    prepared : Prepared | None, optional
+        Steps already played, None to play them.
+
+    Returns
+    -------
+    done : Run
+        Run of the folder, or the completed run with the same solution.
+    prepared : Prepared
+        What was prepared.
+    """
     root = Path(call.root)
     folder = reopen(root, name) if asked.resume else open_run(root, name)
     try:
@@ -273,7 +437,31 @@ def _fill(
     window: Window | None,
     prepared: Prepared | None,
 ) -> tuple[Run, Prepared]:
-    """The work of `_play` in the folder it claimed."""
+    """The work of `_play` in the folder it claimed.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder claimed for this run, from `runs.folder.open_run` or `runs.folder.reopen`.
+    project : ProjectBase
+        Project to play.
+    call : Call
+        Bounds of the run. Set in `pipeline.run._play`.
+    asked : Asked
+        What the caller of `run` asked, the same for each window.
+    window : Window | None
+        Window to solve, None for a run in one piece. Set in `pipeline.run._play_windows` or
+        `pipeline.run.play_window`.
+    prepared : Prepared | None
+        Steps already played, None to play them.
+
+    Returns
+    -------
+    done : Run
+        Run of the folder, or the completed run with the same solution.
+    prepared : Prepared
+        What was prepared.
+    """
     call = dataclasses.replace(
         call,
         stop_flag=call.stop_flag or stop_flag_of(folder.path),
@@ -337,7 +525,23 @@ def _fill(
 
 
 def model_to_solve(prepared: Prepared, asked: Asked, window: Window | None) -> Model:
-    """The Model of the project, or the one of the script, cut to the window it is solved on."""
+    """The Model of the project, or the one of the script, cut to the window it is solved on.
+
+    Parameters
+    ----------
+    prepared : Prepared
+        Project with its built Model. Set in `pipeline.run._fill`.
+    asked : Asked
+        What the caller of `run` asked, the same for each window.
+    window : Window | None
+        Window to solve, None for a run in one piece. Set in `pipeline.run._play_windows` or
+        `pipeline.run.play_window`.
+
+    Returns
+    -------
+    Model
+        Model to solve. A window after the first starts from the last state of the run before.
+    """
     model = asked.model if asked.model is not None else prepared.model
     if window is None:
         return model
@@ -353,7 +557,23 @@ def model_to_solve(prepared: Prepared, asked: Asked, window: Window | None) -> M
 
 @dataclass(frozen=True)
 class Identity:
-    """What the solution of a run depends on, gathered once its inputs are known."""
+    """What the solution of a run depends on, gathered once its inputs are known.
+
+    Parameters
+    ----------
+    options : dict
+        SI values of the sections that move a number.
+    inputs : list[dict]
+        Path, size and SHA-256 of each input file, from `runs.identity.input_rows`.
+    binaries : tuple[Path, ...]
+        Paths of the programs and libraries the solvers run.
+    parents : list[dict]
+        Runs this one starts from, from `pipeline.run.parent_row`.
+    chain : dict | None, optional
+        run_id of the first window, rank and number of windows, None for a run in one piece.
+    edits : Edits | None, optional
+        What a script changed in the Model, None when nothing changed.
+    """
 
     options: dict
     inputs: list[dict]
@@ -364,7 +584,20 @@ class Identity:
 
     @classmethod
     def of(cls, prepared: Prepared, window: Window | None = None) -> Identity:
-        """The options, the files, the solvers and the parent runs of a prepared project."""
+        """The options, the files, the solvers and the parent runs of a prepared project.
+
+        Parameters
+        ----------
+        prepared : Prepared
+            Project whose inputs are known.
+        window : Window | None, optional
+            Window to solve, None for a run in one piece.
+
+        Returns
+        -------
+        Identity
+            Identity of the solution.
+        """
         project, root = prepared.project, Path(prepared.call.root)
         options = {name: _dump(getattr(project, name)) for name in SOLUTION_SECTIONS}
         options["data"].pop("folder")  # where the files sit changes no number, their bytes do
@@ -390,12 +623,28 @@ class Identity:
         )
 
     def key(self) -> str:
-        """The solution key."""
+        """The solution key.
+
+        Returns
+        -------
+        str
+            Digest of the options, the inputs, the binaries, the parents and the edits.
+        """
         edits = None if self.edits is None else self.edits.digest
         return solution_key(self.options, self.inputs, self.binaries, self.parents, edits)
 
     def write(self, folder: RunFolder, prepared: Prepared, *, forced: bool) -> None:
-        """provenance.json, before the solve, so a run that fails says what it was made of."""
+        """provenance.json, before the solve, so a run that fails says what it was made of.
+
+        Parameters
+        ----------
+        folder : RunFolder
+            Run folder claimed for this solution.
+        prepared : Prepared
+            Project with its built Model.
+        forced : bool
+            True when a forcing function sets the run.
+        """
         lost = self.edits.lost if self.edits is not None else ()
         why = f"a script changed {', '.join(lost)}" if lost else None
         project, step = prepared.project, prepared.step
@@ -419,13 +668,41 @@ class Identity:
 
 
 def binaries_of(module: ModuleType) -> list[str]:
-    """The file names of the programs and the libraries a solver runs."""
+    """The file names of the programs and the libraries a solver runs.
+
+    Parameters
+    ----------
+    module : ModuleType
+        Solver module, which lists its programs in `BINARIES`. Set in `pipeline.run.Identity.of`.
+
+    Returns
+    -------
+    list[str]
+        File names, with the form of the platform.
+    """
     return [binary_name(b, library=b.startswith("lib")) for b in getattr(module, "BINARIES", ())]
 
 
 def parents_named(project: ProjectBase, root: Path, *, start: bool = True) -> list[dict]:
-    """The runs a project names: the one of its start state, with `start`, and the ones that
-    refine its mesh."""
+    """Give the rows of the runs a project names.
+
+    The run of its start state is taken with `start`, and the ones that refine its mesh always.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project whose [model.initial] run and [[mesh.zones]] run are read. From `Prepared.project`
+        or set in `pipeline.calibrate._asked`.
+    root : Path
+        Root of the project, which holds `runs/`. From `Call.root`.
+    start : bool, optional
+        True to take the run of the start state. Set in `pipeline.run.Identity.of`.
+
+    Returns
+    -------
+    list[dict]
+        One row per parent run.
+    """
     parents = []
     if start and project.model.initial.run is not None:
         parents.append(parent_row(run_named(project.model.initial.run, root)))
@@ -436,20 +713,55 @@ def parents_named(project: ProjectBase, root: Path, *, start: bool = True) -> li
 
 
 def parent_row(parent: Run) -> dict:
-    """A run another one starts from: its place, its id, and the digest of its seal."""
+    """A run another one starts from: its place, its id, and the digest of its seal.
+
+    Parameters
+    ----------
+    parent : Run
+        Completed run another one starts from.
+
+    Returns
+    -------
+    dict
+        Its name, its run_id and the digest of its seal.
+    """
     seal_of = refuse_unfinished(parent).path / "manifest.json"
     return {"run": parent.name, "run_id": parent.run_id, "seal": sha256_file(seal_of)}
 
 
 def _dump(section: object) -> object:
-    """The SI values of a section, in the types of JSON."""
+    """The SI values of a section, in the types of JSON.
+
+    Parameters
+    ----------
+    section : object
+        Options of one section, or a dict of them. Set in `pipeline.run.Identity.of`.
+
+    Returns
+    -------
+    object
+        SI values in the types of JSON.
+    """
     if isinstance(section, dict):
         return {name: _dump(value) for name, value in section.items()}
     return section.model_dump(mode="json")
 
 
 def _with_licences(inputs: list[dict], step: DataStep) -> list[dict]:
-    """The input rows, with the source and the licence of the ones a data source brought."""
+    """The input rows, with the source and the licence of the ones a data source brought.
+
+    Parameters
+    ----------
+    inputs : list[dict]
+        Input rows, from `runs.identity.input_rows`.
+    step : DataStep
+        Loaded data of the run, from `pipeline.data.data_of`.
+
+    Returns
+    -------
+    list[dict]
+        Rows with the source and the licence of the files a data source brought.
+    """
     known = {
         entry.sha256: {"source": entry.source, "license": entry.license}
         for loaded in step.loaded.values()
@@ -462,7 +774,23 @@ def _with_licences(inputs: list[dict], step: DataStep) -> list[dict]:
 
 
 def _time_left(call: Call) -> Call:
-    """The call with the seconds the run has left, for one more solve."""
+    """The call with the seconds the run has left, for one more solve.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds of the run, with its deadline. From `Prepared.call`.
+
+    Returns
+    -------
+    Call
+        Call whose seconds are the ones left before the deadline.
+
+    Raises
+    ------
+    SolverError
+        When the run used all its seconds.
+    """
     if call.deadline is None:
         return call
     left = call.deadline - time.monotonic()
@@ -477,6 +805,18 @@ def _solve_and_record(folder: RunFolder, prepared: Prepared, works: list, asked:
     """Solve the flow then its transports, and write their results in the folder.
 
     `works` receives each work folder before its solver starts, so a failure keeps the files.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder claimed for this run, from `runs.folder.open_run` or `runs.folder.reopen`.
+    prepared : Prepared
+        Project with the Model to solve. Set in `pipeline.run._fill`.
+    works : list
+        List that receives each work folder with its transport label before its solver starts, so a
+        failure keeps the files. Set in `pipeline.run._fill`.
+    asked : Asked
+        What the caller of `run` asked, the same for each window.
     """
     project, call, model = prepared.project, prepared.call, prepared.model
     solver, options = solver_of(project)

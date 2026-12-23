@@ -39,7 +39,27 @@ SIGNATURE_KEYS = frozenset({"x-amz-signature", "signature", "token", "sig"})
 
 @dataclass(frozen=True)
 class Fetched:
-    """A downloaded file: where it is, its digest and what the server said about it."""
+    """A downloaded file: where it is, its digest and what the server said about it.
+
+    Parameters
+    ----------
+    path : Path
+        File written.
+    sha256 : str
+        SHA-256 digest of the file.
+    size : int
+        Size of the file, in bytes.
+    final_url : str
+        Address after the redirects.
+    etag : str | None, optional
+        HTTP ETag, None when the server gives none.
+    last_modified : str | None, optional
+        HTTP Last-Modified, None when the server gives none.
+    content_type : str | None, optional
+        HTTP Content-Type, None when the server gives none.
+    filename : str | None, optional
+        File name of `Content-Disposition`, None when there is none.
+    """
 
     path: Path
     sha256: str
@@ -53,7 +73,19 @@ class Fetched:
 
 @dataclass(frozen=True)
 class Resolved:
-    """The final URL of a redirect chain and the headers of its last answer."""
+    """The final URL of a redirect chain and the headers of its last answer.
+
+    Parameters
+    ----------
+    url : str
+        Address after the redirects.
+    etag : str | None, optional
+        Last HTTP ETag of the chain, None when there is none.
+    last_modified : str | None, optional
+        Last HTTP Last-Modified of the chain, None when there is none.
+    content_length : int | None, optional
+        Size announced by the server in bytes, None when there is none.
+    """
 
     url: str
     etag: str | None = None
@@ -62,6 +94,22 @@ class Resolved:
 
 
 def _refuse_host(call: Call, host: str, why: str) -> None:
+    """Refuse a host the bounds of the call do not allow.
+
+    Parameters
+    ----------
+    call : Call
+        Its bounds list the allowed hosts.
+    host : str
+        Host name. Set in `data.http.guard_url`.
+    why : str
+        What asks for the host, for the message. Set in `data.http.guard_url`.
+
+    Raises
+    ------
+    ConfigError
+        When the host is not allowed.
+    """
     try:
         require_host(call.bounds, host, why)
     except OutOfBounds as error:
@@ -69,7 +117,26 @@ def _refuse_host(call: Call, host: str, why: str) -> None:
 
 
 def guard_host(call: Call, host: str, *, what: str, resolve_dns: bool = True) -> None:
-    """Refuse a host the bounds do not allow, and a non-public address nobody named."""
+    """Refuse a host the bounds do not allow, and a non-public address nobody named.
+
+    Parameters
+    ----------
+    call : Call
+        Its bounds list the allowed hosts.
+    host : str
+        Host name. Set in `data.http.guard_url`.
+    what : str
+        What asks for the host, for the messages. Set in `data.http.guard_url`.
+    resolve_dns : bool, optional
+        Also resolve the host and check its addresses.
+
+    Raises
+    ------
+    ConfigError
+        When the host is empty, not allowed, or a non-public address the bounds do not name.
+    DataError
+        When the host cannot be resolved.
+    """
     if not host:
         raise ConfigError(f"{what} names no host. Give a full URL", code="E107")
     if call.bounds.hosts is not None:
@@ -106,7 +173,26 @@ def guard_url(
     resolve_dns: bool = True,
     check_signatures: bool = True,
 ) -> None:
-    """Check a URL: https (http only with a pinned sha256), no credentials, no signature."""
+    """Check a URL: https (http only with a pinned sha256), no credentials, no signature.
+
+    Parameters
+    ----------
+    call : Call
+        Its bounds list the allowed hosts.
+    url : str
+        Address to check.
+    pinned : bool, optional
+        The file has a pinned SHA-256, which allows http.
+    resolve_dns : bool, optional
+        Also resolve the host and check its addresses.
+    check_signatures : bool, optional
+        Refuse a query key of `SIGNATURE_KEYS`.
+
+    Raises
+    ------
+    ConfigError
+        When the scheme, the credentials, a signature or the host is refused.
+    """
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in ("https", "http"):
@@ -373,18 +459,57 @@ class NetworkNumbers(Numbers):
 
 
 def network_of(call: Call) -> NetworkNumbers:
-    """[data.network] of the run, its defaults for a call a script made."""
+    """[data.network] of the run, its defaults for a call a script made.
+
+    Parameters
+    ----------
+    call : Call
+        Call of the run, whose `network` holds [data.network].
+
+    Returns
+    -------
+    NetworkNumbers
+        Numbers and addresses of the network.
+    """
     return NetworkNumbers() if call.network is None else call.network
 
 
 def _time_limit(call: Call, asked: float) -> float:
-    """The wait for one request: the one asked, never past the one of the call."""
+    """The wait for one request: the one asked, never past the one of the call.
+
+    Parameters
+    ----------
+    call : Call
+        Its bounds give the longest wait.
+    asked : float
+        Wait asked for one request, in s. Set in `data.http._send`.
+
+    Returns
+    -------
+    float
+        The smaller of the two, in s.
+    """
     limit = call.bounds.timeout_s
     return asked if limit is None else min(asked, limit)
 
 
 def _delay(attempt: int, retry_after: str | None, network: NetworkNumbers) -> float:
-    """The wait before the next try: the one the server asked, else an exponential backoff."""
+    """The wait before the next try: the one the server asked, else an exponential backoff.
+
+    Parameters
+    ----------
+    attempt : int
+        Number of the failed try, from 0. Set in `data.http._once`.
+    retry_after : str | None
+        HTTP Retry-After, seconds or a date, None when absent. Set in `data.http._once`.
+    network : NetworkNumbers
+        Wait numbers, from `data.http.network_of`.
+
+    Returns
+    -------
+    float
+        Wait in s.
+    """
     if retry_after:
         text = retry_after.strip()
         try:
@@ -402,6 +527,13 @@ def _delay(attempt: int, retry_after: str | None, network: NetworkNumbers) -> fl
 
 
 def _session() -> Any:
+    """Open a session that ignores the environment.
+
+    Returns
+    -------
+    Any
+        A `requests.Session`.
+    """
     import requests
 
     session = requests.Session()
@@ -410,7 +542,31 @@ def _session() -> Any:
 
 
 def _once(session: Any, call: Call, method: str, url: str, kw: dict):
-    """One request with its retries, each after a longer wait."""
+    """One request with its retries, each after a longer wait.
+
+    Parameters
+    ----------
+    session : Any
+        Session of the requests, from `data.http._session`.
+    call : Call
+        Its network numbers give the retries.
+    method : str
+        HTTP method.
+    url : str
+        Address asked. Set in `data.http._send`.
+    kw : dict
+        Keyword arguments of the request.
+
+    Returns
+    -------
+    requests.Response
+        Answer, redirects not followed.
+
+    Raises
+    ------
+    DataError
+        When the request still fails after the retries.
+    """
     import requests
 
     network = network_of(call)
@@ -451,6 +607,38 @@ def _send(
     """Send a request, following redirects by hand with the guards of every hop.
 
     `redirected` says that a server gave this URL: it may then carry the signature of a store.
+
+    Parameters
+    ----------
+    session : Any
+        Session of the requests, from `data.http._session`.
+    call : Call
+        Bounds and network numbers of the requests.
+    method : str
+        HTTP method.
+    url : str
+        Address asked.
+    pinned : bool, optional
+        The file has a pinned SHA-256, which allows http. Set in `data.http.download`.
+    follow : bool, optional
+        Follow the redirects.
+    redirected : bool, optional
+        A server gave this URL, so it may carry a signature. Set in `data.http.download` or
+        `data.http.resolve`.
+    timeout : float | None, optional
+        Wait asked in s, None for `answer_time_limit`.
+    **kw : Any
+        Keyword arguments of the request.
+
+    Returns
+    -------
+    requests.Response
+        Answer of the last hop.
+
+    Raises
+    ------
+    DataError
+        When the request fails or redirects too many times.
     """
     guard_url(call, url, pinned=pinned, check_signatures=not redirected)
     network = network_of(call)
@@ -482,7 +670,26 @@ def get(
     headers: dict[str, str] | None = None,
     timeout: float | None = None,
 ):
-    """GET a URL and return the response, whatever its status, with its body read."""
+    """GET a URL and return the response, whatever its status, with its body read.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the request.
+    url : str
+        Address asked.
+    params : dict[str, Any] | None, optional
+        Query parameters.
+    headers : dict[str, str] | None, optional
+        HTTP headers.
+    timeout : float | None, optional
+        Wait asked in s, None for `answer_time_limit`.
+
+    Returns
+    -------
+    requests.Response
+        Answer with its body.
+    """
     session = _session()
     try:
         return _send(
@@ -499,6 +706,31 @@ def get(
 
 
 def _json(session: Any, call: Call, url: str, params, timeout):
+    """GET a JSON document in an open session.
+
+    Parameters
+    ----------
+    session : Any
+        Session of the requests, from `data.http._session`.
+    call : Call
+        Bounds and network numbers of the request.
+    url : str
+        Address asked.
+    params : dict
+        Query parameters, None for none.
+    timeout : float
+        Wait asked in s, None for `answer_time_limit`.
+
+    Returns
+    -------
+    object
+        Decoded document, or None on a 404.
+
+    Raises
+    ------
+    DataError
+        When the status is 400 or more, or the body is no JSON.
+    """
     import requests
 
     resp = _send(session, call, "GET", url, params=params, timeout=timeout)
@@ -526,7 +758,29 @@ def get_json(
     *,
     timeout: float | None = None,
 ):
-    """GET a JSON document. None on a 404 and only on a 404: any other failure raises E204."""
+    """GET a JSON document. None on a 404 and only on a 404: any other failure raises E204.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the request.
+    url : str
+        Address asked.
+    params : dict[str, Any] | None, optional
+        Query parameters.
+    timeout : float | None, optional
+        Wait asked in s, None for `answer_time_limit`.
+
+    Returns
+    -------
+    object
+        Decoded document, or None.
+
+    Raises
+    ------
+    DataError
+        When the request fails for another reason than a 404.
+    """
     session = _session()
     try:
         return _json(session, call, url, params, timeout)
@@ -548,7 +802,30 @@ def pages(
     count_key: str = "count",
     timeout: float | None = None,
 ) -> list[dict]:
-    """Collect every record of a paged JSON endpoint (`size` and `page` from 1, ONDE style)."""
+    """Collect every record of a paged JSON endpoint (`size` and `page` from 1, ONDE style).
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the requests.
+    url : str
+        Address of the endpoint. Set in `data.stations._onde_series`.
+    params : dict[str, Any] | None, optional
+        Query parameters, without `size` and `page`. Set in `data.stations._onde_series`.
+    size : int | None, optional
+        Records per page, None for `page_records`.
+    data_key : str, optional
+        Key of the records in an answer.
+    count_key : str, optional
+        Key of the total number of records.
+    timeout : float | None, optional
+        Wait asked in s, None for `answer_time_limit`.
+
+    Returns
+    -------
+    list[dict]
+        Records of all the pages.
+    """
     size = network_of(call).page_records if size is None else size
     query = {**(params or {}), "size": size, "page": 1}
     records: list[dict] = []
@@ -570,6 +847,18 @@ def pages(
 
 
 def _disposition_name(header: str | None) -> str | None:
+    """Read the file name of a `Content-Disposition` header.
+
+    Parameters
+    ----------
+    header : str | None
+        Value of the header, or None. Set in `data.http.download`.
+
+    Returns
+    -------
+    str | None
+        File name without folders, or None.
+    """
     if not header:
         return None
     message = email.message.Message()
@@ -579,7 +868,27 @@ def _disposition_name(header: str | None) -> str | None:
 
 
 def resolve(call: Call, url: str, *, pinned: bool = False) -> Resolved:
-    """Follow the redirects of a HEAD request, the guards at every hop, and keep its headers."""
+    """Follow the redirects of a HEAD request, the guards at every hop, and keep its headers.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the requests.
+    url : str
+        Address to follow.
+    pinned : bool, optional
+        The file has a pinned SHA-256, which allows http. Set in `data.http.download`.
+
+    Returns
+    -------
+    Resolved
+        Final address and its headers.
+
+    Raises
+    ------
+    DataError
+        When there are too many redirects.
+    """
     session = _session()
     try:
         guard_url(call, url, pinned=pinned)
@@ -615,7 +924,29 @@ def resolve(call: Call, url: str, *, pinned: bool = False) -> Resolved:
 
 
 def download(call: Call, url: str, path: Path | str, sha256: str | None = None) -> Fetched:
-    """Download a URL to `path`: atomic, under the byte ceiling, and checked against `sha256`."""
+    """Download a URL to `path`: atomic, under the byte ceiling, and checked against `sha256`.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the download.
+    url : str
+        Address of the file.
+    path : Path | str
+        File to write.
+    sha256 : str | None, optional
+        Expected digest, None for no check.
+
+    Returns
+    -------
+    Fetched
+        File written and what the server said.
+
+    Raises
+    ------
+    DataError
+        When the transfer fails or the digest differs.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     final = resolve(call, url, pinned=bool(sha256))

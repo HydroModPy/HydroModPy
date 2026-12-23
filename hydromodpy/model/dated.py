@@ -49,6 +49,31 @@ def period_values(
     """One SI value of ``series`` per period, float64 ``(nper,)``.
 
     ``kind`` is the quantity (`discharge`, `velocity`, `length`), ``label`` the key a refusal names.
+
+    Parameters
+    ----------
+    series : Series
+        Quantity as written in the project.
+    time : TimeAxis
+        Stress periods of the run.
+    kind : str
+        Physical kind of the quantity, `discharge`, `velocity`, `length`, `diffusivity`.
+    folder : Path
+        Folder that a record path is relative to.
+    coverage_policy : str, optional
+        What to do when a record does not cover a period, `refuse`, `ignore`, or else warn.
+    label : str, optional
+        Key named in a refusal.
+
+    Returns
+    -------
+    np.ndarray
+        One SI value per period, (nper,).
+
+    Raises
+    ------
+    ConfigError
+        When the series cannot be read on the periods (E101).
     """
     try:
         raw = _raw_values(series, time, Path(folder), coverage_policy, label, kind)
@@ -58,7 +83,24 @@ def period_values(
 
 
 def _slice_axis(time: TimeAxis, first: int, stop: int) -> TimeAxis:
-    """The sub-axis of ``time`` holding periods ``first`` to ``stop - 1``."""
+    """The sub-axis of ``time`` holding periods ``first`` to ``stop - 1``.
+
+    Parameters
+    ----------
+    time : TimeAxis
+        Stress periods of the run.
+    first : int
+        Index of the first period kept. Set in `model.dated._check_coverage` or
+        `model.dated._piece_values`.
+    stop : int
+        Index after the last period kept. Set in `model.dated._check_coverage` or
+        `model.dated._piece_values`.
+
+    Returns
+    -------
+    TimeAxis
+        Axis of the kept periods.
+    """
     return TimeAxis(
         start=starts(time)[first],
         ends=time.ends[first:stop],
@@ -69,7 +111,27 @@ def _slice_axis(time: TimeAxis, first: int, stop: int) -> TimeAxis:
 
 
 def _read_csv(series: _Values, folder: Path, label: str):
-    """The CSV record of ``series`` as a sorted pandas Series of floats."""
+    """The CSV record of ``series`` as a sorted pandas Series of floats.
+
+    Parameters
+    ----------
+    series : _Values
+        Series with a `path`, from the project.
+    folder : Path
+        Folder that the record path is relative to.
+    label : str
+        Key named in a refusal.
+
+    Returns
+    -------
+    pd.Series
+        Values indexed by date in the unit of the series, duplicates averaged.
+
+    Raises
+    ------
+    ConfigError
+        When the file, a column, a number or the dates are missing (E101).
+    """
     import pandas as pd
 
     path = folder / series.path
@@ -99,7 +161,24 @@ def _read_csv(series: _Values, folder: Path, label: str):
 
 
 def _check_coverage(time: TimeAxis, stamps, policy: str, label: str) -> None:
-    """Refuse (or warn on) stress periods the record does not cover, per ``policy``."""
+    """Refuse (or warn on) stress periods the record does not cover, per ``policy``.
+
+    Parameters
+    ----------
+    time : TimeAxis
+        Stress periods of the run.
+    stamps : pd.DatetimeIndex
+        Dates of the record, from `model.dated._read_csv`.
+    policy : str
+        What to do on an uncovered period, `refuse`, `ignore`, or else warn.
+    label : str
+        Key named in a refusal.
+
+    Raises
+    ------
+    ConfigError
+        When a period is not covered and the policy is `refuse` (E101).
+    """
     if policy == "ignore" or covers(time, stamps):
         return
     bad = [i for i in range(time.ends.size) if not covers(_slice_axis(time, i, i + 1), stamps)]
@@ -117,7 +196,31 @@ def _check_coverage(time: TimeAxis, stamps, policy: str, label: str) -> None:
 
 
 def _record_values(series: _Values, time: TimeAxis, folder: Path, policy: str, label: str):
-    """A record on the periods: its mean, which keeps the volume, or its last sample."""
+    """A record on the periods: its mean, which keeps the volume, or its last sample.
+
+    Parameters
+    ----------
+    series : _Values
+        Series with a `path`, from the project.
+    time : TimeAxis
+        Stress periods of the run.
+    folder : Path
+        Folder that the record path is relative to.
+    policy : str
+        What to do on an uncovered period with `on_period = "mean"`.
+    label : str
+        Key named in a refusal.
+
+    Returns
+    -------
+    np.ndarray
+        One value per period in the unit of the series.
+
+    Raises
+    ------
+    ConfigError
+        When the record is unreadable, does not cover a period, or starts too late (E101).
+    """
     record = _read_csv(series, folder, label)
     stamps, values = record.index, record.to_numpy(dtype=float)
     if series.on_period == "mean":
@@ -135,7 +238,20 @@ def _record_values(series: _Values, time: TimeAxis, folder: Path, policy: str, l
 
 
 def _yearly_values(series: _Values, time: TimeAxis) -> np.ndarray:
-    """The mean, for each period, of the months it touches."""
+    """The mean, for each period, of the months it touches.
+
+    Parameters
+    ----------
+    series : _Values
+        Series with `by_month` or `by_season`.
+    time : TimeAxis
+        Dated stress periods of the run.
+
+    Returns
+    -------
+    np.ndarray
+        One value per period in the unit of the series, (nper,).
+    """
     import pandas as pd
 
     if series.by_month is not None:
@@ -153,7 +269,33 @@ def _yearly_values(series: _Values, time: TimeAxis) -> np.ndarray:
 
 
 def _piece_values(series: Series, time: TimeAxis, folder: Path, policy: str, label: str, kind: str):
-    """Each piece on the periods that start in it."""
+    """Each piece on the periods that start in it.
+
+    Parameters
+    ----------
+    series : Series
+        Series with `pieces`.
+    time : TimeAxis
+        Stress periods of the run.
+    folder : Path
+        Folder that a record path is relative to.
+    policy : str
+        What to do when a record does not cover a period.
+    label : str
+        Key named in a refusal.
+    kind : str
+        Physical kind of the quantity.
+
+    Returns
+    -------
+    np.ndarray
+        One value per period in the unit of the series.
+
+    Raises
+    ------
+    ConfigError
+        When no piece holds a period (E101).
+    """
     begins = starts(time)
     values = np.full(time.ends.size, np.nan)
     for i, piece in enumerate(series.pieces):
@@ -172,7 +314,33 @@ def _piece_values(series: Series, time: TimeAxis, folder: Path, policy: str, lab
 def _raw_values(
     series: _Values, time: TimeAxis, folder: Path, policy: str, label: str, kind: str
 ) -> np.ndarray:
-    """One value per period in the unit of the series, SI when the text carries its own."""
+    """One value per period in the unit of the series, SI when the text carries its own.
+
+    Parameters
+    ----------
+    series : _Values
+        Series or one of its pieces.
+    time : TimeAxis
+        Stress periods of the run.
+    folder : Path
+        Folder that a record path is relative to.
+    policy : str
+        What to do when a record does not cover a period.
+    label : str
+        Key named in a refusal.
+    kind : str
+        Physical kind of the quantity.
+
+    Returns
+    -------
+    np.ndarray
+        One value per period in the unit of the series, SI when the text carries its own.
+
+    Raises
+    ------
+    ConfigError
+        When the number of values differs from the periods, or a dated series has no dates (E101).
+    """
     n = time.ends.size
     if series.value is not None:
         value = series.value
@@ -260,7 +428,18 @@ class _Values(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """A bare number or text is the value, a bare list is one value per period."""
+        """A bare number or text is the value, a bare list is one value per period.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for the series.
+
+        Returns
+        -------
+        Any
+            Table form, a list as `values` and a bare value as `value`.
+        """
         if isinstance(value, dict | Options):
             return value
         return {"values": value} if isinstance(value, list | tuple) else {"value": value}
@@ -340,7 +519,23 @@ class Series(_Values):
 
 
 def _unit_is_written(series: Series) -> Series:
-    """Refuse bare numbers for a rate: nobody thinks of rain in m/s."""
+    """Refuse bare numbers for a rate: nobody thinks of rain in m/s.
+
+    Parameters
+    ----------
+    series : Series
+        Series validated by Pydantic.
+
+    Returns
+    -------
+    Series
+        Same series.
+
+    Raises
+    ------
+    ValueError
+        When a nonzero bare number or a record has no unit.
+    """
     parts = (series, *(series.pieces or ()))
     given = [part.value for part in parts] + [series.values]
     given += [part.by_month for part in parts if part.by_month]

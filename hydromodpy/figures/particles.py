@@ -88,7 +88,26 @@ STILL_IN_AQUIFER = 10  # `istatus` of a particle stopped at the stop time, still
 
 
 def _label_of(run: Run, transport: str | None) -> str:
-    """The transport a figure reads: the one asked for, the only one of the run when unset."""
+    """The transport a figure reads: the one asked for, the only one of the run when unset.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `particle_tracks` is read.
+    transport : str | None
+        Name of the transport asked for, None for the only one of the run.
+
+    Returns
+    -------
+    str
+        Name of the transport to read.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no `particle_tracks`, no particle, several transports and none is named, or
+        not the named one.
+    """
     if "particle_tracks" not in run.tables():
         raise DisplayError(
             f"{run.name} has no particle_tracks, add a transport with particles to its project, "
@@ -118,13 +137,39 @@ def _label_of(run: Run, transport: str | None) -> str:
 
 
 def _tracks(run: Run, label: str) -> pd.DataFrame:
-    """The rows of one transport, sorted along each path."""
+    """The rows of one transport, sorted along each path.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `particle_tracks` is read.
+    label : str
+        Name of the transport, from `figures.particles._label_of`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Records of this transport, sorted by particle and step.
+    """
     table = run.table("particle_tracks")
     return table[table["transport"] == label].sort_values(["particle", "step"])
 
 
 def tracked_backward(run: Run, label: str) -> bool:
-    """Whether the transport tracked backward, against the flow."""
+    """Whether the transport tracked backward, against the flow.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose configuration is read.
+    label : str
+        Name of the transport, from `figures.particles._label_of`.
+
+    Returns
+    -------
+    bool
+        True when the direction of the transport section is "backward".
+    """
     section = (run.config().get("transport") or {}).get(label) or {}
     return str(section.get("direction", "forward")) == "backward"
 
@@ -136,6 +181,18 @@ def _per_particle(tracks: pd.DataFrame, backward: bool) -> pd.DataFrame:
     the first record forward, the last one backward. `travel_time` is the time from the first to the
     last record, s, and `status` the code of the last record, NaN when the solver wrote none. The
     records are taken by position, not with `groupby.last`, which would skip a NaN status.
+
+    Parameters
+    ----------
+    tracks : pd.DataFrame
+        Records sorted along each path, from `figures.particles._tracks`.
+    backward : bool
+        True when the tracking ran against the flow, from `figures.particles.tracked_backward`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `x0`, `y0`, `xw`, `yw`, `travel_time` (s) and `status`, one row per particle.
     """
     particle = tracks["particle"].to_numpy()
     starts = np.flatnonzero(np.r_[True, particle[1:] != particle[:-1]])
@@ -157,7 +214,18 @@ def _per_particle(tracks: pd.DataFrame, backward: bool) -> pd.DataFrame:
 
 
 def _period_lengths(run: Run) -> np.ndarray:
-    """The length of each saved period, s."""
+    """The length of each saved period, s.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `time_bounds` are read.
+
+    Returns
+    -------
+    np.ndarray
+        Length of each saved period, in s.
+    """
     bounds = np.asarray(run.dataset()["time_bounds"].values)
     if bounds.dtype.kind == "M":
         bounds = bounds.astype("datetime64[s]").astype("int64")
@@ -165,9 +233,21 @@ def _period_lengths(run: Run) -> np.ndarray:
 
 
 def _entering_flux_per_cell(run: Run) -> np.ndarray | None:
-    """The flow each cell hands to the aquifer, m3/s: its recharge less what its drain or its seepage
-    face gives back, never below zero in a period, averaged over the periods by their length. None when
-    the run keeps no field `budget_recharge`."""
+    """Compute the flow each cell hands to the aquifer, in m3/s.
+
+    The flow of a cell is its recharge less what its drain or its seepage face gives back, never
+    below zero in a period, averaged over the periods by their length.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose recharge and surface budget fields are read.
+
+    Returns
+    -------
+    np.ndarray | None
+        Flow of each cell, in m3/s, None when the run keeps no field `budget_recharge`.
+    """
     stored = set(run.fields()["field"])
     if "budget_recharge" not in stored:
         return None
@@ -182,9 +262,24 @@ def _entering_flux_per_cell(run: Run) -> np.ndarray | None:
 
 
 def particle_flux(run: Run, cells: np.ndarray) -> np.ndarray | None:
-    """The flow each particle carries, m3/s, from the cell where its water entered (-1 outside the
-    mesh, which carries nothing). The flow of a cell is shared by the particles that entered there, so
-    a cell crossed by many paths counts once. None when the run keeps no recharge per cell."""
+    """Compute the flow each particle carries, in m3/s.
+
+    The flow comes from the cell where the water of the particle entered. The flow of a cell is
+    shared by the particles that entered there, so a cell crossed by many paths counts once.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose flow per cell is read.
+    cells : np.ndarray
+        Cell where the water of each particle entered, -1 outside the mesh, which carries nothing,
+        from `grid.locate`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Flow of each particle, in m3/s, None when the run keeps no recharge per cell.
+    """
     per_cell = _entering_flux_per_cell(run)
     if per_cell is None:
         return None
@@ -196,8 +291,21 @@ def particle_flux(run: Run, cells: np.ndarray) -> np.ndarray | None:
 
 
 def _budget_recharge_flow(run: Run) -> float:
-    """The recharge flow of the domain rows of the table `budgets`, m3/s, each period weighted by its
-    length; 0 when the table holds no recharge."""
+    """Compute the recharge flow of the domain from the table `budgets`, in m3/s.
+
+    The domain rows are used, each period weighted by its length. The result is 0 when the table
+    holds no recharge.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `budgets` is read.
+
+    Returns
+    -------
+    float
+        Recharge flow, in m3/s.
+    """
     try:
         budgets = run.table("budgets")
     except NotFoundError:
@@ -216,8 +324,7 @@ def _budget_recharge_flow(run: Run) -> float:
 
 
 def _turnover_s(run: Run, label: str) -> tuple[float, str]:
-    """The mean of the exponential law of Haitjema (1995), the pore volume over the flow entering the
-    aquifer, s, and why it is unknown when it is.
+    """Compute the mean of the exponential law of Haitjema (1995), in s.
 
     The pore volume is the sum over the cells and the layers of the porosity times the saturated
     volume at the last period, the porosity being the one of the transport section or, cell by cell
@@ -225,6 +332,20 @@ def _turnover_s(run: Run, label: str) -> tuple[float, str]:
     the aquifer over the same active cells (`_entering_flux_per_cell`), or the domain recharge of
     `budgets` when the run keeps no field. The law alone is dropped when the run keeps neither, not
     the whole figure.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose fields and configuration are read.
+    label : str
+        Name of the transport, from `figures.particles._label_of`.
+
+    Returns
+    -------
+    turnover : float
+        Mean of the law, in s, NaN when unknown.
+    why : str
+        Reason why the mean is unknown, empty when it is known.
     """
     section = (run.config().get("transport") or {}).get(label) or {}
     porosity = section.get("porosity")
@@ -251,7 +372,20 @@ def _turnover_s(run: Run, label: str) -> tuple[float, str]:
 
 
 def _weights(run: Run, one: pd.DataFrame) -> np.ndarray:
-    """`particle_flux` of each particle, m3/s, 1 when the run has no recharge at all."""
+    """`particle_flux` of each particle, m3/s, 1 when the run has no recharge at all.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose flow per cell is read.
+    one : pd.DataFrame
+        Particles with their entry point `xw`, `yw`, from `figures.particles._per_particle`.
+
+    Returns
+    -------
+    np.ndarray
+        Weight of each particle, its flow in m3/s, or 1 when the run has no recharge at all.
+    """
     flux = particle_flux(run, locate(run.grid(), one[["xw", "yw"]].to_numpy()))
     if flux is None or not flux.sum() > 0.0:
         return np.ones(len(one))  # no recharge anywhere: every particle weighs the same
@@ -267,6 +401,19 @@ def residence_times_table(run: Run, transport: Transport = None) -> pd.DataFrame
     `status_unknown` one whose solver wrote no status. In `attrs`: `mean_s` and `median_s`, the
     weighted mean and median of the particles that left the aquifer, s, `turnover_s` (Haitjema 1995)
     with its reason when unknown, `transport` and `backward`.
+
+    Parameters
+    ----------
+    run : Run
+        Run with tracked particles.
+    transport : Transport, optional
+        Name of the transport to read, None for the only one of the run.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per particle with `travel_time` (s), `weight`, `still_in_aquifer` and
+        `status_unknown`, and the statistics in `attrs`.
     """
     label = _label_of(run, transport)
     backward = tracked_backward(run, label)
@@ -306,6 +453,20 @@ def travel_time_table(
     particle is still in the aquifer at the end of the tracking (`still_in_aquifer` there). With a
     backward tracking the map gives the age of the water at the cell. In `attrs`: `transport`,
     `backward` and `still_cells`, the number of cells whose particle is still in the aquifer.
+
+    Parameters
+    ----------
+    run : Run
+        Run with tracked particles.
+    transport : Transport, optional
+        Name of the transport to read, None for the only one of the run.
+    min_release_cells : MinReleaseCells, optional
+        Fewest release cells that let the travel time of the other cells be interpolated.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `cell`, `travel_time` (s) and `still_in_aquifer`, one row per cell of the grid.
     """
     from scipy.interpolate import griddata
     from scipy.spatial import QhullError
@@ -356,7 +517,22 @@ def travel_time_table(
 
 
 def _thin(count: int, rng: np.random.Generator, most: int) -> np.ndarray:
-    """The indices kept among `count` paths: all of them, or a seeded draw of at most `most`."""
+    """The indices kept among `count` paths: all of them, or a seeded draw of at most `most`.
+
+    Parameters
+    ----------
+    count : int
+        Number of paths. Set in `figures.particles.particle_tracks`.
+    rng : np.random.Generator
+        Seeded random generator of the draw. Set in `figures.particles.particle_tracks`.
+    most : int
+        Largest number of paths kept.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted indices of the paths kept, all of them when `count` is at most `most`.
+    """
     if count <= most:
         return np.arange(count)
     return np.sort(rng.choice(count, most, replace=False))
@@ -399,6 +575,49 @@ def particle_tracks(
     the paths are drawn in one colour over that field at `time`, and `limits` and `scale` set its
     colours. Beyond `max_paths` paths of a kind, a seeded draw keeps some and the title says how many
     of how many are drawn.
+
+    Parameters
+    ----------
+    run : Run
+        Run with tracked particles.
+    variable : Variable, optional
+        Field drawn under the paths, by its name in FIELDS, None for the paths alone.
+    time : Time, optional
+        Date of the backdrop, "first" or "last".
+    overlays : Overlays, optional
+        What is drawn over the map, beside the paths, such as the outline and the streams.
+    limits : Limits, optional
+        Ends of the colour scale, of the field when `variable` is set, else of the age of the water
+        in years. None picks them from the values.
+    scale : PathScale, optional
+        Scale of the path colours, or of the field colours when `variable` is set. None is linear
+        for the paths and the usual scale of the field.
+    transport : Transport, optional
+        Name of the transport to draw, None for the only one of the run.
+    ends : bool, optional
+        True marks where the water of each path enters and leaves the aquifer.
+    max_paths : int, optional
+        Most paths drawn in the catchment, and most outside it, beyond which a seeded draw keeps
+        some.
+    clip_percentile : float, optional
+        Percentile of the travel times, in %, where the colour scale of the paths stops when
+        `limits` is None.
+    seed : int, optional
+        Seed of the draw that thins the paths, the same seed always draws the same ones.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Map of the paths.
+
+    Raises
+    ------
+    DisplayError
+        When no particle moved, or when the transport cannot be read.
     """
     label = _label_of(run, transport)
     backward = tracked_backward(run, label)
@@ -419,6 +638,21 @@ def particle_tracks(
     age_how = replace(SHOWN["duration"], label="Age of the water")
 
     def pieces(which: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Cut the paths into segments with the age of the water on each.
+
+        Parameters
+        ----------
+        which : np.ndarray
+            Positions of the paths to cut, among the particles that moved. Set in
+            `figures.particles.particle_tracks`.
+
+        Returns
+        -------
+        segments : np.ndarray
+            End points (x, y) of each segment, (segments, 2, 2).
+        ages : np.ndarray
+            Age of the water at the end of each segment, in years.
+        """
         segments, ages = [], []
         for i in which:
             path = paths[i]
@@ -537,6 +771,39 @@ def travel_time(
     With a backward tracking the map gives the age of the water at the cell, and the title says so. A
     cell whose particle is still in the aquifer at the end of the tracking is counted in the title
     and left blank.
+
+    Parameters
+    ----------
+    run : Run
+        Run with tracked particles.
+    transport : Transport, optional
+        Name of the transport to draw, None for the only one of the run.
+    time : Time, optional
+        Date of the backdrop, "first" or "last".
+    overlays : Overlays, optional
+        What is drawn over the map, such as the outline and the streams.
+    limits : Limits, optional
+        Ends of the colour scale, in years, None for `colour_percentiles` of the times.
+    scale : Scale, optional
+        Scale of the map colours.
+    colour_percentiles : tuple[Percent, Percent], optional
+        Percentiles of the values, in %, that the colour scale spans when `limits` is None.
+    min_release_cells : MinReleaseCells, optional
+        Fewest release cells that let the travel time of the other cells be interpolated.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Map of the travel time, or of the age of the water with a backward tracking.
+
+    Raises
+    ------
+    DisplayError
+        When no particle moved, or when the transport cannot be read.
     """
     table = travel_time_table(run, transport, min_release_cells=min_release_cells)
     label, backward = table.attrs["transport"], table.attrs["backward"]
@@ -582,6 +849,27 @@ def residence_times(
     when it does not. The vertical lines are the weighted mean and median. A particle still in the aquifer at the
     end of the tracking is counted apart, in a note, and one whose solver wrote no status is said
     unknown.
+
+    Parameters
+    ----------
+    run : Run
+        Run with tracked particles.
+    transport : Transport, optional
+        Name of the transport to draw, None for the only one of the run.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Distribution of the residence times against the exponential law.
+
+    Raises
+    ------
+    DisplayError
+        When fewer than two particles left the aquifer, or when the transport cannot be read.
     """
     table = residence_times_table(run, transport)
     label, how = table.attrs["transport"], SHOWN["duration"]

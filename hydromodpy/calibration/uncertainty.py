@@ -190,7 +190,17 @@ GAPS_SENTENCE = (
 
 @dataclass(frozen=True)
 class Signed:
-    """The signed gap of a network target: one number at the answer, and the moved solves."""
+    """The signed gap of a network target: one number at the answer, and the moved solves.
+
+    Parameters
+    ----------
+    gap : float
+        Signed gap at the answer, in m for a mapped network, in m3/s for a water balance.
+    moved : np.ndarray
+        Signed gap with parameter j moved to theta_j + h_j, shape (p,).
+    fixed : np.ndarray
+        Signed gap with fixed parameter k at the low and the high end of its range, shape (f, 2).
+    """
 
     gap: float  # the signed gap at the answer, metres
     moved: np.ndarray  # (p,) signed gap with parameter j at theta_j + h_j
@@ -199,7 +209,40 @@ class Signed:
 
 @dataclass(frozen=True)
 class Misfit:
-    """One target at the answer, and what the moved solves gave at the same observations."""
+    """One target at the answer, and what the moved solves gave at the same observations.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    metric : str
+        A key of `METRICS`, or `module:function`.
+    weight : float
+        Share of the target in the cost.
+    simulated : np.ndarray
+        Simulated values at the answer, at the pairs, shape (n,).
+    observed : np.ndarray
+        Observed values, shape (n,).
+    station : np.ndarray
+        Integer code of the station (and site) of each value, shape (n,). Time order holds inside a
+        station.
+    moved : np.ndarray
+        Simulated values with parameter j moved to theta_j + h_j, shape (p, n).
+    fixed : np.ndarray
+        Simulated values with fixed parameter k at the low and the high end of its range, shape (f,
+        2, n).
+    accuracy : float | None, optional
+        Standard error of one observation, in SI, None when unknown.
+    signed : Signed | None, optional
+        Signed gap of a network target, None for the other targets. The series arrays are unused
+        when it is set.
+    days : np.ndarray | None, optional
+        Time of the end of the step of each value, in days, shape (n,), None without dates.
+    step_days : float | None, optional
+        Usual length of a step, in days.
+    numbers : MetricNumbers
+        Numbers of the metric, from `[calibration.targets.<name>.scoring]`.
+    """
 
     name: str
     metric: str  # a key of METRICS, or module:function
@@ -218,7 +261,23 @@ class Misfit:
 
 @dataclass(frozen=True)
 class Width:
-    """How far one fitted value can be trusted."""
+    """How far one fitted value can be trusted.
+
+    Parameters
+    ----------
+    low : float
+        Low end of the width, in SI, not clipped by the bounds.
+    high : float
+        High end of the width, in SI, not clipped by the bounds.
+    sigma : float
+        Standard deviation or half-width on the scale of the search, nan when there is no width.
+    on_bound : bool
+        True when the answer sits on a bound of the parameter.
+    kind : Literal['interval', 'tolerance', 'none']
+        "interval", "tolerance", or "none" when there is no width.
+    says : str
+        One sentence for the report.
+    """
 
     low: float  # SI, not clipped by the bounds
     high: float  # SI
@@ -230,7 +289,19 @@ class Width:
 
 @dataclass(frozen=True)
 class Shift:
-    """How the fitted values move when a fixed parameter takes one end of its range."""
+    """How the fitted values move when a fixed parameter takes one end of its range.
+
+    Parameters
+    ----------
+    parameter : str
+        Name of the fixed parameter.
+    end : Literal['low', 'high']
+        End of its range that it takes, "low" or "high".
+    value : float
+        Value of the fixed parameter at that end, in SI.
+    change : dict[str, float]
+        Move of each fitted parameter, a ratio for a log scale and a difference otherwise.
+    """
 
     parameter: str  # the fixed parameter
     end: Literal["low", "high"]
@@ -242,7 +313,21 @@ class Shift:
 
 @dataclass(frozen=True)
 class Uncertainty:
-    """What the moved solves say about the answer."""
+    """What the moved solves say about the answer.
+
+    Parameters
+    ----------
+    widths : dict[str, Width]
+        Width of each fitted parameter, by name.
+    together : list[tuple[str, str, float]]
+        Pairs of parameters the data do not separate, with their correlation.
+    shifts : list[Shift]
+        Moves of the fitted values when a fixed parameter takes an end of its range.
+    sentences : list[str]
+        What a hydrologist reads in the report, one fact each.
+    covariance : np.ndarray
+        Covariance of the fitted values on the scale of the search, shape (p, p).
+    """
 
     widths: dict[str, Width]
     together: list[tuple[str, str, float]]  # pairs the data do not separate, with their correlation
@@ -253,7 +338,36 @@ class Uncertainty:
 
 @dataclass(frozen=True)
 class _Target:
-    """One series target, on the scale its metric reads and on the raw scale."""
+    """One series target, on the scale its metric reads and on the raw scale.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Target as read from the solves.
+    simulated : np.ndarray
+        Simulated values on the scale the metric reads, shape (n,).
+    residual : np.ndarray
+        Observed minus simulated values on the metric scale, shape (n,).
+    deriv : np.ndarray
+        Slopes of the simulated values on the metric scale, shape (n, p).
+    fixed_metric : np.ndarray
+        Simulated values at the ends of the fixed parameters on the metric scale, shape (f, 2, n).
+    raw_simulated : np.ndarray
+        Simulated values on the raw scale, shape (n,).
+    raw_residual : np.ndarray
+        Observed minus simulated values on the raw scale, shape (n,).
+    raw_deriv : np.ndarray
+        Slopes of the simulated values on the raw scale, shape (n, p).
+    station : np.ndarray
+        Station code of each value, shape (n,).
+    ar1 : dict[int, float]
+        Lag-1 correlation of the errors of each station.
+    weights : np.ndarray | None
+        Cost weight of each value, shape (n,), None for a metric that is no weighted least squares.
+    error : np.ndarray | None
+        Error scale s_i of S for each value, shape (n,), None for a metric that is no weighted least
+        squares.
+    """
 
     misfit: Misfit
     simulated: np.ndarray  # (n,) metric scale
@@ -271,7 +385,21 @@ class _Target:
 
 @dataclass(frozen=True)
 class _Gap:
-    """One network target: a signed gap with its slope and the tolerance of the map."""
+    """One network target: a signed gap with its slope and the tolerance of the map.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Network target as read from the solves.
+    row : np.ndarray
+        Slope of the signed gap on the scale of the search, shape (p,).
+    gap : float
+        Signed gap at the answer, in m for a mapped network, in m3/s for a water balance.
+    weight : float
+        Share of the target in the cost.
+    accuracy : float
+        Accuracy of the target, in m for a mapped network, in m3/s for a water balance.
+    """
 
     misfit: Misfit
     row: np.ndarray  # (p,) slope of the signed gap on the scale of the search
@@ -294,6 +422,27 @@ def steps(
     parameter and `network_linear_step` of the bounds for a linear one, as soon as a network is
     scored, because a network moves cell by cell. The step goes backward when it would cross a bound, and to the farther bound when both
     sides are too narrow for it.
+
+    Parameters
+    ----------
+    space : Space
+        Fitted parameters of the search, from `calibration.sharing.shared`.
+    point : np.ndarray
+        Answer on the scale of the search, from `calibration.parameters.Space.point`.
+    network : bool, optional
+        True when a stream network is scored. Set in `pipeline.search.widths_of`.
+    numbers : WidthNumbers, optional
+        Numbers of the widths, from `[calibration.widths]`.
+
+    Returns
+    -------
+    np.ndarray
+        Step of each parameter on the scale of the search, shape (p,).
+
+    Raises
+    ------
+    ValueError
+        When the point does not hold one number per parameter.
     """
     point = np.asarray(point, dtype=float).ravel()
     if point.size != space.size:
@@ -327,6 +476,25 @@ def tolerance(
     network appears and disappears by cells and its gap is no straight line: the slope at the answer
     says nothing of the values that far from it. An answer whose own gap is beyond the accuracy has
     no such values around it. `what` says in words which values these are.
+
+    Parameters
+    ----------
+    space : Space
+        Search space of one parameter, from `calibration.sharing.shared`.
+    point : float
+        Answer on the scale of the search.
+    played : Sequence[tuple[float, float]]
+        The (point, signed gap) of the trials of the search, on its scale.
+    accuracy : float
+        Accuracy of the gap, in m for one stream network.
+    what : str, optional
+        Words that say which values these are, empty for the streams within the accuracy of one map.
+
+    Returns
+    -------
+    Width
+        Width of kind "tolerance" with its ends in SI, or of kind "none" when the gap at the answer
+        is beyond the accuracy.
     """
     (name,), parameter = space.names, next(iter(space.parameters.values()))
     what = what or f"the values whose streams stay within the accuracy of the map, {accuracy:.3g} m"
@@ -381,6 +549,40 @@ def linearised(
     first axis of the `fixed` arrays of the misfits. `seed` drives the block-resampled refits.
     `played` holds the (point, signed gap) of the trials of a search of one parameter: when nothing
     but signed gaps is compared, its width is read between them (`tolerance`).
+
+    Parameters
+    ----------
+    space : Space
+        Fitted parameters of the search, from `calibration.sharing.shared`.
+    point : np.ndarray
+        Answer on the scale of the search, from `calibration.parameters.Space.point`.
+    step : np.ndarray
+        Step of each parameter on the scale of the search, from `calibration.uncertainty.steps`.
+    misfits : Sequence[Misfit]
+        Targets at the answer and at the moved solves. Set in `pipeline.search.widths_of`.
+    fixed : Mapping[str, tuple[float, float]] | None, optional
+        Each fixed parameter with a plausible range mapped to its (low, high) SI values, in the
+        order of the first axis of the `fixed` arrays of the misfits. The ranges come from
+        `[calibration] fixed_range`.
+    seed : int, optional
+        Seed of the block-resampled refits. From `Result.seed`.
+    played : Sequence[tuple[float, float]], optional
+        The (point, signed gap) of the trials of a search of one parameter. When only signed gaps
+        are compared, its width is read between them (`tolerance`). Set in
+        `pipeline.search.widths_of`.
+    numbers : WidthNumbers, optional
+        Numbers of the widths, from `[calibration.widths]`.
+
+    Returns
+    -------
+    Uncertainty
+        Widths, pairs not separated, shifts, sentences and covariance.
+
+    Raises
+    ------
+    ValueError
+        When the point, the step or an array of a target has a wrong size, a step is zero, or a
+        target lacks its accuracy or degrees of freedom.
     """
     point = np.asarray(point, dtype=float).ravel()
     step = np.asarray(step, dtype=float).ravel()
@@ -610,6 +812,37 @@ def _shift_of(
 
     The closed form -A^-1 J' W ds for the weighted least squares targets, one refit of the linear
     model with s0 + ds for the others, counted from `settled`, the refit without ds.
+
+    Parameters
+    ----------
+    size : int
+        Number of fitted parameters. From `Space.size`.
+    targets : Sequence[_Target]
+        Series targets, from `calibration.uncertainty._prepare`.
+    gaps : Sequence[_Gap]
+        Network targets, from `calibration.uncertainty._prepare_gap`.
+    k : int
+        Index of the fixed parameter. Set in `calibration.uncertainty.linearised`.
+    end_index : int
+        End of its range, 0 for low and 1 for high. Set in `calibration.uncertainty.linearised`.
+    resampling : Sequence[_Target]
+        Targets that are no weighted least squares and are refitted on resampled residuals. Set in
+        `calibration.uncertainty.linearised`.
+    inverse : np.ndarray
+        Inverse A^-1 of the normal matrix on the directions the data see, shape (p, p), from
+        `calibration.uncertainty._covariance`.
+    has_normal : bool
+        True when the normal matrix is not zero. Set in `calibration.uncertainty.linearised`.
+    settled : np.ndarray
+        Best point of the linear model as an offset from the answer, shape (p,), from
+        `calibration.uncertainty._refit_on`.
+    numbers : WidthNumbers
+        Numbers of the widths, from `[calibration.widths]`.
+
+    Returns
+    -------
+    np.ndarray
+        Move of the fitted values on the scale of the search, shape (p,).
     """
     series_shift = [
         np.asarray(t.misfit.fixed, dtype=float)[k, end_index] - t.raw_simulated for t in targets
@@ -632,7 +865,30 @@ def _shift_of(
 
 
 def _prepare(misfit: Misfit, size: int, step: np.ndarray, largest: float) -> _Target:
-    """Read one series target on the scale its metric reads, with its cost weight and S."""
+    """Read one series target on the scale its metric reads, with its cost weight and S.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Series target to read. Set in `calibration.uncertainty.linearised`.
+    size : int
+        Number of fitted parameters. From `Space.size`.
+    step : np.ndarray
+        Step of each parameter on the scale of the search, from `calibration.uncertainty.steps`.
+    largest : float
+        Largest lag-1 correlation of the errors of one station, from `[calibration.widths]`.
+
+    Returns
+    -------
+    _Target
+        Target with its residuals and slopes, and its cost weights and error scale for a weighted
+        least squares metric.
+
+    Raises
+    ------
+    ValueError
+        When an array has a wrong shape, or no degree of freedom is left for the residual variance.
+    """
     simulated = np.asarray(misfit.simulated, dtype=float).ravel()
     observed = np.asarray(misfit.observed, dtype=float).ravel()
     station = np.asarray(misfit.station).ravel().astype(int)
@@ -681,7 +937,27 @@ def _prepare(misfit: Misfit, size: int, step: np.ndarray, largest: float) -> _Ta
 
 
 def _prepare_gap(misfit: Misfit, size: int, step: np.ndarray) -> _Gap:
-    """Read one network target: the slope of its signed gap, and the tolerance of the map."""
+    """Read one network target: the slope of its signed gap, and the tolerance of the map.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Network target to read. Set in `calibration.uncertainty.linearised`.
+    size : int
+        Number of fitted parameters. From `Space.size`.
+    step : np.ndarray
+        Step of each parameter on the scale of the search, from `calibration.uncertainty.steps`.
+
+    Returns
+    -------
+    _Gap
+        Signed gap with its slope, its weight and the tolerance of the map.
+
+    Raises
+    ------
+    ValueError
+        When the signed gap or the accuracy is missing, or the moved gaps have a wrong shape.
+    """
     signed = misfit.signed
     if signed is None:
         raise ValueError(f"target {misfit.name!r} carries no signed gap")
@@ -704,7 +980,23 @@ def _prepare_gap(misfit: Misfit, size: int, step: np.ndarray) -> _Gap:
 
 
 def _floors(observed: np.ndarray, station: np.ndarray, numbers: MetricNumbers) -> np.ndarray:
-    """The floor of the logarithms at each value, one per station as in the score."""
+    """The floor of the logarithms at each value, one per station as in the score.
+
+    Parameters
+    ----------
+    observed : np.ndarray
+        Observed values, shape (n,). Set in `calibration.uncertainty._error_scale` or
+        `calibration.uncertainty._prepare`.
+    station : np.ndarray
+        Station code of each value, shape (n,). Set in `calibration.uncertainty._prepare`.
+    numbers : MetricNumbers
+        Numbers of the metric, from `[calibration.targets.<name>.scoring]`.
+
+    Returns
+    -------
+    np.ndarray
+        Floor added before the logarithm, at each value, shape (n,).
+    """
     out = np.empty(observed.size)
     for key in np.unique(station):
         out[station == key] = log_floor(observed[station == key], numbers.log_floor_share)
@@ -714,7 +1006,24 @@ def _floors(observed: np.ndarray, station: np.ndarray, numbers: MetricNumbers) -
 def _cost_weights(
     misfit: Misfit, observed: np.ndarray, residual: np.ndarray, station: np.ndarray
 ) -> np.ndarray:
-    """The cost weight of each value: half the curvature of its cost along its residual."""
+    """The cost weight of each value: half the curvature of its cost along its residual.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Target whose metric and weight set the cost. Set in `calibration.uncertainty.linearised`.
+    observed : np.ndarray
+        Observed values on the metric scale, shape (n,). Set in `calibration.uncertainty._prepare`.
+    residual : np.ndarray
+        Residuals on the metric scale, shape (n,). Set in `calibration.uncertainty._prepare`.
+    station : np.ndarray
+        Station code of each value, shape (n,). Set in `calibration.uncertainty._prepare`.
+
+    Returns
+    -------
+    np.ndarray
+        Cost weight of each value, shape (n,).
+    """
     n = residual.size
     if misfit.metric in POOLED:
         rmse = math.sqrt(float(np.mean(residual**2)))
@@ -735,6 +1044,27 @@ def _error_scale(
 
     It is the one of the station for a metric scored station by station, whose gauges may differ by
     orders of magnitude, and the one of all the values for a metric on one pool.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Target whose accuracy and metric are read. Set in `calibration.uncertainty.linearised`.
+    residual : np.ndarray
+        Residuals on the metric scale, shape (n,). Set in `calibration.uncertainty._prepare`.
+    size : int
+        Number of fitted parameters. From `Space.size`.
+    station : np.ndarray
+        Station code of each value, shape (n,). Set in `calibration.uncertainty._prepare`.
+
+    Returns
+    -------
+    np.ndarray
+        Error scale s_i of each value on the metric scale, shape (n,).
+
+    Raises
+    ------
+    ValueError
+        When no accuracy is given and the values leave no degree of freedom.
     """
     n = residual.size
     if misfit.accuracy is not None:
@@ -756,7 +1086,22 @@ def _error_scale(
 
 
 def _ar1_per_station(residual: np.ndarray, station: np.ndarray, largest: float) -> dict[int, float]:
-    """The lag-1 correlation of the errors of each station, clamped to [0, largest]."""
+    """The lag-1 correlation of the errors of each station, clamped to [0, largest].
+
+    Parameters
+    ----------
+    residual : np.ndarray
+        Residuals on the raw scale, shape (n,). Set in `calibration.uncertainty._prepare`.
+    station : np.ndarray
+        Station code of each value, shape (n,). Set in `calibration.uncertainty._prepare`.
+    largest : float
+        Upper clamp of the correlation, from `[calibration.widths]`.
+
+    Returns
+    -------
+    dict[int, float]
+        Lag-1 correlation of each station code.
+    """
     out: dict[int, float] = {}
     for key in np.unique(station):
         values = residual[station == key]
@@ -770,7 +1115,21 @@ def _ar1_per_station(residual: np.ndarray, station: np.ndarray, largest: float) 
 
 
 def _ar1_apply(block: np.ndarray, rho: float) -> np.ndarray:
-    """R @ block for R_ij = rho^|i-j|, by the two recursions along the series, no n x n matrix."""
+    """R @ block for R_ij = rho^|i-j|, by the two recursions along the series, no n x n matrix.
+
+    Parameters
+    ----------
+    block : np.ndarray
+        Weighted slopes of one station in time order, shape (n, p). Set in
+        `calibration.uncertainty.linearised`.
+    rho : float
+        Lag-1 correlation of the errors of the station. Set in `calibration.uncertainty.linearised`.
+
+    Returns
+    -------
+    np.ndarray
+        Product R block, shape (n, p).
+    """
     from scipy.signal import lfilter
 
     forward = lfilter([1.0], [1.0, -rho], block, axis=0)
@@ -785,6 +1144,27 @@ def _covariance(
 
     The parameters are counted in shares of their bounds meanwhile, else what counts as unseen
     would depend on their units.
+
+    Parameters
+    ----------
+    normal : np.ndarray
+        Normal matrix A = J' W J on the scale of the search, shape (p, p). Set in
+        `calibration.uncertainty.linearised`.
+    middle : np.ndarray
+        Matrix M = J' W S W J, shape (p, p). Set in `calibration.uncertainty.linearised`.
+    width : np.ndarray
+        Distance between the bounds on the scale of the search, from
+        `calibration.parameters.Space.width`.
+    blind : float
+        Share of the largest eigenvalue under which a direction is unseen, from
+        `[calibration.widths]`.
+
+    Returns
+    -------
+    covariance : np.ndarray
+        Covariance A^-1 M A^-1, shape (p, p).
+    inverse : np.ndarray
+        Inverse A^-1 on the directions the data see, shape (p, p).
     """
     values, vectors = np.linalg.eigh(normal * np.outer(width, width))
     seen = values > float(values[-1]) * blind
@@ -796,6 +1176,22 @@ def _hidden(slopes: Sequence[np.ndarray], width: np.ndarray, blind: float) -> np
     """The combinations of the parameters that move no simulated value, (p, k), in shares of bounds.
 
     `slopes` holds the (n, p) slopes of each target, whose units differ, so each counts for one.
+
+    Parameters
+    ----------
+    slopes : Sequence[np.ndarray]
+        Slopes of each target, each of shape (n, p). Set in `calibration.uncertainty.linearised`.
+    width : np.ndarray
+        Distance between the bounds on the scale of the search, from
+        `calibration.parameters.Space.width`.
+    blind : float
+        Share of the largest eigenvalue under which a combination is unseen, from
+        `[calibration.widths]`.
+
+    Returns
+    -------
+    np.ndarray
+        Unseen combinations in shares of the bounds, shape (p, k).
     """
     total = np.zeros((width.size, width.size))
     for slope in slopes:
@@ -810,7 +1206,26 @@ def _hidden(slopes: Sequence[np.ndarray], width: np.ndarray, blind: float) -> np
 def _what_is_hidden(
     hidden: np.ndarray, lost: np.ndarray, tolerance: float
 ) -> tuple[list[int], list[int]]:
-    """The parameters only their combination is seen of, and the ones nothing is seen of."""
+    """The parameters only their combination is seen of, and the ones nothing is seen of.
+
+    Parameters
+    ----------
+    hidden : np.ndarray
+        Unseen combinations of the parameters, shape (p, k), from `calibration.uncertainty._hidden`.
+    lost : np.ndarray
+        True for each parameter that gets no width, shape (p,). Set in
+        `calibration.uncertainty.linearised`.
+    tolerance : float
+        Distance to one within which the unseen share of a parameter means it is not seen at all,
+        from `[calibration.widths]`.
+
+    Returns
+    -------
+    mixed : list[int]
+        Indices of the parameters only their combination is seen of.
+    unseen : list[int]
+        Indices of the parameters nothing is seen of.
+    """
     share = np.sqrt(np.sum(hidden**2, axis=1))
     unseen = [int(k) for k in np.flatnonzero(share > 1.0 - tolerance)]
     mixed = [int(k) for k in np.flatnonzero(lost) if k not in unseen]
@@ -820,7 +1235,25 @@ def _what_is_hidden(
 def _block_resample(
     residual: np.ndarray, station: np.ndarray, ar1: dict[int, float], rng: np.random.Generator
 ) -> np.ndarray:
-    """Resample the residuals in blocks as long as the correlation of their station, at least one."""
+    """Resample the residuals in blocks as long as the correlation of their station, at least one.
+
+    Parameters
+    ----------
+    residual : np.ndarray
+        Residuals to resample, shape (n,). Set in `calibration.uncertainty._resampled_draws`.
+    station : np.ndarray
+        Station code of each value, shape (n,). Set in `calibration.uncertainty._resampled_draws`.
+    ar1 : dict[int, float]
+        Lag-1 correlation of the errors of each station, which sets its block length. Set in
+        `calibration.uncertainty._resampled_draws`.
+    rng : np.random.Generator
+        Seeded random generator. Set in `calibration.uncertainty._resampled_draws`.
+
+    Returns
+    -------
+    np.ndarray
+        Resampled residuals, shape (n,).
+    """
     out = np.empty_like(residual)
     for key, rho in ar1.items():
         index = np.flatnonzero(station == key)
@@ -834,16 +1267,70 @@ def _block_resample(
 
 
 def _cost_of_metric(misfit: Misfit, simulated: np.ndarray, observed: np.ndarray) -> float:
-    """The cost a search minimises for one metric, on one pool or as the mean of the stations."""
+    """The cost a search minimises for one metric, on one pool or as the mean of the stations.
+
+    Parameters
+    ----------
+    misfit : Misfit
+        Target whose metric, stations, dates and numbers are read. Set in
+        `calibration.uncertainty._total_cost`.
+    simulated : np.ndarray
+        Simulated values, shape (n,). Set in `calibration.uncertainty._total_cost`.
+    observed : np.ndarray
+        Observed values, shape (n,). Set in `calibration.uncertainty._total_cost`.
+
+    Returns
+    -------
+    float
+        Cost of the metric, on one pool or as the mean of the stations.
+
+    Raises
+    ------
+    ValueError
+        When the metric is not in `METRICS` and is no `module:function`.
+    """
     metric, station = misfit.metric, np.asarray(misfit.station).ravel().astype(int)
     if ":" in metric:
 
         def cost(s: np.ndarray, o: np.ndarray, one: np.ndarray) -> float:
+            """Compute the cost of an outside metric on one set of values.
+
+            Parameters
+            ----------
+            s : np.ndarray
+                Simulated values. Set in `calibration.uncertainty._total_cost`.
+            o : np.ndarray
+                Observed values. Set in `calibration.uncertainty._total_cost`.
+            one : np.ndarray
+                Mask of the values of one station, None for a pool. Not used here. Set in
+                `calibration.uncertainty._cost_of_metric`.
+
+            Returns
+            -------
+            float
+                Cost given by the function of the metric.
+            """
             return float(outside_metric(metric)(s, o))
 
     elif metric in METRICS:
 
         def cost(s: np.ndarray, o: np.ndarray, one: np.ndarray) -> float:
+            """Compute the cost of a metric of `METRICS` on one set of values.
+
+            Parameters
+            ----------
+            s : np.ndarray
+                Simulated values.
+            o : np.ndarray
+                Observed values.
+            one : np.ndarray
+                Mask of the values of one station, which picks their dates, None for a pool.
+
+            Returns
+            -------
+            float
+                Cost of the metric.
+            """
             days = None if misfit.days is None or one is None else misfit.days[one]
             days = None if days is None else days - days[0]
             value = compute(
@@ -869,7 +1356,24 @@ def _least_squares_start(
     observed: Sequence[np.ndarray],
     shifts: Sequence[np.ndarray] | None = None,
 ) -> np.ndarray:
-    """The least-squares fit of the linear model, the start of every refit."""
+    """The least-squares fit of the linear model, the start of every refit.
+
+    Parameters
+    ----------
+    targets : Sequence[_Target]
+        Series targets, from `calibration.uncertainty._prepare`.
+    observed : Sequence[np.ndarray]
+        Observed values of each target on the raw scale. Set in `calibration.uncertainty._refit_on`
+        or `calibration.uncertainty._resampled_draws`.
+    shifts : Sequence[np.ndarray] | None, optional
+        Change of the simulated values of each target on the raw scale, None for none. Set in
+        `calibration.uncertainty._shift_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Offset from the answer on the scale of the search, shape (p,).
+    """
     deriv = np.vstack([t.raw_deriv for t in targets])
     residual = np.concatenate(
         [
@@ -887,7 +1391,27 @@ def _refit_on(
     shifts: Sequence[np.ndarray] | None = None,
     gap_shifts: Sequence[float] | None = None,
 ) -> np.ndarray:
-    """The best point of the linear model on the measurements, from the answer."""
+    """The best point of the linear model on the measurements, from the answer.
+
+    Parameters
+    ----------
+    targets : Sequence[_Target]
+        Series targets, from `calibration.uncertainty._prepare`.
+    gaps : Sequence[_Gap]
+        Network targets, from `calibration.uncertainty._prepare_gap`.
+    numbers : WidthNumbers
+        Numbers of the widths, from `[calibration.widths]`.
+    shifts : Sequence[np.ndarray] | None, optional
+        Change of the simulated values of each target on the raw scale, None for none. Set in
+        `calibration.uncertainty._shift_of`.
+    gap_shifts : Sequence[float] | None, optional
+        Change of each signed gap, None for none. Set in `calibration.uncertainty._shift_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Best offset from the answer on the scale of the search, shape (p,).
+    """
     observed = [t.raw_simulated + t.raw_residual for t in targets]
     start = _least_squares_start(targets, observed, shifts)
     cost = partial(
@@ -906,6 +1430,21 @@ def _refit(cost, start: np.ndarray, numbers: WidthNumbers) -> np.ndarray:
 
     The tolerance is loose on purpose: the draws are read at their percentiles, which need a
     few digits of the fitted values, not nine.
+
+    Parameters
+    ----------
+    cost : Callable
+        Cost of an offset from the answer. Set in `calibration.uncertainty._refit_on` or
+        `calibration.uncertainty._resampled_draws`.
+    start : np.ndarray
+        Least-squares start, shape (p,), from `calibration.uncertainty._least_squares_start`.
+    numbers : WidthNumbers
+        Numbers of the widths, from `[calibration.widths]`.
+
+    Returns
+    -------
+    np.ndarray
+        Offset that minimises the cost, shape (p,).
     """
     from scipy.optimize import minimize
 
@@ -931,7 +1470,28 @@ def _total_cost(
     shifts: Sequence[np.ndarray] | None = None,
     gap_shifts: Sequence[float] | None = None,
 ) -> float:
-    """The weighted total cost of the linear model s0 + J d, network gaps included."""
+    """The weighted total cost of the linear model s0 + J d, network gaps included.
+
+    Parameters
+    ----------
+    d : np.ndarray
+        Offset from the answer on the scale of the search, shape (p,).
+    targets : Sequence[_Target]
+        Series targets, from `calibration.uncertainty._prepare`.
+    observed : Sequence[np.ndarray]
+        Observed values of each target on the raw scale.
+    gaps : Sequence[_Gap]
+        Network targets, from `calibration.uncertainty._prepare_gap`.
+    shifts : Sequence[np.ndarray] | None, optional
+        Change of the simulated values of each target on the raw scale, None for none.
+    gap_shifts : Sequence[float] | None, optional
+        Change of each signed gap, None for none.
+
+    Returns
+    -------
+    float
+        Weighted total cost.
+    """
     total = 0.0
     for index, (target, obs) in enumerate(zip(targets, observed, strict=True)):
         simulated = target.raw_simulated + target.raw_deriv @ d
@@ -957,6 +1517,25 @@ def _resampled_draws(
 
     The residuals are the ones of `settled`, the best point of the linear model: at the answer they
     would still hold what the search left to gain, which is no noise.
+
+    Parameters
+    ----------
+    targets : Sequence[_Target]
+        Series targets, from `calibration.uncertainty._prepare`.
+    gaps : Sequence[_Gap]
+        Network targets, from `calibration.uncertainty._prepare_gap`.
+    seed : int
+        Seed of the random generator. From `Result.seed`.
+    settled : np.ndarray
+        Best point of the linear model as an offset from the answer, shape (p,), from
+        `calibration.uncertainty._refit_on`.
+    numbers : WidthNumbers
+        Numbers of the widths, from `[calibration.widths]`.
+
+    Returns
+    -------
+    np.ndarray
+        One refitted offset per draw, shape (draws, p).
     """
     rng = np.random.default_rng(seed)
     best = [t.raw_simulated + t.raw_deriv @ settled for t in targets]
@@ -975,7 +1554,18 @@ def _resampled_draws(
 
 
 def _what(gaps: Sequence[_Gap]) -> str:
-    """Which values a width read between the trials holds, when it is not the one of one map."""
+    """Which values a width read between the trials holds, when it is not the one of one map.
+
+    Parameters
+    ----------
+    gaps : Sequence[_Gap]
+        Network targets, from `calibration.uncertainty._prepare_gap`.
+
+    Returns
+    -------
+    str
+        Words that name the values the width holds.
+    """
     if len(gaps) > 1:
         return "the values whose weighted gap stays within the accuracy of the targets"
     one = gaps[0]
@@ -988,6 +1578,25 @@ def _together_sentence(
     """One trade-off in plain numbers: the first up 10 %, what does the second do.
 
     `slope` is the move of the second for a unit move of the first, on the scale of the search.
+
+    Parameters
+    ----------
+    space : Space
+        Fitted parameters of the search, from `calibration.sharing.shared`.
+    values : Mapping[str, float]
+        SI value of each parameter at the answer, from `calibration.parameters.Space.values`.
+    i : int
+        Index of the first parameter. Set in `calibration.uncertainty.linearised`.
+    j : int
+        Index of the second parameter. Set in `calibration.uncertainty.linearised`.
+    slope : float
+        Move of the second parameter for a unit move of the first, on the scale of the search. Set
+        in `calibration.uncertainty.linearised`.
+
+    Returns
+    -------
+    str
+        One sentence that says how a 10 % rise of the first is undone by the second.
     """
     first, second = space.names[i], space.names[j]
     logs = [space.parameters[name].scale == "log" for name in (first, second)]

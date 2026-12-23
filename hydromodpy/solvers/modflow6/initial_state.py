@@ -40,7 +40,13 @@ from hydromodpy.solvers.modflow6.streams import put_reach_stages, stores_water
 
 
 def set_start_state(sim: Sim) -> None:
-    """Compute the start state a transient run asks for, and put it in its packages."""
+    """Compute the start state a transient run asks for, and put it in its packages.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run, before its files are written. From `solvers.modflow6.packages.assemble`.
+    """
     start, native = sim.model.initial, sim.native
     if np.all(sim.model.time.steady):
         return  # a steady run does not depend on its start
@@ -63,6 +69,18 @@ def reach_start(sim: Sim, start) -> dict[str, float]:
     It is the one of the state the run starts from. The stages of the first period, held until
     nothing moves, serve in two cases: this period is steady and sets them, or the start is only
     a head (`top`, a depth) and says nothing of the channels.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run. From `solvers.modflow6.packages.assemble`.
+    start : HeadRule | PriorState | SolvedState
+        State the run starts from. Set in `solvers.modflow6.initial_state.set_start_state`.
+
+    Returns
+    -------
+    dict[str, float]
+        Stage of each reach by id, in m.
     """
     restart_reaches(sim.model)
     stages = getattr(start, "reach_stages", None)
@@ -75,7 +93,19 @@ def reach_start(sim: Sim, start) -> dict[str, float]:
 
 
 def steady_start(sim: Sim) -> SolvedState:
-    """The steady head (nlay, n) and reach stages under the mean forcing of the run, m."""
+    """The steady head (nlay, n) and reach stages under the mean forcing of the run, m.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run. From `solvers.modflow6.packages.assemble` or set in
+        `solvers.modflow6.rerun.rerun`.
+
+    Returns
+    -------
+    SolvedState
+        Steady head, (nlay, n), and reach stages under the mean forcing, in m.
+    """
     folder = sim.folder / "steady_start"
     done = solve_start(steady_forcing(sim.model), sim.options, sim.call, folder)
     return SolvedState(
@@ -88,6 +118,16 @@ def cyclic_start(sim: Sim) -> SolvedState:
 
     Each cycle starts from the end of the one before. They have settled when no head and no
     stage moves by more than `tol_head_m` between the ends of two cycles.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run, with a cyclic start in its Model. From `solvers.modflow6.packages.assemble`.
+
+    Returns
+    -------
+    SolvedState
+        Heads, lake and reach stages once they settle, or after the last cycle allowed, in m.
     """
     strategy = sim.model.initial.strategy
     start = HeadRule("top")
@@ -132,6 +172,22 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
     options of the run say, and it runs the mf6 program, which writes nothing but the heads.
     A lake with exposed-band runoff needs libmf6, which sets its runoff at each step. The reaches
     store no water here: what a channel holds is gone in hours, long before the heads settle.
+
+    Parameters
+    ----------
+    model : Model
+        Model to run.
+    options : Options
+        Options of the run, loosened to the closure of `[solver.start]`. From `Sim.options`.
+    call : Call
+        Bounds and observers of the run. From `Sim.call`.
+    folder : Path
+        Folder of this run, beside the one of the main run.
+
+    Returns
+    -------
+    Sim
+        Run whose heads are read.
     """
     rivers = tuple(dataclasses.replace(net, storage=False) for net in model.rivers)
     model = dataclasses.replace(model, rivers=rivers)

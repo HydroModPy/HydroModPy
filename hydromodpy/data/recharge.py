@@ -142,7 +142,24 @@ class RechargeData(Section):
 
 
 def _stamps(freq: str, *, start, end=None, periods=None):
-    """Sample stamps. An end-anchored alias (ME, QE, YE) is moved to its period start."""
+    """Sample stamps. An end-anchored alias (ME, QE, YE) is moved to its period start.
+
+    Parameters
+    ----------
+    freq : str
+        Time step of the samples, a pandas frequency alias. Set in `data.recharge.synthetic`.
+    start : datetime or pd.Timestamp
+        First instant of the series.
+    end : datetime, optional
+        Last instant of the series. When None, `periods` sets the length.
+    periods : int, optional
+        Number of samples, used when `end` is None.
+
+    Returns
+    -------
+    pd.DatetimeIndex
+        Start instant of each sample.
+    """
     import pandas as pd
     from pandas.tseries.frequencies import to_offset
     from pandas.tseries.offsets import MonthEnd, QuarterEnd, YearEnd
@@ -161,7 +178,24 @@ def _stamps(freq: str, *, start, end=None, periods=None):
 
 
 def _sine_means(index, freq: str, amplitude: float, period_days: float) -> np.ndarray:
-    """`amplitude * sin(2 pi t / period_days)` averaged over the period each sample opens."""
+    """`amplitude * sin(2 pi t / period_days)` averaged over the period each sample opens.
+
+    Parameters
+    ----------
+    index : pd.DatetimeIndex
+        Start instant of each sample, from `data.recharge._stamps`.
+    freq : str
+        Time step of the samples, used to close the last one. Set in `data.recharge.synthetic`.
+    amplitude : float
+        Amplitude of the sine term, from `[data.recharge]`, in mm/day.
+    period_days : float
+        Period of the sine term in days, from `[data.recharge]`.
+
+    Returns
+    -------
+    np.ndarray
+        Mean of the sine term over each sample period, one value per sample, in mm/day.
+    """
     import pandas as pd
 
     after = _stamps(freq, start=index[-1], periods=2)[1]
@@ -175,7 +209,27 @@ def _sine_means(index, freq: str, amplitude: float, period_days: float) -> np.nd
 
 @source("recharge", "synthetic", kind="files")
 def synthetic(spec: SyntheticSource, request: Request, call: Call) -> Loaded:
-    """The generated series, in mm/day."""
+    """The generated series, in mm/day.
+
+    Parameters
+    ----------
+    spec : SyntheticSource
+        Source entry of `[data.recharge]`, with values, time step and sine term.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record of recharge in mm/day, from the start to the end of the request.
+
+    Raises
+    ------
+    DataError
+        When the number of values is neither one nor the number of samples.
+    """
     values = [float(v) for v in spec.values]
     freq = spec.freq or "D"
     index = _stamps(freq, start=request.start, end=request.end)

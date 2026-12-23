@@ -88,8 +88,20 @@ STRUCTURE_LOCK = threading.Lock()
 
 
 def write_time(sim, model: Model, options: Options) -> None:
-    """TDIS: the length of each period in s, its number of steps and how they grow. ATS, when
-    asked: the step that fails is cut."""
+    """Write TDIS and, when asked, ATS.
+
+    TDIS holds the length of each period in s, its number of steps and how they grow. ATS cuts the
+    step that fails.
+
+    Parameters
+    ----------
+    sim : flopy.mf6.MFSimulation
+        Simulation that receives the packages. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    """
     import flopy
 
     time, seconds = model.time, lengths(model.time)
@@ -112,6 +124,22 @@ def ats_perioddata(
     """The adaptive time step of each transient period: a step that fails is cut and retried.
 
     Rows are (period, first step, least step, longest step, growth, cut), steps in s.
+
+    Parameters
+    ----------
+    perlen : np.ndarray
+        Length of each period, in s. From `time.lengths`.
+    nstp : np.ndarray
+        Number of steps of each period. From `Model.time`.
+    steady : np.ndarray
+        True for the steady periods, which get no row. From `Model.time`.
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    list[tuple[int, float, float, float, float, float]]
+        Rows (period, first step, least step, longest step, growth, cut), steps in s.
     """
     step = np.asarray(perlen, dtype=float) / np.asarray(nstp, dtype=float)
     numbers = options.time_steps
@@ -129,7 +157,24 @@ def ats_perioddata(
 
 
 def write_matrix_solver(sim, options: Options, name: str, xt3d: bool):
-    """IMS: the closures, in m of head, and the iterations of the linear system. Returns it."""
+    """IMS: the closures, in m of head, and the iterations of the linear system. Returns it.
+
+    Parameters
+    ----------
+    sim : flopy.mf6.MFSimulation
+        Simulation that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    options : Options
+        Options of the solver, from `[solver]`.
+    name : str
+        Name of the simulation, used in the file names. From `solvers.modflow6.packages.safe_name`.
+    xt3d : bool
+        True when the flow takes the full gradient, from `solvers.modflow6.packages.xt3d_enabled`.
+
+    Returns
+    -------
+    flopy.mf6.ModflowIms
+        IMS package written.
+    """
     import flopy
 
     return flopy.mf6.ModflowIms(
@@ -148,8 +193,22 @@ def write_matrix_solver(sim, options: Options, name: str, xt3d: bool):
 
 
 def ims_complexity(options: Options, xt3d: bool) -> str:
-    """The preset of the linear solver, in the case MODFLOW 6 writes. SIMPLE is raised for the
-    matrices it cannot solve."""
+    """Give the preset of the linear solver, in the case MODFLOW 6 writes.
+
+    SIMPLE is raised for the matrices it cannot solve.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+    xt3d : bool
+        True when the flow takes the full gradient. From `solvers.modflow6.packages.xt3d_enabled`.
+
+    Returns
+    -------
+    str
+        `SIMPLE`, `MODERATE` or `COMPLEX`.
+    """
     if options.complexity != "simple":
         return options.complexity.upper()
     if xt3d:
@@ -158,8 +217,20 @@ def ims_complexity(options: Options, xt3d: bool) -> str:
 
 
 def ims_options(options: Options) -> dict:
-    """The settings of the linear solver the user wrote, in the case MODFLOW 6 writes; the
-    preset gives the others."""
+    """Give the settings of the linear solver the user wrote, in the case MODFLOW 6 writes.
+
+    The preset gives the others.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    dict
+        Keywords of the IMS package, those left unset removed.
+    """
     chosen = {
         "backtracking_number": options.backtracking_number,
         "linear_acceleration": options.linear_acceleration.upper()
@@ -199,6 +270,18 @@ def disv_arguments(model: Model, equal_thickness: float) -> dict:
     """The arguments of the DISV package: the mesh, the layers and the active cells.
 
     `equal_thickness` is the key of the options, m.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, with its mesh and column.
+    equal_thickness : float
+        Thickness difference under which a cell is not raised, in m, from `[solver]`.
+
+    Returns
+    -------
+    dict
+        Keyword arguments of the DISV package.
     """
     column = model.column
     nlay, n = column.botm.shape
@@ -221,6 +304,18 @@ def disv_geometry(model: Model) -> tuple[list, list]:
 
     The centre of a Voronoi cell is its seed, because the line between two seeds is
     perpendicular to their face. The centre of any other cell is the mean of its nodes.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    vertices : list
+        Rows `[index, x, y]` of the vertices.
+    cell2d : list
+        Rows `[index, x, y, number of nodes, nodes]` of the cells.
     """
     grid = model.grid
     points = np.asarray(grid.vertices, dtype=float)
@@ -237,7 +332,21 @@ def disv_geometry(model: Model) -> tuple[list, list]:
 
 
 def oriented(nodes: np.ndarray, vertices: np.ndarray) -> list[int]:
-    """The nodes of a cell clockwise, as DISV wants them, without the -1 that pad the row."""
+    """The nodes of a cell clockwise, as DISV wants them, without the -1 that pad the row.
+
+    Parameters
+    ----------
+    nodes : np.ndarray
+        Vertex indices of one cell, padded with -1. Set in
+        `solvers.modflow6.packages.disv_geometry`.
+    vertices : np.ndarray
+        Coordinates (x, y) of the vertices of the mesh. From `Model.grid`.
+
+    Returns
+    -------
+    list[int]
+        Vertex indices of the cell, clockwise.
+    """
     nodes = np.asarray(nodes, dtype=np.int64)
     nodes = nodes[nodes >= 0]
     x, y = vertices[nodes].T
@@ -256,6 +365,22 @@ def computational_top(
     The added volume is over the ground: it holds water only where a head goes over the ground,
     which the drains prevent where there are some. `vertical_conductivity` takes the added length
     back out of the vertical flow. A cell thinner by less than `equal_thickness` (m) stays as it is.
+
+    Parameters
+    ----------
+    ground : np.ndarray
+        Top of the first layer of each cell, (n,), in m. From `Model.column`.
+    bottom : np.ndarray
+        Bottom of the first layer of each cell, (n,), in m. From `Model.column`.
+    raised : np.ndarray
+        True on the cells whose top may be raised, from `solvers.modflow6.packages.raised_cells`.
+    equal_thickness : float
+        Thickness difference under which a cell stays as it is, in m.
+
+    Returns
+    -------
+    np.ndarray
+        Top given to MODFLOW 6, (n,), in m.
     """
     top = np.array(ground, dtype=float)
     if raised.any():
@@ -266,7 +391,18 @@ def computational_top(
 
 
 def raised_cells(model: Model) -> np.ndarray:
-    """The cells of the first layer whose top may be raised: active, and not under a lake."""
+    """The cells of the first layer whose top may be raised: active, and not under a lake.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    np.ndarray
+        True on the active cells of the first layer that are not under a lake, (n,).
+    """
     raised = columns.top_active_layer(model.column.idomain) == 0
     if model.descent is not None:
         raised &= np.asarray(model.descent.lake_of) < 0
@@ -274,7 +410,20 @@ def raised_cells(model: Model) -> np.ndarray:
 
 
 def raised_ratio(model: Model, equal_thickness: float) -> np.ndarray:
-    """The thickness of each first cell under the computational top over its real one, (n,)."""
+    """The thickness of each first cell under the computational top over its real one, (n,).
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    equal_thickness : float
+        Thickness difference under which a cell is not raised, in m, from `[solver]`.
+
+    Returns
+    -------
+    np.ndarray
+        Computational thickness over real thickness of each first cell, (n,).
+    """
     column, raised = model.column, raised_cells(model)
     ground, bottom = np.asarray(column.top, dtype=float), np.asarray(column.botm[0], dtype=float)
     top = computational_top(ground, bottom, raised, equal_thickness)
@@ -287,7 +436,19 @@ def raised_ratio(model: Model, equal_thickness: float) -> np.ndarray:
 
 
 def write_conductivity(gwf, model: Model, options: Options, xt3d: bool) -> None:
-    """NPF: K in m/s, on layers that can all drain, and how the water crosses a face."""
+    """NPF: K in m/s, on layers that can all drain, and how the water crosses a face.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    xt3d : bool
+        True when the flow takes the full gradient, from `solvers.modflow6.packages.xt3d_enabled`.
+    """
     import flopy
 
     flopy.mf6.ModflowGwfnpf(
@@ -304,7 +465,20 @@ def write_conductivity(gwf, model: Model, options: Options, xt3d: bool) -> None:
 
 
 def npf_switches(options: Options, xt3d: bool) -> dict:
-    """The keywords of NPF that change how the flow between two cells is computed."""
+    """The keywords of NPF that change how the flow between two cells is computed.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+    xt3d : bool
+        True when the flow takes the full gradient. From `solvers.modflow6.packages.xt3d_enabled`.
+
+    Returns
+    -------
+    dict
+        Keywords of NPF for the flow between two cells.
+    """
     terms = options.flow_terms
     found = {"xt3doptions": ["XT3D"] if xt3d else None}
     if xt3d and options.full_gradient.right_hand_side:
@@ -333,6 +507,18 @@ def vertical_conductivity(model: Model, equal_thickness: float) -> np.ndarray:
     times the ratio of the two thicknesses gives back the resistance of the real layer, with
     XT3D as with the standard conductance. A tilted tensor keeps its K33: XT3D also takes the
     lateral flow from it there, and no factor on K33 alone is right for both.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    equal_thickness : float
+        Thickness difference under which a cell is not raised, in m, from `[solver]`.
+
+    Returns
+    -------
+    np.ndarray
+        K33 written to NPF, (nlay, n), in m/s.
     """
     k33 = k33_of(np.asarray(model.K, dtype=float), model.K33, model.K_over_Kv)
     if k33.shape[0] == 1 or tensor_is_tilted(model):
@@ -343,7 +529,18 @@ def vertical_conductivity(model: Model, equal_thickness: float) -> np.ndarray:
 
 
 def k_tensor_kwargs(model: Model) -> dict[str, np.ndarray]:
-    """K22 and the angles of the conductivity tensor, when the model has them."""
+    """K22 and the angles of the conductivity tensor, when the model has them.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        K22 and the angles of the conductivity tensor the Model has, as keywords of NPF.
+    """
     kw = out.tensor_angles(model)
     if model.K22 is not None:
         kw["k22"] = np.asarray(model.K22, dtype=float)
@@ -351,7 +548,25 @@ def k_tensor_kwargs(model: Model) -> dict[str, np.ndarray]:
 
 
 def rewet_kwargs(model: Model, options: Options) -> dict:
-    """The rewetting of dry cells, for the scheme without Newton."""
+    """The rewetting of dry cells, for the scheme without Newton.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    dict
+        Rewetting keywords of NPF, empty without `rewet`.
+
+    Raises
+    ------
+    SolverError
+        When `rewet` is asked with Newton (E405).
+    """
     if not options.rewet:
         return {}
     if options.newton:
@@ -370,6 +585,18 @@ def xt3d_enabled(model: Model, options: Options) -> bool:
 
     The option of the user wins. Else it is on for a K tensor that needs it, for triangles,
     and for a mesh whose lines between centres cross the faces far from the right angle.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    bool
+        True when the flow between two cells takes the full gradient.
     """
     if options.xt3d is not None:
         return options.xt3d
@@ -387,6 +614,19 @@ def too_skewed(grid: Grid, rule: FullGradient) -> bool:
 
     The flux between two centres is then no longer consistent. The quantile of the angles says the
     same as the share, up to the interpolation between two faces of a small mesh.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh whose faces and cell centres give the angles. From `Model.grid`.
+    rule : FullGradient
+        Thresholds of the skewness, from `[solver.full_gradient]`.
+
+    Returns
+    -------
+    bool
+        True when more faces than `skew_share` are crossed at more than `skew_angle` from their
+        normal.
     """
     geo = geometry(grid)
     between = (geo.edge_cells[:, 1] >= 0) & (geo.edge_length > 0.0)
@@ -406,6 +646,18 @@ def tensor_needs_xt3d(model: Model, rule: FullGradient) -> bool:
 
     MODFLOW 6 reads angle2 and angle3 only under XT3D, and the flux between two cells drops
     the cross terms of a tensor turned in the plane.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    rule : FullGradient
+        Tolerances of the anisotropy, from `[solver.full_gradient]`.
+
+    Returns
+    -------
+    bool
+        True when the K tensor is tilted, or anisotropic off the faces of the cells.
     """
     if tensor_is_tilted(model):
         return True
@@ -421,13 +673,34 @@ def tensor_needs_xt3d(model: Model, rule: FullGradient) -> bool:
 
 
 def tensor_is_tilted(model: Model) -> bool:
-    """Whether a main axis of the K tensor leaves the horizontal (angle2 or angle3)."""
+    """Whether a main axis of the K tensor leaves the horizontal (angle2 or angle3).
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    bool
+        True when angle2 or angle3 is not zero somewhere.
+    """
     angles = model.angles or {}
     return any(np.any(angles[name] != 0.0) for name in ("angle2", "angle3") if name in angles)
 
 
 def warn_of_a_wrong_tensor(model: Model, options: Options, xt3d: bool) -> None:
-    """Warn of the two cases where MODFLOW 6 gives a K tensor a flow that is off."""
+    """Warn of the two cases where MODFLOW 6 gives a K tensor a flow that is off.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    xt3d : bool
+        True when the flow takes the full gradient. From `solvers.modflow6.packages.xt3d_enabled`.
+    """
     if not xt3d and tensor_needs_xt3d(model, options.full_gradient):
         warn(
             "xt3d = false with a K tensor that is tilted or off the cell faces: the "
@@ -447,7 +720,17 @@ def warn_of_a_wrong_tensor(model: Model, options: Options, xt3d: bool) -> None:
 
 
 def write_storage(gwf, model: Model, options: Options) -> None:
-    """STO: Ss in 1/m under the water table, Sy at the water table, none in a steady period."""
+    """STO: Ss in 1/m under the water table, Sy at the water table, none in a steady period.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    """
     import flopy
 
     steady = np.asarray(model.time.steady, dtype=bool)
@@ -467,7 +750,17 @@ def write_storage(gwf, model: Model, options: Options) -> None:
 
 
 def write_recharge(gwf, model: Model, options: Options) -> None:
-    """RCHA: the recharge of each cell, m/s."""
+    """RCHA: the recharge of each cell, m/s.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    """
     import flopy
 
     flopy.mf6.ModflowGwfrcha(
@@ -480,7 +773,17 @@ def write_recharge(gwf, model: Model, options: Options) -> None:
 
 
 def write_evaporation(gwf, model: Model, options: Options) -> None:
-    """EVTA: the uptake falls linearly from its rate at the surface to zero at `depth`."""
+    """EVTA: the uptake falls linearly from its rate at the surface to zero at `depth`.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    """
     import flopy
 
     evaporation = model.evaporation
@@ -498,7 +801,19 @@ def write_evaporation(gwf, model: Model, options: Options) -> None:
 
 
 def areal_rates(rates: np.ndarray) -> dict[int, float | np.ndarray]:
-    """A rate per cell (nper, n) in m/s by period, one number when it is the same everywhere."""
+    """A rate per cell (nper, n) in m/s by period, one number when it is the same everywhere.
+
+    Parameters
+    ----------
+    rates : np.ndarray
+        Rate of each period and cell, (nper, n), in m/s. From `Model.evaporation` or
+        `Model.recharge`.
+
+    Returns
+    -------
+    dict[int, float | np.ndarray]
+        Rates by period, one number when uniform, for the first period and each one that changes.
+    """
     rates = np.asarray(rates, dtype=float)
     return {
         kper: float(rates[kper, 0]) if np.ptp(rates[kper]) == 0.0 else rates[kper]
@@ -510,6 +825,16 @@ def changing_periods(series: np.ndarray) -> list[int]:
     """The first period, and each period whose values differ from the period before.
 
     MODFLOW 6 keeps the last values it read, so the other periods are not written.
+
+    Parameters
+    ----------
+    series : np.ndarray
+        Values with one row per period.
+
+    Returns
+    -------
+    list[int]
+        Index 0 and each period whose values differ from the period before.
     """
     series = np.atleast_2d(series)
     return [0, *(1 + np.flatnonzero((series[1:] != series[:-1]).any(axis=1))).tolist()]
@@ -520,6 +845,17 @@ def recharged_layer(idomain: np.ndarray) -> np.ndarray | None:
 
     MODFLOW 6 looks under the inactive cells by itself, but it stops on a pass-through cell (idomain < 0,
     a layer of zero thickness), which holds no water.
+
+    Parameters
+    ----------
+    idomain : np.ndarray
+        Activity of each cell of each layer, negative for a pass-through cell. From
+        `Column.idomain`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Layer that takes the recharge of each column, None to let MODFLOW 6 find it.
     """
     if not (np.asarray(idomain) < 0).any():
         return None
@@ -530,7 +866,17 @@ def recharged_layer(idomain: np.ndarray) -> np.ndarray | None:
 
 
 def write_fixed_heads(gwf, model: Model, rows: list[FixedHead]) -> None:
-    """CHD: one head per cell and period, m. `merge_fixed_heads` says who wins on a shared cell."""
+    """CHD: one head per cell and period, m. `merge_fixed_heads` says who wins on a shared cell.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package.
+    model : Model
+        Model of the run.
+    rows : list[FixedHead]
+        Fixed-head boundaries of the Model.
+    """
     import flopy
 
     merged = merge_fixed_heads(tuple(rows), int(model.time.ends.size))
@@ -551,6 +897,18 @@ def write_drains(gwf, model: Model, rows: list[Drain], depth: float | None = Non
 
     `mover` lets the drained water go to a lake or a reach. With a `depth` in m the
     conductance grows with the head over it.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package.
+    model : Model
+        Model of the run.
+    rows : list[Drain]
+        Drain boundaries of the Model.
+    depth : float | None, optional
+        Head above a drain over which its conductance grows, in m, None for a drain open or closed,
+        from `[solver.flow_terms]`.
     """
     import flopy
 
@@ -568,6 +926,20 @@ def drain_period_data(model: Model, rows: list[Drain], depth: float | None) -> d
     """The DRN rows of each period: layer, cell, elevation, conductance, and `depth` when it is set.
 
     Every row of the Model is written, in its order: a mover names a drain by its row.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    rows : list[Drain]
+        Drain boundaries of the Model.
+    depth : float | None
+        Drain depth added to each row, in m, None without it.
+
+    Returns
+    -------
+    dict[int, list]
+        DRN rows by period: layer, cell, elevation, conductance, and `depth` when set.
     """
     periods = {id(d): np.array([0]) if d.periods is None else np.asarray(d.periods) for d in rows}
     more = [] if depth is None else [float(depth)]
@@ -596,7 +968,20 @@ BOUNDARY_PACKAGES = {FixedHead: write_fixed_heads, Drain: write_drains}
 
 
 def write_wells(gwf, model: Model, options: Options, top: np.ndarray) -> None:
-    """WEL: a rate per well and period, m3/s, negative when it pumps."""
+    """WEL: a rate per well and period, m3/s, negative when it pumps.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    top : np.ndarray
+        Computational top of the first layer, (n,), in m, from
+        `solvers.modflow6.packages.computational_top`.
+    """
     import flopy
 
     wells = model.wells
@@ -632,6 +1017,25 @@ def well_flow_reduce_fraction(
 
     MODFLOW 6 counts the fraction on the raised top. There is one value for all the wells, so
     the most raised cell gives it.
+
+    Parameters
+    ----------
+    wells : Sequence[Well]
+        Wells of the Model. From `Model.wells`.
+    ground : np.ndarray
+        Real top of the first layer, (n,), in m. From `Model.column`.
+    top : np.ndarray
+        Computational top of the first layer, (n,), in m. From
+        `solvers.modflow6.packages.disv_arguments`.
+    bottom : np.ndarray
+        Bottom of the first layer, (n,), in m. From `Model.column`.
+    share : float
+        Share of the real thickness under which pumping is reduced, `well_reduction` of `[solver]`.
+
+    Returns
+    -------
+    float
+        Value of AUTO_FLOW_REDUCE, the share counted on the raised top of the most raised well cell.
     """
     cells = [int(well.cell) for well in wells if int(well.layer) == 0]
     real = (ground[cells] - bottom[cells]) / (top[cells] - bottom[cells])
@@ -639,7 +1043,15 @@ def well_flow_reduce_fraction(
 
 
 def write_barriers(gwf, model: Model) -> None:
-    """HFB: the conductance per unit area `hydchr` (1/s) of each face a wall crosses."""
+    """HFB: the conductance per unit area `hydchr` (1/s) of each face a wall crosses.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    """
     import flopy
 
     rows = [
@@ -665,6 +1077,13 @@ def write_transfers(gwf, model: Model) -> None:
 
     It comes last, because it names packages that must already exist. The rows of period 0 are
     `[pname1, id1, pname2, id2, mvrtype, value]`, with ids from 0.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
     """
     import flopy
 
@@ -711,6 +1130,31 @@ def assemble(
     - after `run`, `heads` (T, nlay, n) in m, `times` (T,) in s, `stamps` the (kstp, kper) of each
       from 0, and `means` the `PeriodMeans` of the flows (`results.mean_of` opens one)
     - `spent`: True once a `rerun` took the flopy objects, see there
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    call : Call
+        Bounds and observers of the run.
+    folder : Path
+        Folder of the simulation, made when missing.
+    name : str
+        Name of the run, used in the file names.
+    heads_only : bool, optional
+        True to save the heads and no flow.
+
+    Returns
+    -------
+    Sim
+        Run with its flopy simulation in memory, not written yet.
+
+    Raises
+    ------
+    SolverError
+        When K is missing, the mesh is `catchment`, or an option cannot serve this model.
     """
     import flopy
     from flopy.mf6.data.mfstructure import MFStructure
@@ -794,8 +1238,21 @@ def assemble(
 
 
 def write_outputs(gwf, options: Options, name: str, heads_only: bool) -> None:
-    """OC: the heads of the last step of each period, or of every step. libmf6 hands the flows
-    over in memory, so only the mf6 program writes them."""
+    """Write OC, the heads of the last step of each period, or of every step.
+
+    libmf6 hands the flows over in memory, so only the mf6 program writes them.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package. Set in `solvers.modflow6.packages.assemble`.
+    options : Options
+        Options of the solver, from `[solver]`.
+    name : str
+        Name of the run, used in the file names.
+    heads_only : bool
+        True to save only the last head of each period and no budget.
+    """
     import flopy
 
     save = [("HEAD", "ALL" if options.every_step and not heads_only else "LAST")]
@@ -811,7 +1268,18 @@ def write_outputs(gwf, options: Options, name: str, heads_only: bool) -> None:
 
 
 def start_head(model: Model) -> np.ndarray:
-    """The head the run starts from, (nlay, n) m."""
+    """The head the run starts from, (nlay, n) m.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, with its initial rule or state.
+
+    Returns
+    -------
+    np.ndarray
+        Head the run starts from, (nlay, n), in m.
+    """
     initial, column = model.initial, model.column
     if isinstance(initial, SolvedState):
         return np.asarray(initial.head, dtype=float).reshape(column.botm.shape)
@@ -825,6 +1293,18 @@ def refuse_implicit_lakes(model: Model, options: Options) -> None:
 
     The matrix is not symmetric, so the conjugate gradient (CG) does not apply, and a lake
     without a connection to the aquifer has no equation.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run, with lakes.
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Raises
+    ------
+    SolverError
+        When the linear solver is CG or a lake has no connection to the aquifer (E405).
     """
     cg = ims_complexity(options, xt3d=xt3d_enabled(model, options)) == "SIMPLE"
     if options.linear_acceleration == "cg" or (options.linear_acceleration is None and cg):
@@ -841,7 +1321,20 @@ def refuse_implicit_lakes(model: Model, options: Options) -> None:
 
 
 def safe_name(name: str, max_len: int = 16) -> str:
-    """Sanitize a MODFLOW 6 model name to lowercase <= `max_len` chars with a stable hash."""
+    """Sanitize a MODFLOW 6 model name to lowercase <= `max_len` chars with a stable hash.
+
+    Parameters
+    ----------
+    name : str
+        Name to make safe.
+    max_len : int, optional
+        Most characters of the result.
+
+    Returns
+    -------
+    str
+        Lower case name without spaces, cut and hashed when too long.
+    """
     text = re.sub(r"\s+", "_", str(name).strip()).lower()
     if len(text) <= max_len:
         return text
@@ -852,20 +1345,46 @@ def safe_name(name: str, max_len: int = 16) -> str:
 
 
 def write_all_digits(sim) -> None:
-    """Make flopy write the numbers of a simulation without rounding them."""
+    """Make flopy write the numbers of a simulation without rounding them.
+
+    Parameters
+    ----------
+    sim : flopy.mf6.MFSimulation
+        Simulation whose numbers are written without rounding. Set in
+        `solvers.modflow6.coupled_transport.followed` or `solvers.modflow6.packages.assemble`.
+    """
     sim.simulation_data.float_precision = FLOAT_DECIMALS
     sim.simulation_data.float_characters = FLOAT_WIDTH
 
 
 def write(sim: Sim) -> None:
-    """Write the input files of MODFLOW 6 in the folder of the simulation."""
+    """Write the input files of MODFLOW 6 in the folder of the simulation.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run, with its flopy simulation in `native`.
+    """
     refuse_long_paths(sim.native["flopy"])
     sim.native["flopy"].write_simulation(silent=True)
     sim.native["written"] = True
 
 
 def refuse_long_paths(sim, *, windows: bool = os.name == "nt") -> None:
-    """Refuse a path the Fortran runtime of Windows cannot open."""
+    """Refuse a path the Fortran runtime of Windows cannot open.
+
+    Parameters
+    ----------
+    sim : flopy.mf6.MFSimulation
+        Simulation to check. From `Sim.native` or `solvers.modflow6.coupled_transport.followed`.
+    windows : bool, optional
+        True to apply the path limit of Windows.
+
+    Raises
+    ------
+    SolverError
+        When a path is longer than Windows opens (E406).
+    """
     longest = max(workspace_paths(sim), key=len)
     if windows and len(longest) > WINDOWS_PATH_LIMIT:
         raise SolverError(
@@ -876,7 +1395,18 @@ def refuse_long_paths(sim, *, windows: bool = os.name == "nt") -> None:
 
 
 def workspace_paths(sim) -> list[str]:
-    """Every file MODFLOW 6 opens for a flopy simulation, inputs and outputs."""
+    """Every file MODFLOW 6 opens for a flopy simulation, inputs and outputs.
+
+    Parameters
+    ----------
+    sim : flopy.mf6.MFSimulation
+        Simulation to list. From `Sim.native` or `solvers.modflow6.coupled_transport.followed`.
+
+    Returns
+    -------
+    list[str]
+        Path of every input and output file MODFLOW 6 opens.
+    """
     folder = Path(sim.simulation_data.mfpath.get_sim_path()).absolute()
     names = ["mfsim.nam", "mfsim.lst"]
     packages = list(sim.sim_package_list)

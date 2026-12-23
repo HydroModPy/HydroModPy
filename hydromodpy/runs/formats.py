@@ -59,8 +59,33 @@ TOPOLOGY = (
 class Reduced:
     """What one variable of a request reduces to before a format writes it.
 
-    `data` is an xr.DataArray (time, [layer], face) for a field, a DataFrame for a series
-    or a table, a GeoDataFrame for a layer, a dict (values, transform, crs) for a raster.
+    Parameters
+    ----------
+    kind : str
+        One of "field", "series", "table", "layer", "raster", "mesh" or "run".
+    variable : str
+        Current name of the variable, after the conversions.
+    data : Any, optional
+        DataArray (time, [layer], face) for a field, DataFrame for a series or a table, GeoDataFrame
+        for a layer, dict (values, transform, crs) for a raster.
+    units : str, optional
+        Unit of the values.
+    statistic : str, optional
+        Statistic that groups the values.
+    space : str, optional
+        "cells", "catchment", "points", "stations" or the zone file.
+    times : np.ndarray | None, optional
+        End of each output step, datetime64[s].
+    labels : tuple[str, ...], optional
+        One per output step, for file and column names.
+    one_instant : bool, optional
+        True when each output step is one period, not a group.
+    static : bool, optional
+        True when the field does not vary in time.
+    geometry : Any, optional
+        Zones as a GeoDataFrame.
+    name : str, optional
+        Stem of the automatic file name.
     """
 
     kind: str  # "field", "series", "table", "layer", "raster", "mesh" or "run"
@@ -79,7 +104,31 @@ class Reduced:
 
 @dataclass(frozen=True)
 class WriteContext:
-    """What a writer needs: the run, its mesh, the reduced variables, where and how."""
+    """What a writer needs: the run, its mesh, the reduced variables, where and how.
+
+    Parameters
+    ----------
+    run : Run
+        Run that is exported.
+    grid : Grid
+        Mesh of the run.
+    parts : tuple[Reduced, ...]
+        Reduced variables to write, several only for a format that holds them together.
+    folder : Path
+        Resolved output folder, which exists.
+    file : Path | None
+        Exact file of the request, None when it names none.
+    format : Format
+        Format that writes the files.
+    crs : str | None
+        CRS asked for the output, None when the request names none, from `[[export]]`.
+    resolution : float | None
+        Pixel size of a GeoTIFF, in m, None for the side of the smallest cell, from `[[export]]`.
+    nodata : float
+        Value of a GeoTIFF pixel without data, from `[[export]]`.
+    max_pixels : int, optional
+        Largest GeoTIFF written, in pixels, from `[[export]]`.
+    """
 
     run: Run
     grid: Grid
@@ -100,7 +149,25 @@ class WriteContext:
 
 @dataclass(frozen=True)
 class Format:
-    """One export format: what it holds, and the one function that writes it."""
+    """One export format: what it holds, and the one function that writes it.
+
+    Parameters
+    ----------
+    suffix : str
+        File suffix with its dot, such as ".nc".
+    writes : tuple[str, ...]
+        Kinds of variable the format holds.
+    instants : str
+        "one" for one file per instant, "many" for every instant in one file.
+    reprojects : tuple[str, ...]
+        Kinds that `crs` reprojects.
+    together : bool
+        Whether one file holds several variables.
+    function : Callable[[WriteContext], list[Path]]
+        Writer of the format, which returns the files it wrote.
+    help : str
+        Description of the format in words.
+    """
 
     suffix: str  # ".nc"
     writes: tuple[str, ...]  # the kinds it holds
@@ -112,7 +179,18 @@ class Format:
 
 
 def _crs_of(grid: Grid) -> str | None:
-    """The CRS of the mesh as text, `EPSG:2154` (the store keeps the epsg code as an int)."""
+    """The CRS of the mesh as text, `EPSG:2154` (the store keeps the epsg code as an int).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `WriteContext.grid`.
+
+    Returns
+    -------
+    str | None
+        CRS as text such as `EPSG:2154`, None when the mesh has none.
+    """
     crs = grid.crs
     if crs is None:
         return None
@@ -120,9 +198,30 @@ def _crs_of(grid: Grid) -> str | None:
 
 
 def path_of(ctx: WriteContext, label: str = "") -> Path:
-    """The file a writer writes: `file` when the request names one, else
-    `<variable>[_<instant>]` under the folder; the instant is in the name only for a
-    format of one instant per file. A plugin format of the annex reads it too."""
+    """Give the path of the file a writer writes.
+
+    It is `file` when the request names one, else `<variable>[_<instant>]` under the folder. The
+    instant is in the name only for a format of one instant per file. A plugin format of the annex
+    reads it too.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request being written.
+    label : str, optional
+        Label of the instant. Its colons are removed, since Windows takes none in a file name. Set
+        in `runs.formats.write_geotiff` or `runs.formats.write_vtu`.
+
+    Returns
+    -------
+    Path
+        Path of the file.
+
+    Raises
+    ------
+    ConfigError
+        When `file` names one file and the request holds several instants.
+    """
     one = ctx.format.instants == "one"
     if ctx.file is not None:
         if one and len(ctx.reduced.labels) > 1:
@@ -143,6 +242,16 @@ def _cell_methods(reduced: Reduced) -> str:
     An output step that is one period of the run is a `point` in time; a grouped one
     carries the statistic that reduced it. Over area, the field keeps its own method:
     `sum` for an extensive field, `mean` for an intensive one.
+
+    Parameters
+    ----------
+    reduced : Reduced
+        Variable of an exported field. Set in `runs.formats.write_netcdf`.
+
+    Returns
+    -------
+    str
+        CF `cell_methods` text, over time and over area.
     """
     spec = FIELDS.get(reduced.variable)
     area = "mean"
@@ -158,8 +267,20 @@ def _cell_methods(reduced: Reduced) -> str:
 
 
 def write_netcdf(ctx: WriteContext) -> list[Path]:
-    """Write the mesh topology and the fields as one NetCDF (UGRID-1.0, CF-1.11), readable
-    by QGIS and by `xugrid.open_dataset`."""
+    """Write the mesh topology and the fields as one NetCDF file.
+
+    The file follows UGRID-1.0 and CF-1.11 and is readable by QGIS and by `xugrid.open_dataset`.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with one or several fields.
+
+    Returns
+    -------
+    list[Path]
+        The file written, in a list of one.
+    """
     src = ctx.run.dataset()
     ds = src[[v for v in TOPOLOGY if v in src.variables]].copy()
     ds.attrs = dict(src.attrs)
@@ -194,9 +315,27 @@ def write_netcdf(ctx: WriteContext) -> list[Path]:
 
 
 def write_geotiff(ctx: WriteContext) -> list[Path]:
-    """Write a terrain raster on its own pixels, or rasterise a mesh field at `resolution`
-    (default: the side of the smallest cell), one file per instant, by the cell that holds
-    the centre of each pixel."""
+    """Write a terrain raster or a mesh field as GeoTIFF.
+
+    A terrain raster keeps its own pixels. A mesh field is rasterised at `resolution` (default: the
+    side of the smallest cell), one file per instant, each pixel taking the cell that holds its
+    centre.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with a raster or a field.
+
+    Returns
+    -------
+    list[Path]
+        Files written.
+
+    Raises
+    ------
+    ConfigError
+        When the raster exceeds `max_pixels`, or `file` names one file for several instants.
+    """
     from rasterio.transform import Affine, from_origin
 
     reduced = ctx.reduced
@@ -238,7 +377,24 @@ def write_geotiff(ctx: WriteContext) -> list[Path]:
 
 
 def _write_raster(out: Path, band, transform, src_crs, dst_crs, nodata: float) -> None:
-    """Write one band as a GeoTIFF, reprojected (nearest) when `dst_crs` differs."""
+    """Write one band as a GeoTIFF, reprojected (nearest) when `dst_crs` differs.
+
+    Parameters
+    ----------
+    out : Path
+        GeoTIFF to write. Set in `runs.formats.write_geotiff`.
+    band : np.ndarray
+        Pixel values (rows, columns), float32. Set in `runs.formats.write_geotiff`.
+    transform : Affine
+        Affine transform of the band. Set in `runs.formats.write_geotiff`.
+    src_crs : str | None
+        CRS of the band, None when it has none. From `runs.formats._crs_of` or set in
+        `runs.formats.write_geotiff`.
+    dst_crs : str | None
+        CRS asked for the file, None to keep `src_crs`. From `WriteContext.crs`.
+    nodata : float
+        Value of a pixel without data. From `WriteContext.nodata`.
+    """
     import rasterio
     from rasterio.transform import array_bounds
     from rasterio.warp import Resampling, calculate_default_transform, reproject
@@ -280,8 +436,21 @@ def _write_raster(out: Path, band, transform, src_crs, dst_crs, nodata: float) -
 
 
 def _frame_of(ctx: WriteContext):
-    """The table a CSV or a Parquet writes: dates as ISO text, a series with what was done
-    to it as columns. A layer stays a GeoDataFrame, written as GeoParquet."""
+    """Build the table a CSV or a Parquet file writes.
+
+    Dates are ISO text and a series gets what was done to it as columns. A layer stays a
+    GeoDataFrame, written as GeoParquet.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with a series, a table or a layer.
+
+    Returns
+    -------
+    DataFrame | GeoDataFrame
+        Copy of the data, a layer being reprojected to `crs` when asked.
+    """
     import pandas as pd
 
     reduced = ctx.reduced
@@ -299,8 +468,21 @@ def _frame_of(ctx: WriteContext):
 
 
 def write_csv(ctx: WriteContext) -> list[Path]:
-    """Write the table as a CSV: `,` separator, `.` decimal mark whatever the locale,
-    UTF-8, times as ISO text."""
+    """Write the table as a CSV file.
+
+    The separator is `,` and the decimal mark `.` whatever the locale, in UTF-8, with times as ISO
+    text.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with a series or a table.
+
+    Returns
+    -------
+    list[Path]
+        The file written, in a list of one.
+    """
     frame = _frame_of(ctx)
     out = path_of(ctx)
     frame.to_csv(out, index=False, sep=",", decimal=".", lineterminator="\n", encoding="utf-8")
@@ -308,7 +490,18 @@ def write_csv(ctx: WriteContext) -> list[Path]:
 
 
 def write_parquet(ctx: WriteContext) -> list[Path]:
-    """Write the table as a Parquet file."""
+    """Write the table as a Parquet file.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with a series, a table or a layer.
+
+    Returns
+    -------
+    list[Path]
+        The file written, in a list of one.
+    """
     frame = _frame_of(ctx)
     out = path_of(ctx)
     frame.to_parquet(out, index=False)
@@ -319,8 +512,29 @@ def write_parquet(ctx: WriteContext) -> list[Path]:
 
 
 def _vector_frame(ctx: WriteContext, reduced: Reduced):
-    """The GeoDataFrame a vector format writes: a layer as it is, the cells as polygons or
-    the zones of the request, with one column per instant."""
+    """Build the GeoDataFrame a vector format writes.
+
+    It holds a layer as it is, or the cells as polygons or the zones of the request with one column
+    per instant.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request being written.
+    reduced : Reduced
+        Variable to turn into a table. From `WriteContext.reduced` or set in
+        `runs.formats.write_geopackage`.
+
+    Returns
+    -------
+    GeoDataFrame
+        Geometries and values, in the CRS asked, else in that of the data.
+
+    Raises
+    ------
+    ConfigError
+        When the run and the request give no CRS, or a series has no polygons.
+    """
     import geopandas as gpd
 
     from hydromodpy.grid import cell_polygons
@@ -358,7 +572,18 @@ def _vector_frame(ctx: WriteContext, reduced: Reduced):
 
 
 def _short_names(frame):
-    """Column names of at most ten characters, unique, as a Shapefile requires."""
+    """Column names of at most ten characters, unique, as a Shapefile requires.
+
+    Parameters
+    ----------
+    frame : GeoDataFrame
+        Table whose column names are too long for a Shapefile. From `runs.formats._vector_frame`.
+
+    Returns
+    -------
+    GeoDataFrame
+        Same table with unique names of at most ten characters.
+    """
     used: set[str] = set()
     names = []
     for column in frame.columns:
@@ -373,7 +598,18 @@ def _short_names(frame):
 
 
 def write_geopackage(ctx: WriteContext) -> list[Path]:
-    """Write one GeoPackage with one layer per variable, named after it."""
+    """Write one GeoPackage with one layer per variable, named after it.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with one or several variables.
+
+    Returns
+    -------
+    list[Path]
+        The file written, in a list of one. An older file is replaced.
+    """
     out = path_of(ctx)
     out.unlink(missing_ok=True)  # an older file would keep its other layers
     for reduced in ctx.parts:
@@ -385,8 +621,20 @@ def write_geopackage(ctx: WriteContext) -> list[Path]:
 
 
 def write_shapefile(ctx: WriteContext) -> list[Path]:
-    """Write one Shapefile; column names are cut to ten characters, the `.prj` carries
-    the CRS."""
+    """Write one Shapefile.
+
+    Column names are cut to ten characters and the `.prj` carries the CRS.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with one field, series or layer.
+
+    Returns
+    -------
+    list[Path]
+        The `.shp` file, in a list of one.
+    """
     out = path_of(ctx)
     _short_names(_vector_frame(ctx, ctx.reduced)).to_file(out, driver="ESRI Shapefile")
     return [out]
@@ -396,7 +644,18 @@ def write_shapefile(ctx: WriteContext) -> list[Path]:
 
 
 def write_vtu(ctx: WriteContext) -> list[Path]:
-    """Write the field as cell data of a VTU for ParaView, one file per instant."""
+    """Write the field as cell data of a VTU for ParaView, one file per instant.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request with one field.
+
+    Returns
+    -------
+    list[Path]
+        Files written, one per instant.
+    """
     from hydromodpy.mesh.msh import to_vtu
 
     reduced = ctx.reduced
@@ -417,8 +676,25 @@ def write_vtu(ctx: WriteContext) -> list[Path]:
 
 
 def write_msh(ctx: WriteContext) -> list[Path]:
-    """Write the mesh as a gmsh 2.2 ASCII triangulation, with its line families as
-    named edge groups. Refused on a mesh that is not a triangulation."""
+    """Write the mesh as a gmsh 2.2 ASCII triangulation.
+
+    The line families become named edge groups. It is refused on a mesh that is not a triangulation.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Request whose variable is the mesh.
+
+    Returns
+    -------
+    list[Path]
+        The file written, in a list of one.
+
+    Raises
+    ------
+    ConfigError
+        When a cell of the mesh is not a triangle.
+    """
     from hydromodpy.mesh.inputs import Triangulation
     from hydromodpy.mesh.msh import write_msh
 

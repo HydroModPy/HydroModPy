@@ -52,6 +52,28 @@ def write_streams(gwf, model: Model, name: str, options) -> dict | None:
     """The SFR package, its OBS6 file and its TS6 file, None without a network.
 
     Returns what the reader of the run needs: the observations and the reach geometry.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the SFR package. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run.
+    name : str
+        Name of the run, the stem of the SFR files.
+    options : Options
+        Options of the flow solver, from `[solver]`.
+
+    Returns
+    -------
+    dict | None
+        Observation file, network id, observation entries and reach geometry, None without a
+        network.
+
+    Raises
+    ------
+    SolverError
+        When the model has more than one network.
     """
     import flopy
 
@@ -171,7 +193,26 @@ def write_streams(gwf, model: Model, name: str, options) -> dict | None:
 def sfr_period_rows(
     net, time: TimeAxis, *, mode: str, ts6_min_periods: int
 ) -> tuple[dict[int, list], list[Ts6Series]]:
-    """The SFR PERIOD rows and TS6 series, per forcing keyword and per target reach."""
+    """The SFR PERIOD rows and TS6 series, per forcing keyword and per target reach.
+
+    Parameters
+    ----------
+    net : ReachNetwork
+        River network with its forcings, from `model.streams.resolve_network`.
+    time : TimeAxis
+        Time axis of the Model. From `Model.time`.
+    mode : str
+        "inline", "ts6" or "auto", the `forcing_mode` of `[solver]`.
+    ts6_min_periods : int
+        Periods above which "auto" writes TS6 series, from `[solver]`.
+
+    Returns
+    -------
+    rows : dict[int, list]
+        PERIOD rows by period number.
+    series : list[Ts6Series]
+        TS6 series that the rows name.
+    """
     rows: dict[int, list] = {}
     ts_series: list[Ts6Series] = []
     nper = int(time.ends.size)
@@ -215,6 +256,20 @@ def sfr_diversion_rows(net) -> tuple[list[list], dict[int, int], dict[int, list]
 
     MF6 numbers the diversions of one reach from 0 (idv) and keeps a flow until a later
     period changes it.
+
+    Parameters
+    ----------
+    net : ReachNetwork
+        River network with its diversions, from `model.streams.resolve_network`.
+
+    Returns
+    -------
+    declared : list[list]
+        DIVERSIONS rows (source reach, idv, target reach, rule).
+    count : dict[int, int]
+        Number of diversions of each source reach.
+    rows : dict[int, list]
+        PERIOD rows of the diverted flows by period number.
     """
     if net.diversion_source is None:
         return [], {}, {}
@@ -242,7 +297,18 @@ def sfr_diversion_rows(net) -> tuple[list[list], dict[int, int], dict[int, list]
 
 
 def stores_water(model: Model) -> bool:
-    """Whether the reaches keep water from one step to the next. A steady run stores nothing."""
+    """Whether the reaches keep water from one step to the next. A steady run stores nothing.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    bool
+        True when a network has storage and a period is transient.
+    """
     return any(net.storage for net in model.rivers) and not np.all(model.time.steady)
 
 
@@ -251,6 +317,16 @@ def put_reach_stages(sfr, net, stages: dict[str, float]) -> None:
 
     Without them MODFLOW 6 starts from empty channels, after a steady first period too, and
     the outflow drops until they are full again.
+
+    Parameters
+    ----------
+    sfr : flopy.mf6.ModflowGwfsfr
+        Built SFR package, from `solvers.modflow6.streams.write_streams`.
+    net : ReachNetwork
+        River network of the package, from `model.streams.resolve_network`.
+    stages : dict[str, float]
+        Stage of each reach in m, by reach id, from `solvers.modflow6.initial_state.reach_start`. A
+        stage under the bed is raised to the bed.
     """
     beds = zip(net.ids, net.rtp, strict=True)
     # MODFLOW 6 stops on a stage under the bed
@@ -262,8 +338,25 @@ def put_reach_stages(sfr, net, stages: dict[str, float]) -> None:
 
 
 def _sfr_obs(net, *, has_mover: bool):
-    """The SFR OBS6 records and the entry that names each one: per-reach scalars, gw exchange,
-    mover."""
+    """Build the SFR OBS6 records and the entry that names each one.
+
+    The records are the scalars of each reach, its exchange with the groundwater when it has a cell
+    and its mover flows.
+
+    Parameters
+    ----------
+    net : ReachNetwork
+        River network, from `model.streams.resolve_network`.
+    has_mover : bool
+        True when a transfer goes from or to a reach. Set in
+        `solvers.modflow6.streams.write_streams`.
+
+    Returns
+    -------
+    tuple
+        Records (name, type, (reach,)) and one entry per record with its name, network, reach and
+        quantity.
+    """
     obslist: list[tuple] = []
     entries: list[dict] = []
     for ifno in range(net.n):

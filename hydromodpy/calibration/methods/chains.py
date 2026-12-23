@@ -133,7 +133,25 @@ class DaMhGpOptions(Options):
 
 
 def _step_vector(space: Space, options: DaMhGpOptions) -> np.ndarray:
-    """The walk width on each parameter, on the scale of the search."""
+    """The walk width on each parameter, on the scale of the search.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : DaMhGpOptions
+        Options of the method.
+
+    Returns
+    -------
+    np.ndarray
+        Width of a step on each parameter, (size,), on the scale of the search.
+
+    Raises
+    ------
+    CalibrationError
+        When `step` does not name the parameters or is not positive.
+    """
     step = options.step
     if step is None:
         return np.minimum(options.auto_step, options.auto_step_share * space.width)
@@ -153,7 +171,30 @@ def _step_vector(space: Space, options: DaMhGpOptions) -> np.ndarray:
 
 
 def _log_post(trial: Trial, point: np.ndarray, space: Space, noise: float | None) -> float:
-    """The log-posterior of a played point: log-likelihood plus the log-prior."""
+    """The log-posterior of a played point: log-likelihood plus the log-prior.
+
+    Parameters
+    ----------
+    trial : Trial
+        Trial of the played point. Set in `calibration.methods.chains.da_mh_gp`.
+    point : np.ndarray
+        Point on the scale of the search, (size,). Set in `calibration.methods.chains.da_mh_gp`.
+    space : Space
+        Parameters of the search.
+    noise : float | None
+        Accuracy of the targets as an RMSE, used when the score has no log-likelihood. From
+        `DaMhGpOptions.noise`.
+
+    Returns
+    -------
+    float
+        Log-posterior, minus infinity for a failed trial.
+
+    Raises
+    ------
+    CalibrationError
+        When neither the score nor `noise` gives a likelihood.
+    """
     if trial.failed:
         return -math.inf
     score = trial.score
@@ -171,13 +212,35 @@ def _log_post(trial: Trial, point: np.ndarray, space: Space, noise: float | None
 
 
 def _log_draw(rng: np.random.Generator) -> float:
-    """log of a uniform draw, -inf at zero."""
+    """log of a uniform draw, -inf at zero.
+
+    Parameters
+    ----------
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+
+    Returns
+    -------
+    float
+        The logarithm.
+    """
     draw = rng.random()
     return math.log(draw) if draw > 0.0 else -math.inf
 
 
 def _effective_size(x: np.ndarray) -> float:
-    """Effective size of one parameter, by the initial positive sequence of Geyer (1992)."""
+    """Effective size of one parameter, by the initial positive sequence of Geyer (1992).
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Chain of one parameter, one dimension. Set in `calibration.methods.chains.da_mh_gp`.
+
+    Returns
+    -------
+    float
+        Effective number of samples.
+    """
     n = x.size
     if n < 4:
         return float(n)
@@ -203,7 +266,29 @@ def _effective_size(x: np.ndarray) -> float:
 def da_mh_gp(
     space: Space, options: DaMhGpOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Metropolis-Hastings with delayed acceptance on a GP of the log-posterior."""
+    """Metropolis-Hastings with delayed acceptance on a GP of the log-posterior.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : DaMhGpOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator of points that returns an `Answer` with the sample of the chain.
+
+    Raises
+    ------
+    CalibrationError
+        When scikit-learn is missing.
+    """
     try:
         from sklearn.gaussian_process import GaussianProcessRegressor
         from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
@@ -219,6 +304,21 @@ def da_mh_gp(
     size = space.size
 
     def fit_gp(xs: np.ndarray, ys: np.ndarray) -> object | None:
+        """Fit a Gaussian process to the log-posterior of the played points.
+
+        Parameters
+        ----------
+        xs : np.ndarray
+            Played points, (n, size), on the scale of the search. Set in
+            `calibration.methods.chains.da_mh_gp`.
+        ys : np.ndarray
+            Log-posterior at each point, (n,). Set in `calibration.methods.chains.da_mh_gp`.
+
+        Returns
+        -------
+        object | None
+            The fitted regressor, None when the fit fails.
+        """
         kernel = ConstantKernel(options.amplitude, options.amplitude_bounds) * RBF(
             options.length_share * space.width, options.length_bounds
         ) + WhiteKernel(options.white_noise, options.white_noise_bounds)
@@ -232,6 +332,20 @@ def da_mh_gp(
         return gp
 
     def gp_mean(gp: object | None, point: np.ndarray) -> float:
+        """Predict the log-posterior of one point with the surrogate.
+
+        Parameters
+        ----------
+        gp : object | None
+            Regressor from `da_mh_gp.fit_gp`, None when the fit failed.
+        point : np.ndarray
+            Point on the scale of the search, (size,). Set in `calibration.methods.chains.da_mh_gp`.
+
+        Returns
+        -------
+        float
+            Predicted mean, 0 without a regressor.
+        """
         if gp is None:
             return 0.0
         return float(gp.predict(np.atleast_2d(point))[0])

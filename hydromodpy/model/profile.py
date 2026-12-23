@@ -16,7 +16,22 @@ from hydromodpy.units import Length
 
 
 def vertical_factor(profile: VerticalProfile, depth: np.ndarray) -> np.ndarray:
-    """The factor of `profile` at `depth`, an array of depths in m, 0 or more."""
+    """The factor of `profile` at `depth`, an array of depths in m, 0 or more.
+
+    Parameters
+    ----------
+    profile : VerticalProfile
+        Depth profile of the property, from its `profile` table. From `PropertyValue.profile` or set
+        in `model.properties.warn_a_k_profile_on_few_layers`.
+    depth : np.ndarray
+        Depths under the ground in m, 0 at the ground and positive downward. From
+        `model.profile.layer_depths` or set in `model.properties._map_one`.
+
+    Returns
+    -------
+    np.ndarray
+        Factor on the property, same shape as `depth`.
+    """
     depth = np.asarray(depth, dtype=float)
     if profile.depth is not None:
         out = np.exp(-depth / float(profile.depth))
@@ -36,6 +51,21 @@ def layer_depths(profile: VerticalProfile, interfaces: np.ndarray) -> np.ndarray
     never negative. A graded exponential profile reads the depth scaled by the decay length
     of its ground, which goes linearly from `ground_low` to `ground_high`, so the factor is
     exp(-depth / length(ground)).
+
+    Parameters
+    ----------
+    profile : VerticalProfile
+        Depth profile of the property, from its `profile` table. From `PropertyValue.profile` or set
+        in `model.properties.warn_a_k_profile_on_few_layers`.
+    interfaces : np.ndarray
+        Elevations in m of the ground, then of the base of each layer, (nlay + 1, n). Set in
+        `model.properties._profile_transmissivity_error_pct` or `model.properties.map_properties`.
+
+    Returns
+    -------
+    np.ndarray
+        Depth in m at which each layer reads the profile, (nlay, n), never negative and scaled by
+        the decay length of the ground when the profile is graded.
     """
     z = np.asarray(interfaces, dtype=float)
     ground, tops, bases = z[0], z[:-1], z[1:]

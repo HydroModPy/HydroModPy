@@ -76,7 +76,21 @@ class CellSampling(Numbers):
 
 @dataclass(frozen=True)
 class Bands:
-    """Axis-aligned bands: zone i spans [cuts[i - 1], cuts[i]), cut boundaries go up."""
+    """Axis-aligned bands: zone i spans [cuts[i - 1], cuts[i]), cut boundaries go up.
+
+    Parameters
+    ----------
+    id : str
+        Name of the support, the entry of `[model.zones]`.
+    axis : str
+        Axis the bands are cut along, "x" or "y".
+    cuts : tuple[float, ...]
+        Coordinates of the boundaries along the axis, in m, increasing.
+    keys : tuple[str, ...]
+        Zone names in the order of the bands, one more than `cuts`.
+    samples : int
+        Points along the side of a cell that measure the share of each zone, from `[model.zones]`.
+    """
 
     id: str
     axis: str
@@ -87,7 +101,21 @@ class Bands:
 
 @dataclass(frozen=True)
 class Rings:
-    """Concentric rings around `centre` (m): zone i spans radii [cuts[i - 1], cuts[i])."""
+    """Concentric rings around `centre` (m): zone i spans radii [cuts[i - 1], cuts[i]).
+
+    Parameters
+    ----------
+    id : str
+        Name of the support, the entry of `[model.zones]`.
+    centre : tuple[float, float]
+        Centre (x, y) of the rings, in m.
+    cuts : tuple[float, ...]
+        Radii of the boundaries, in m, increasing.
+    keys : tuple[str, ...]
+        Zone names from the centre outwards, one more than `cuts`.
+    samples : int
+        Points along the side of a cell that measure the share of each zone, from `[model.zones]`.
+    """
 
     id: str
     centre: tuple[float, float]  # m
@@ -98,7 +126,21 @@ class Rings:
 
 @dataclass(frozen=True)
 class RasterZones:
-    """Zones from a 2D integer class raster (row 0 at north, 0 = no zone)."""
+    """Zones from a 2D integer class raster (row 0 at north, 0 = no zone).
+
+    Parameters
+    ----------
+    id : str
+        Name of the support.
+    codes : np.ndarray
+        2D array of integer classes, row 0 at the north, 0 for no zone.
+    to_zone : dict[int, str]
+        Zone name of each positive class code.
+    transform : tuple[float, float, float, float, float, float]
+        Affine transform in rasterio order (a, b, c, d, e, f).
+    samples : int
+        Points along the side of a cell that measure the share of each zone.
+    """
 
     id: str
     codes: np.ndarray
@@ -114,7 +156,19 @@ class RasterZones:
 
 @dataclass(frozen=True)
 class VectorZones:
-    """Zones from polygon geometries; `index` maps each polygon part to `keys`."""
+    """Zones from polygon geometries; `index` maps each polygon part to `keys`.
+
+    Parameters
+    ----------
+    id : str
+        Name of the support.
+    geometries : np.ndarray
+        Polygons of the zones (shapely), one per part.
+    index : np.ndarray
+        Zone of each polygon, as an index into `keys`.
+    keys : tuple[str, ...]
+        Zone names.
+    """
 
     id: str
     geometries: np.ndarray
@@ -127,7 +181,20 @@ Support = Bands | Rings | RasterZones | VectorZones
 
 @dataclass(frozen=True)
 class ZoneFractions:
-    """Zone shares per cell: `values` has shape (n_cells, n_zones) in `keys` order."""
+    """Zone shares per cell: `values` has shape (n_cells, n_zones) in `keys` order.
+
+    Parameters
+    ----------
+    keys : tuple[str, ...]
+        Zone names, the columns of `values`.
+    values : np.ndarray
+        Share of each zone in each cell, (n_cells, n_zones), a row of zeros for a cell no zone
+        covers.
+    source : Literal['vector', 'sampled']
+        "vector" for exact polygon intersections, "sampled" for a point lattice.
+    n_engine_cells : int
+        Number of cells assigned whole to the zone the mesh engine gave them, 0 when none is.
+    """
 
     keys: tuple[str, ...]
     values: np.ndarray
@@ -143,7 +210,33 @@ def raster_zones(
     *,
     samples: int,
 ) -> RasterZones:
-    """Build a `RasterZones` support from a 2D class array and positive code-to-label map."""
+    """Build a `RasterZones` support from a 2D class array and positive code-to-label map.
+
+    Parameters
+    ----------
+    sid : str
+        Name of the support.
+    codes : np.ndarray
+        2D array of classes, row 0 at the north, 0 for no zone. From `Loaded.rasters`.
+    to_zone : Mapping[int, str]
+        Zone name of each positive class code. From `data.geology.classes_of`.
+    transform : tuple
+        Affine transform in rasterio order (a, b, c, d, e, f). From `Loaded.rasters`.
+    samples : int
+        Points along the side of a cell, raised to 2 when smaller. Set in
+        `model.model.hydraulic_properties` or `pipeline.mesh.contacts_of`.
+
+    Returns
+    -------
+    RasterZones
+        Support with stripped zone names and int32 codes.
+
+    Raises
+    ------
+    ConfigError
+        When the class array is empty or not 2D, or a code is not positive or a name is empty
+        (E101).
+    """
     codes = np.asarray(codes, dtype=np.int32)
     table = {int(code): str(label).strip() for code, label in to_zone.items()}
     if codes.ndim != 2 or codes.size == 0:
@@ -164,7 +257,28 @@ def vector_zones(
     keys: tuple[str, ...],
     clip: tuple[float, float, float, float] | None = None,
 ) -> VectorZones:
-    """Build a `VectorZones` support, repairing invalid polygons, clipping, and exploding multipolygons."""
+    """Build a `VectorZones` support from polygons.
+
+    Invalid polygons are repaired, then clipped, and multipolygons are exploded.
+
+    Parameters
+    ----------
+    sid : str
+        Name of the support.
+    geometries : Iterable
+        Polygons or multipolygons (shapely), one per feature. From `Loaded.features`.
+    labels : Iterable
+        Zone name of each feature, each found in `keys`. From `Loaded.features`.
+    keys : tuple[str, ...]
+        Zone names, in the order of the zone indices. Set in `model.supports.geology_zones`.
+    clip : tuple[float, float, float, float] | None, optional
+        Box (xmin, ymin, xmax, ymax) the polygons are clipped to, None to keep them whole.
+
+    Returns
+    -------
+    VectorZones
+        Support of valid single polygons, each with the index of its zone.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -190,7 +304,20 @@ def vector_zones(
 
 
 def geology_zones(geology: Loaded | None) -> RasterZones | VectorZones | None:
-    """The zones of the geology map the data step loaded, None without one."""
+    """The zones of the geology map the data step loaded, None without one.
+
+    Parameters
+    ----------
+    geology : Loaded | None
+        Geology map of `[data.geology]`, None when it was not loaded. Set in
+        `model.model.hydraulic_properties` or `pipeline.mesh.contacts_of`.
+
+    Returns
+    -------
+    RasterZones | VectorZones | None
+        Polygon zones from the features, else class zones from the first raster, None without
+        either.
+    """
     if geology is None:
         return None
     if geology.features is not None and not geology.features.empty:
@@ -207,7 +334,23 @@ def geology_zones(geology: Loaded | None) -> RasterZones | VectorZones | None:
 
 
 def zone_locator(support: Support) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
-    """Return a vectorized point locator `(x, y) -> zone index` (-1 outside any zone)."""
+    """Return a vectorized point locator `(x, y) -> zone index` (-1 outside any zone).
+
+    Parameters
+    ----------
+    support : Support
+        Bands, rings or class raster to locate points in. Set in `model.properties.map_properties`.
+
+    Returns
+    -------
+    Callable[[np.ndarray, np.ndarray], np.ndarray]
+        Function that maps arrays of x and y to zone indices.
+
+    Raises
+    ------
+    ConfigError
+        When the support holds polygons (E101).
+    """
     if isinstance(support, Bands):
         cuts = np.asarray(support.cuts, dtype=float)
         return lambda x, y: np.searchsorted(cuts, x if support.axis == "x" else y, side="right")
@@ -223,6 +366,21 @@ def zone_locator(support: Support) -> Callable[[np.ndarray, np.ndarray], np.ndar
         nrows, ncols = support.codes.shape
 
         def locate(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+            """Return the zone index of each point of a class raster.
+
+            Parameters
+            ----------
+            x : np.ndarray
+                x coordinates of the points, in the CRS of the raster.
+            y : np.ndarray
+                y coordinates of the points, in the CRS of the raster.
+
+            Returns
+            -------
+            np.ndarray
+                Index into the zone names of each point, -1 outside the raster or on a code without
+                a zone.
+            """
             col = np.floor((x - c) / abs(a)).astype(np.int64)
             row = np.floor((f - y) / abs(e)).astype(np.int64)
             inside = (row >= 0) & (row < nrows) & (col >= 0) & (col < ncols)
@@ -244,7 +402,19 @@ def zone_locator(support: Support) -> Callable[[np.ndarray, np.ndarray], np.ndar
 
 @cache
 def quad_weights(n: int) -> np.ndarray:
-    """Bilinear weights (n^2, 4) of an n x n midpoint lattice over a quadrilateral."""
+    """Bilinear weights (n^2, 4) of an n x n midpoint lattice over a quadrilateral.
+
+    Parameters
+    ----------
+    n : int
+        Number of points along each side, raised to 2 when smaller. From
+        `model.raster.points_per_side` or set in `model.properties.map_properties`.
+
+    Returns
+    -------
+    np.ndarray
+        Weights of the four corners at each point, (n^2, 4).
+    """
     n = max(2, int(n))
     u = (np.arange(n, dtype=float) + 0.5) / float(n)
     uu, vv = np.meshgrid(u, u, indexing="xy")
@@ -260,7 +430,18 @@ def quad_weights(n: int) -> np.ndarray:
 
 @cache
 def triangle_weights(n: int) -> np.ndarray:
-    """Barycentric weights of an n x n midpoint lattice clipped inside a triangle."""
+    """Barycentric weights of an n x n midpoint lattice clipped inside a triangle.
+
+    Parameters
+    ----------
+    n : int
+        Number of points along each side of the lattice, raised to 2 when smaller.
+
+    Returns
+    -------
+    np.ndarray
+        Barycentric weights of the points inside the triangle, one row of 3 per point.
+    """
     n = max(2, int(n))
     u = (np.arange(n, dtype=float) + 0.5) / float(n)
     uu, vv = np.meshgrid(u, u, indexing="xy")
@@ -270,7 +451,24 @@ def triangle_weights(n: int) -> np.ndarray:
 
 
 def _polygon_points(verts: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Sample a convex polygon by fanning triangles from vertex 0 with density ~ sqrt(area)."""
+    """Sample a convex polygon by fanning triangles from vertex 0 with density ~ sqrt(area).
+
+    Parameters
+    ----------
+    verts : np.ndarray
+        Corners (x, y) of a convex polygon, (n_corners, 2). From `Grid.vertices`.
+    n : int
+        Lattice density of the largest triangle of the fan. The others have a density proportional
+        to the square root of their area. From `model.raster.points_per_side` or set in
+        `model.properties.map_properties`.
+
+    Returns
+    -------
+    x : np.ndarray
+        x coordinates of the points, the centroid alone for a polygon of zero area.
+    y : np.ndarray
+        y coordinates of the points.
+    """
     if verts.shape[0] < 3:
         return verts[:, 0].copy(), verts[:, 1].copy()
     a, b, c = verts[0], verts[1:-1], verts[2:]
@@ -291,7 +489,28 @@ def _polygon_points(verts: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def grid_points(grid: Grid, cells: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sample points for `cells`: returns `(cell_index, x, y)` flat arrays in metres."""
+    """Sample points for `cells`: returns `(cell_index, x, y)` flat arrays in metres.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh whose cells are sampled, from `pipeline.mesh.mesh_of`.
+    cells : np.ndarray
+        Indices of the cells to sample. Set in `model.raster.raster_cells` or
+        `model.supports._sampled`.
+    n : int
+        Number of points along a side of a cell. From `model.raster.points_per_side` or set in
+        `model.properties.map_properties`.
+
+    Returns
+    -------
+    cell_index : np.ndarray
+        Cell of each point.
+    x : np.ndarray
+        x coordinate of each point, in m.
+    y : np.ndarray
+        y coordinate of each point, in m.
+    """
     kind = "polygon" if grid.engine == "voronoi" else cell_type(grid)
     verts_all = np.asarray(grid.vertices, dtype=float)
     if kind == "quadrilateral":
@@ -316,7 +535,21 @@ def grid_points(grid: Grid, cells: np.ndarray, n: int) -> tuple[np.ndarray, np.n
 
 
 def _sampled(grid: Grid, support: RasterZones | Bands | Rings) -> np.ndarray:
-    """Fraction of each zone among the sampled points of every cell."""
+    """Fraction of each zone among the sampled points of every cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh whose cells are sampled, from `pipeline.mesh.mesh_of`.
+    support : RasterZones | Bands | Rings
+        Bands, rings or class raster. Set in `model.properties.map_properties`.
+
+    Returns
+    -------
+    np.ndarray
+        Share of each zone in each cell, (n_cells, n_zones). Points outside every zone are left out
+        for a class raster only.
+    """
     locate, n = zone_locator(support), support.samples
     nz, n_cells = len(support.keys), len(grid.cells)
     labelled = isinstance(support, RasterZones)
@@ -338,7 +571,20 @@ def _sampled(grid: Grid, support: RasterZones | Bands | Rings) -> np.ndarray:
 
 
 def _vector(grid: Grid, zones: VectorZones) -> np.ndarray:
-    """Exact area fraction of each polygon zone inside every cell, normalized by covered area."""
+    """Exact area fraction of each polygon zone inside every cell, normalized by covered area.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh whose cells are intersected, from `pipeline.mesh.mesh_of`.
+    zones : VectorZones
+        Polygon zones. Set in `model.properties.map_properties`.
+
+    Returns
+    -------
+    np.ndarray
+        Share of each zone in the covered area of each cell, (n_cells, n_zones).
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -370,6 +616,27 @@ def zone_fractions(
 
     Meshes declaring `exact_faces` assign each named cell whole to its engine zone once
     majority agreement reaches `zone_agreement`; otherwise raises MeshError (E302).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh that receives the shares, from `pipeline.mesh.mesh_of`.
+    support : Support
+        Zones to measure on the cells. Set in `model.properties.map_properties`.
+    sampling : CellSampling, optional
+        How a cell reads the zones, of which only `zone_agreement` is used here. From
+        `PropertyValue.sampling`.
+
+    Returns
+    -------
+    ZoneFractions
+        Shares of each zone per cell.
+
+    Raises
+    ------
+    MeshError
+        When the zones of a mesh cut along the zones agree with the support on less than
+        `zone_agreement` of the cells (E302).
     """
     keys = support.keys
     vector = isinstance(support, VectorZones)
@@ -477,6 +744,26 @@ def _within(span: tuple[float, float], cuts: list[float | str], what: str) -> li
     """The cuts in m, a share (`"30 %"`) read along `span`. They increase, strictly inside it.
 
     A length is checked against the span only when the span is the one of the domain.
+
+    Parameters
+    ----------
+    span : tuple[float, float]
+        Low and high end of the extent, in m, (0.0, 1.0) when the extent is not known yet. Set in
+        `model.supports.ZoneOptions._one_name_per_zone` or `model.supports.build_support`.
+    cuts : list[float | str]
+        Cuts as written, each a coordinate or radius in m or a share of the extent as a text.
+    what : str
+        Name of the extent in the refusal message.
+
+    Returns
+    -------
+    list[float]
+        Cuts in m, a share being read along `span`.
+
+    Raises
+    ------
+    ValueError
+        When a cut is outside `span` or the cuts do not increase.
     """
     low, high = span
     found, known = [], span != (0.0, 1.0)
@@ -496,7 +783,29 @@ def _within(span: tuple[float, float], cuts: list[float | str], what: str) -> li
 def build_support(
     name: str, options: ZoneOptions, bounds: tuple[float, float, float, float]
 ) -> Bands | Rings:
-    """The bands or the rings of one [model.zones] entry on the domain `(xmin, ymin, xmax, ymax)`."""
+    """The bands or the rings of one [model.zones] entry on the domain `(xmin, ymin, xmax, ymax)`.
+
+    Parameters
+    ----------
+    name : str
+        Name of the entry of `[model.zones]`. Set in `model.model.hydraulic_properties` or
+        `pipeline.mesh.contacts_of`.
+    options : ZoneOptions
+        Cuts and zone names of the entry, from `[model.zones]`.
+    bounds : tuple[float, float, float, float]
+        Extent of the domain (xmin, ymin, xmax, ymax), in m. From `Site.bounds` or set in
+        `pipeline.mesh.contacts_of`.
+
+    Returns
+    -------
+    Bands | Rings
+        Bands along x or y, or rings around the centre.
+
+    Raises
+    ------
+    ConfigError
+        When a cut or the centre does not fit the domain (E101).
+    """
     xmin, ymin, xmax, ymax = bounds
     try:
         if options.radii is None:
@@ -519,7 +828,22 @@ def support_contacts(
     bounds: tuple[float, float, float, float],
     numbers: LineNumbers = LineNumbers(),
 ) -> GeologyLines:
-    """The lines between the bands or the rings of a support, on `bounds`."""
+    """The lines between the bands or the rings of a support, on `bounds`.
+
+    Parameters
+    ----------
+    support : Bands | Rings
+        Bands or rings, from `model.supports.build_support`.
+    bounds : tuple[float, float, float, float]
+        Extent of the domain (xmin, ymin, xmax, ymax), in m. Set in `pipeline.mesh.contacts_of`.
+    numbers : LineNumbers, optional
+        Numbers of the line drawing, from `[mesh.lines]`.
+
+    Returns
+    -------
+    GeologyLines
+        Lines where two zones meet.
+    """
     if isinstance(support, Bands):
         return contact_lines(
             band_zones(support.axis, support.cuts, support.keys, bounds, relative=False),
@@ -539,7 +863,20 @@ def support_contacts(
 
 
 def vector_contacts(zones: VectorZones, numbers: LineNumbers = LineNumbers()) -> GeologyLines:
-    """The shared edges between the polygons of a vector geology map, noded on the map grid."""
+    """The shared edges between the polygons of a vector geology map, noded on the map grid.
+
+    Parameters
+    ----------
+    zones : VectorZones
+        Polygon zones of a geology map, from `model.supports.geology_zones`.
+    numbers : LineNumbers, optional
+        Numbers of the line drawing, from `[mesh.lines]`.
+
+    Returns
+    -------
+    GeologyLines
+        Shared edges between the polygons, snapped to the `map_grid` of `numbers`.
+    """
     keys = [zones.keys[i] for i in zones.index]
     return contact_lines(
         zip(keys, zones.geometries, strict=True), grid=numbers.map_grid, numbers=numbers

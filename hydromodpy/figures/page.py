@@ -47,7 +47,19 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere }
 
 @dataclass(frozen=True)
 class Drawn:
-    """A figure of a page, with the name that draws it again, what it shows and its options."""
+    """A figure of a page, with the name that draws it again, what it shows and its options.
+
+    Parameters
+    ----------
+    figure : Figure
+        The matplotlib figure.
+    name : str
+        Name that draws the figure again.
+    shows : str
+        Sentence that says what the figure shows, its caption.
+    options : Mapping[str, Any]
+        Options the figure was drawn with, by name.
+    """
 
     figure: Figure
     name: str
@@ -57,7 +69,15 @@ class Drawn:
 
 @dataclass(frozen=True)
 class Folded:
-    """A part the reader opens when needed."""
+    """A part the reader opens when needed.
+
+    Parameters
+    ----------
+    title : str
+        Text of the line that opens the part.
+    part : Part
+        Content shown once opened.
+    """
 
     title: str
     part: Part
@@ -68,7 +88,24 @@ Part = str | Figure | Drawn | pd.DataFrame | dict | Folded
 
 
 def write_page(path: Path, title: str, sections: Iterable[tuple[str, Iterable[Any]]]) -> Path:
-    """Write a page: its title, the links to its sections, then each one with its parts."""
+    """Write a page: its title, the links to its sections, then each one with its parts.
+
+    Parameters
+    ----------
+    path : Path
+        HTML file to write. Its parent folder is created. Set in `figures.report.report` or
+        `pipeline.overview.overview`.
+    title : str
+        Title of the page. From `pipeline.overview._prepared` or set in `figures.report.report`.
+    sections : Iterable[tuple[str, Iterable[Any]]]
+        Pairs (heading, parts). A section without parts is left out. Set in `figures.report.report`
+        or `pipeline.overview.overview`.
+
+    Returns
+    -------
+    Path
+        Path of the written page.
+    """
     links, body, number = [], [], 0
     for heading, parts in sections:
         shown = []
@@ -97,6 +134,20 @@ def write_page(path: Path, title: str, sections: Iterable[tuple[str, Iterable[An
 
 
 def _image(figure: Figure, shows: str = "") -> str:
+    """Encode a figure as an HTML image held in the page.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure to save as PNG at its screen resolution. Set in `figures.page.write_page`.
+    shows : str, optional
+        Alternative text of the image. Set in `figures.page.write_page`.
+
+    Returns
+    -------
+    str
+        The `img` element.
+    """
     held = io.BytesIO()
     figure.savefig(held, dpi=style_of(figure).screen_dpi, format="png")
     image = base64.b64encode(held.getvalue()).decode("ascii")
@@ -104,6 +155,20 @@ def _image(figure: Figure, shows: str = "") -> str:
 
 
 def _html(part: Part, number: int) -> str:
+    """Write one part of a section as HTML.
+
+    Parameters
+    ----------
+    part : Part
+        Text, figure, table, dict or folded part. Set in `figures.page.write_page`.
+    number : int
+        Number of the last captioned figure. Set in `figures.page.write_page`.
+
+    Returns
+    -------
+    str
+        HTML of the part.
+    """
     if isinstance(part, Folded):
         inside = _html(part.part, number)
         return f"<details><summary>{escape(part.title)}</summary>{inside}</details>"

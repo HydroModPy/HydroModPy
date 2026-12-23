@@ -38,7 +38,16 @@ from hydromodpy.terrain.engine import D8_WBT, NODATA
 
 @dataclass(frozen=True)
 class StreamTree:
-    """The stream cells of a grid, by flat index."""
+    """The stream cells of a grid, by flat index.
+
+    Parameters
+    ----------
+    downstream : dict[int, int]
+        Stream cell to the stream cell it drains to, -1 when it drains to none, by flat index.
+    donors : dict[int, int]
+        Stream cell to the number of stream cells that drain to it, 0 at a headwater, 2 or more at a
+        confluence.
+    """
 
     downstream: dict[int, int]
     """Stream cell -> the stream cell it drains to, -1 when it drains to none."""
@@ -53,14 +62,40 @@ class StreamTree:
 
 
 def _stream_cells(streams: Raster) -> np.ndarray:
-    """Mask of the stream cells: a positive value that is not no-data."""
+    """Mask of the stream cells: a positive value that is not no-data.
+
+    Parameters
+    ----------
+    streams : Raster
+        Stream raster, positive on the streams. From `terrain.numpy_d8.streams` or set in
+        `terrain.streams.network`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the stream cells.
+    """
     values = streams.values
     mask = values > 0
     return mask if streams.nodata is None else mask & (values != streams.nodata)
 
 
 def stream_tree(pointer: Raster, streams: Raster) -> StreamTree:
-    """The tree of the stream cells, joined by the D8 pointer."""
+    """The tree of the stream cells, joined by the D8 pointer.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes. From `Site.pointer`.
+    streams : Raster
+        Stream raster on the same grid. From `terrain.numpy_d8.streams` or set in
+        `terrain.streams.network`.
+
+    Returns
+    -------
+    StreamTree
+        Tree of the stream cells.
+    """
     mask = _stream_cells(streams)
     rows, cols = mask.shape
     downstream: dict[int, int] = {}
@@ -82,7 +117,22 @@ def _downstream(tree: StreamTree) -> Iterator[tuple[int, int, int]]:
     """Each stream cell that drains to another, with that cell and its donors not visited yet.
 
     A cell comes after all its donors. The last headwater comes first, and its stream is
-    followed as far down as its confluences allow."""
+    followed as far down as its confluences allow.
+
+    Parameters
+    ----------
+    tree : StreamTree
+        Tree of the stream cells, from `terrain.stream_tree.stream_tree`.
+
+    Yields
+    ------
+    cell : int
+        Flat index of a stream cell.
+    to : int
+        Flat index of the cell it drains to.
+    waiting : int
+        Donors of `to` not yet visited, this cell included.
+    """
     waiting = dict(tree.donors)
     ready = tree.headwaters
     while ready:
@@ -96,7 +146,23 @@ def _downstream(tree: StreamTree) -> Iterator[tuple[int, int, int]]:
 
 
 def _grid(cells: dict[int, int], background: np.ndarray, dtype) -> np.ndarray:
-    """The values of the stream cells written on a background grid."""
+    """The values of the stream cells written on a background grid.
+
+    Parameters
+    ----------
+    cells : dict[int, int]
+        Value of each stream cell, by flat index. Set in `terrain.stream_tree.strahler_order` or
+        `terrain.stream_tree.stream_links`.
+    background : np.ndarray
+        Grid of the values of the other cells. From `terrain.stream_tree._background`.
+    dtype : numpy dtype
+        Type of the result.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of the background with the stream values written.
+    """
     out = background.astype(dtype)
     out.ravel()[list(cells)] = list(cells.values())
     return out
@@ -106,7 +172,22 @@ def remove_short_streams(pointer: Raster, streams: Raster, min_length: float) ->
     """The streams without the ones that are `min_length` m long or less.
 
     At a confluence the longest stream goes on and the others end there. The length of a stream
-    is measured from its headwater to the cell where it ends."""
+    is measured from its headwater to the cell where it ends.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes. From `Site.pointer`.
+    streams : Raster
+        Stream raster on the same grid. From `terrain.numpy_d8.streams`.
+    min_length : float
+        Length in m at or below which a stream is removed. From `Streams.prune`.
+
+    Returns
+    -------
+    Raster
+        Stream raster without the short streams.
+    """
     tree = stream_tree(pointer, streams)
     cols = pointer.shape[1]
     dx, dy = abs(pointer.transform[0]), abs(pointer.transform[4])
@@ -131,7 +212,20 @@ def strahler_order(pointer: Raster, streams: Raster) -> Raster:
     """The Strahler order of each stream cell, 0 elsewhere, no-data off the pointer.
 
     A headwater has order 1. Where streams meet, the order is the highest of theirs, plus one
-    when two of them or more have it."""
+    when two of them or more have it.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes. From `Site.pointer`.
+    streams : Raster
+        Stream raster on the same grid. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    Raster
+        int16 raster of Strahler orders.
+    """
     tree = stream_tree(pointer, streams)
     order = dict.fromkeys(tree.headwaters, 1)
     met: dict[int, list[int]] = {}  # confluence -> the orders that reached it
@@ -149,7 +243,20 @@ def stream_links(pointer: Raster, streams: Raster) -> Raster:
     """The number of the link of each stream cell, 0 elsewhere, no-data off the pointer.
 
     A link runs from a headwater or a confluence to the next confluence. The numbers are
-    distinct and some are not used."""
+    distinct and some are not used.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes. From `Site.pointer`.
+    streams : Raster
+        Stream raster on the same grid. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    Raster
+        int32 raster of link numbers.
+    """
     tree = stream_tree(pointer, streams)
     link = {cell: number for number, cell in enumerate(tree.headwaters, start=1)}
     last = len(link) + 1
@@ -165,14 +272,43 @@ def stream_links(pointer: Raster, streams: Raster) -> Raster:
 
 
 def _background(pointer: Raster) -> np.ndarray:
-    """0 on the cells of the pointer, no-data elsewhere."""
+    """0 on the cells of the pointer, no-data elsewhere.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer in the d8_wbt codes. From `Site.pointer`.
+
+    Returns
+    -------
+    np.ndarray
+        Grid of 0 and `NODATA`.
+    """
     return np.where(pointer.values == pointer.nodata, NODATA, 0)
 
 
 def streams_to_lines(streams: Raster, pointer: Raster, all_vertices: bool, clip: Any = None) -> Any:
-    """The links as lines in the CRS of `pointer`, from cell centre to cell centre, cut by the
-    polygon `clip` when given. A line keeps a vertex where it turns, or at every cell when
-    `all_vertices`."""
+    """Draw the stream links as lines from cell centre to cell centre.
+
+    The lines are in the CRS of `pointer`. A line keeps a vertex where it turns, or at every cell
+    when `all_vertices`.
+
+    Parameters
+    ----------
+    streams : Raster
+        Stream raster. Set in `terrain.streams.network`.
+    pointer : Raster
+        D8 pointer in the d8_wbt codes. From `Site.pointer`.
+    all_vertices : bool
+        True to keep a vertex at every cell. From `Streams.all_vertices`.
+    clip : Any, optional
+        Polygon that cuts the lines, None to keep them whole. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    Any
+        GeoDataFrame of lines.
+    """
     import geopandas as gpd
     from shapely.geometry import LineString
 
@@ -184,6 +320,22 @@ def streams_to_lines(streams: Raster, pointer: Raster, all_vertices: bool, clip:
     a, _, c, _, e, f = pointer.transform
 
     def centre(row: int, col: int) -> tuple[float, float]:
+        """Return the centre of a cell.
+
+        Parameters
+        ----------
+        row : int
+            Row of the cell.
+        col : int
+            Column of the cell.
+
+        Returns
+        -------
+        x : float
+            Easting of the centre.
+        y : float
+            Northing of the centre.
+        """
         return c + (col + 0.5) * a, f + (row + 0.5) * e
 
     lines = []
@@ -219,8 +371,33 @@ def streams_to_lines(streams: Raster, pointer: Raster, all_vertices: bool, clip:
 
 
 def _end(code: int, row: int, col: int, rows: int, cols: int, centre) -> tuple[float, float]:
-    """The last point of a line whose last stream cell is (row, col): the cell it drains to
-    beyond the streams, or its own centre when it drains nowhere."""
+    """Return the last point of a line that stops at a given stream cell.
+
+    The point is the centre of the cell it drains to beyond the streams, or its own centre when it
+    drains nowhere.
+
+    Parameters
+    ----------
+    code : int
+        D8 code of the last stream cell. Set in `terrain.stream_tree.streams_to_lines`.
+    row : int
+        Row of that cell. Set in `terrain.stream_tree.streams_to_lines`.
+    col : int
+        Column of that cell. Set in `terrain.stream_tree.streams_to_lines`.
+    rows : int
+        Number of rows of the grid. Set in `terrain.stream_tree.streams_to_lines`.
+    cols : int
+        Number of columns of the grid. Set in `terrain.stream_tree.streams_to_lines`.
+    centre : callable
+        Function that gives the (x, y) centre of a row and column.
+
+    Returns
+    -------
+    x : float
+        Easting of the point.
+    y : float
+        Northing of the point.
+    """
     if code in D8_WBT:
         row, col = row + D8_WBT[code][0], col + D8_WBT[code][1]
     return centre(row, col)

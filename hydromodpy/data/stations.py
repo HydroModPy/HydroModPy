@@ -56,7 +56,17 @@ STATION_CODE = re.compile(r"^[A-Z]\d{7}(\d{2})?$")
 
 @dataclass(frozen=True)
 class Product:
-    """One Hub'Eau hydrometry product: a served value times `factor` reaches `unit` (SI)."""
+    """One Hub'Eau hydrometry product: a served value times `factor` reaches `unit` (SI).
+
+    Parameters
+    ----------
+    variable : str
+        Name of the measured variable.
+    unit : str
+        SI unit of the values.
+    factor : float
+        Factor from a served value to `unit`.
+    """
 
     variable: str
     unit: str
@@ -253,7 +263,27 @@ class WaterQualityData(Window):
 def _search_box(
     spec: StationSearch, request: Request, call: Call
 ) -> tuple[float, float, float, float] | None:
-    """The WGS84 box the stations are searched in: the mask first, then the request box."""
+    """The WGS84 box the stations are searched in: the mask first, then the request box.
+
+    Parameters
+    ----------
+    spec : StationSearch
+        Options of the Hub'Eau entry, which may name a mask.
+    request : Request
+        Request with its mask, box and CRS.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    tuple[float, float, float, float] | None
+        Box (xmin, ymin, xmax, ymax) in WGS84, None without mask or box.
+
+    Raises
+    ------
+    DataError
+        When the box has no image in WGS84.
+    """
     mask = mask_wgs84(request)
     if mask is not None:
         return tuple(mask.bounds)
@@ -277,7 +307,26 @@ KM_PER_DEGREE_LAT = MEAN_EARTH_RADIUS_M * math.pi / 180.0 / 1000.0  # one degree
 
 
 def expand_box(box: tuple, radius_km: float) -> tuple[float, float, float, float]:
-    """Grow a WGS84 box by `radius_km` on each side (approximate)."""
+    """Grow a WGS84 box by `radius_km` on each side (approximate).
+
+    Parameters
+    ----------
+    box : tuple
+        Box (xmin, ymin, xmax, ymax) in WGS84 degrees. From `data.stations._search_box`.
+    radius_km : float
+        Distance added on each side, in km. Set in `data.stations._stations`.
+
+    Returns
+    -------
+    xmin : float
+        West edge, in degrees.
+    ymin : float
+        South edge, in degrees.
+    xmax : float
+        East edge, in degrees.
+    ymax : float
+        North edge, in degrees.
+    """
     xmin, ymin, xmax, ymax = box
     deg_lat = radius_km / KM_PER_DEGREE_LAT
     deg_lon = radius_km / (KM_PER_DEGREE_LAT * math.cos(math.radians((ymin + ymax) / 2)))
@@ -285,7 +334,28 @@ def expand_box(box: tuple, radius_km: float) -> tuple[float, float, float, float
 
 
 def haversine_km(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
-    """Great-circle distance in km between two WGS84 points (haversine, mean Earth radius)."""
+    """Great-circle distance in km between two WGS84 points (haversine, mean Earth radius).
+
+    Parameters
+    ----------
+    lon1 : float
+        Longitude of the first point, WGS84 degrees. Set in `data.oceanic.sea_level_shom` or
+        `data.stations._stations`.
+    lat1 : float
+        Latitude of the first point, WGS84 degrees. Set in `data.oceanic.sea_level_shom` or
+        `data.stations._stations`.
+    lon2 : float
+        Longitude of the second point, WGS84 degrees. Set in `data.oceanic._find_nearest` or
+        `data.stations._keep_nearest`.
+    lat2 : float
+        Latitude of the second point, WGS84 degrees. Set in `data.oceanic._find_nearest` or
+        `data.stations._keep_nearest`.
+
+    Returns
+    -------
+    float
+        Distance in km.
+    """
     dlon, dlat = math.radians(lon2 - lon1), math.radians(lat2 - lat1)
     a = (
         math.sin(dlat / 2) ** 2
@@ -297,9 +367,40 @@ def haversine_km(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
 def station_period_overlaps(
     station_start: str | None, station_end: str | None, start: datetime, end: datetime
 ) -> bool:
-    """True unless the service dates of a station show it closed before or opened after the window."""
+    """True unless the service dates of a station show it closed before or opened after the window.
+
+    Parameters
+    ----------
+    station_start : str | None
+        Opening date of the station as ISO text, None when unknown. Set in
+        `data.stations._discover`.
+    station_end : str | None
+        Closing date of the station as ISO text, None when unknown. Set in
+        `data.stations._discover`.
+    start : datetime
+        First instant of the period.
+    end : datetime
+        Last instant of the period.
+
+    Returns
+    -------
+    bool
+        False when the station closed before or opened after the period.
+    """
 
     def day(value):  # a date that does not parse says nothing, the station stays
+        """Parse the date part of an ISO text.
+
+        Parameters
+        ----------
+        value : str or None
+            Date as the service writes it. Set in `data.stations._discover`.
+
+        Returns
+        -------
+        datetime or None
+            Parsed date, None when empty or unreadable.
+        """
         try:
             return datetime.fromisoformat(value[:10]) if value else None
         except (ValueError, TypeError):
@@ -310,22 +411,69 @@ def station_period_overlaps(
 
 
 def _get(call: Call, url: str, params: dict) -> dict | None:
+    """Send one GET request to Hub'Eau and decode its JSON answer.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    url : str
+        Address of the endpoint.
+    params : dict
+        Query parameters.
+
+    Returns
+    -------
+    dict | None
+        Decoded answer, or None.
+    """
     return http.get_json(call, url, params, timeout=http.network_of(call).station_time_limit)
 
 
 def _api(call: Call, path: str) -> str:
-    """One Hub'Eau API under the address of the service."""
+    """One Hub'Eau API under the address of the service.
+
+    Parameters
+    ----------
+    call : Call
+        Run context that holds the address of the service.
+    path : str
+        Path of one Hub'Eau API, such as `data.stations.HYDRO_API`.
+
+    Returns
+    -------
+    str
+        Full URL of the API.
+    """
     return f"{http.network_of(call).addresses.hubeau}/{path}"
 
 
 def _empty_frame():
+    """Build a chronicle table without rows.
+
+    Returns
+    -------
+    pd.DataFrame
+        Empty table with the columns datetime and value.
+    """
     import pandas as pd
 
     return pd.DataFrame(columns=["datetime", "value"])
 
 
 def _place(info: dict) -> tuple[float, float] | None:
-    """(lon, lat) of a station row: its geometry first, then the keys the services use."""
+    """(lon, lat) of a station row: its geometry first, then the keys the services use.
+
+    Parameters
+    ----------
+    info : dict
+        Station row of a Hub'Eau answer. Set in `data.stations._first_place`.
+
+    Returns
+    -------
+    tuple[float, float] | None
+        Point (longitude, latitude), None when the row has none.
+    """
     coords = (info.get("geometry") or {}).get("coordinates") or []
     if len(coords) >= 2:
         return float(coords[0]), float(coords[1])
@@ -335,11 +483,47 @@ def _place(info: dict) -> tuple[float, float] | None:
 
 
 def _first_place(call: Call, url: str, params: dict) -> tuple[float, float] | None:
+    """Locate the first station that a query returns.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    url : str
+        Referential endpoint of the stations.
+    params : dict
+        Query that selects the station. Set in `data.stations._stations.locate`.
+
+    Returns
+    -------
+    tuple[float, float] | None
+        Point (longitude, latitude), None when there is none.
+    """
     rows = (_get(call, url, params) or {}).get("data", [])
     return _place(rows[0]) if rows else None
 
 
 def _record(sid: str, frame, unit: str, variable: str, place) -> Record:
+    """Build the record of one Hub'Eau series.
+
+    Parameters
+    ----------
+    sid : str
+        Station code.
+    frame : pd.DataFrame
+        Columns datetime and value.
+    unit : str
+        Unit of the values.
+    variable : str
+        Name of the measured variable.
+    place : tuple[float, float] or None
+        Station (longitude, latitude) in WGS84, None when unknown.
+
+    Returns
+    -------
+    Record
+        Series with source `hubeau`.
+    """
     return Record(
         stamps=np.asarray(frame["datetime"].to_numpy()).astype("datetime64[s]"),
         values=frame["value"].to_numpy(dtype=float),
@@ -366,7 +550,37 @@ def _discover(
     keep=None,
     cap=None,
 ) -> list[str]:
-    """The stations of a bbox search of one Hub'Eau referential, filtered as the entry asks."""
+    """The stations of a bbox search of one Hub'Eau referential, filtered as the entry asks.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    url : str
+        Referential endpoint of the stations.
+    box : tuple or None
+        Box (xmin, ymin, xmax, ymax) in WGS84, None for no spatial filter. From
+        `data.stations._search_box` or `data.stations.expand_box`.
+    request : Request
+        Request with its `start` and `end`.
+    chain : _Chain
+        Description of the Hub'Eau variable, which says whether service dates are checked.
+    id_of : Callable
+        Function that reads the station id of a row. Set in `data.stations._stations.discover`.
+    dates : tuple[str, str] or None, optional
+        Keys of the opening and closing dates of a row, None for no check.
+    params : dict or None, optional
+        Extra query parameters.
+    keep : Callable or None, optional
+        Extra filter of the rows, None keeps all.
+    cap : int or None, optional
+        Most stations returned, None for no limit.
+
+    Returns
+    -------
+    list[str]
+        Station ids in the order of the service.
+    """
     query: dict = {"size": HUBEAU_SEARCH_PAGE, "format": "json", **(params or {})}
     if box is not None:
         query["bbox"] = ",".join(str(v) for v in box)
@@ -394,7 +608,35 @@ def _discover(
 def _report_dropped(
     variable: str, name: str, *, named, dropped, kept, reason
 ) -> tuple[list[str], list[str]]:
-    """Refuse when every named station was dropped; a search that finds nothing only warns."""
+    """Refuse when every named station was dropped; a search that finds nothing only warns.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data, written in the message. From `_Chain.variable`.
+    name : str
+        Source name, written in the message.
+    named : list[str]
+        Stations named in the entry, empty for a search. Set in `data.stations._stations`.
+    dropped : list[str]
+        Stations left out. Set in `data.stations._stations`.
+    kept : list[Record]
+        Records that remain. Set in `data.stations._stations`.
+    reason : str
+        Why the stations were left out. From `_Chain.reason`.
+
+    Returns
+    -------
+    notes : list[str]
+        One line per dropped station.
+    warnings : list[str]
+        Warning message, empty when nothing was dropped.
+
+    Raises
+    ------
+    DataError
+        When stations were named and no record remains.
+    """
     listed = sorted(set(dropped))
     if not listed:
         return [], []
@@ -413,7 +655,41 @@ def _report_dropped(
 
 @dataclass(frozen=True)
 class _Chain:
-    """What differs between the four Hub'Eau variables, given to the shared skeleton."""
+    """What differs between the four Hub'Eau variables, given to the shared skeleton.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    stations_url : str
+        Referential endpoint that lists and locates the stations.
+    id_key : str
+        Column of the station id.
+    series : Callable
+        Function `(sid, place)` that returns the records of a station.
+    reason : str
+        Text reported for a station without data.
+    dates : tuple[str, str] | None, optional
+        Service-date columns checked against the period, None for no check.
+    params : dict | None, optional
+        Extra query parameters of the search.
+    keep : Callable[[dict], bool] | None, optional
+        Extra row filter of the search.
+    id_of : Callable[[dict], str] | None, optional
+        Reader of the station id of a search row, None reads `id_key`.
+    key_of : Callable[[str], str] | None, optional
+        Query key of one station, None uses `id_key`.
+    normalize : Callable[[str], str], optional
+        Function applied to the named station codes.
+    cap : int | None, optional
+        Stations kept from a search, those without data do not count.
+    search_cap : int | None, optional
+        Most stations kept from the referential search.
+    require_observations : bool, optional
+        True to drop the stations whose service dates miss the period.
+    nearest : bool, optional
+        True to keep only the station nearest to the centre of the extent.
+    """
 
     variable: str
     stations_url: str  # the referential endpoint that lists and locates the stations
@@ -433,7 +709,22 @@ class _Chain:
 
 
 def _keep_nearest(ids: list[str], target: tuple[float, float], locate) -> list[str]:
-    """The one station closest to `target` (lon, lat). Empty when no station has a location."""
+    """The one station closest to `target` (lon, lat). Empty when no station has a location.
+
+    Parameters
+    ----------
+    ids : list[str]
+        Station ids. Set in `data.stations._stations`.
+    target : tuple[float, float]
+        Point (longitude, latitude) in WGS84. Set in `data.stations._stations`.
+    locate : Callable
+        Function that gives the (longitude, latitude) of a station, or None.
+
+    Returns
+    -------
+    list[str]
+        List with the closest station, empty when none has a location.
+    """
     best, best_km = None, float("inf")
     for sid in ids:
         place = locate(sid)
@@ -446,11 +737,46 @@ def _keep_nearest(ids: list[str], target: tuple[float, float], locate) -> list[s
 
 
 def _stations(spec: StationSearch, request: Request, call: Call, chain: _Chain) -> Loaded:
-    """Find the stations, read each one, report the empty ones, filter by the mask."""
+    """Find the stations, read each one, report the empty ones, filter by the mask.
+
+    Parameters
+    ----------
+    spec : StationSearch
+        Options of the Hub'Eau entry.
+    request : Request
+        Request with its mask, box and period.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    chain : _Chain
+        Endpoints and filters of the Hub'Eau variable.
+
+    Returns
+    -------
+    Loaded
+        Records of the stations, with the ones left out and the warnings.
+
+    Raises
+    ------
+    DataError
+        When a search has neither mask nor box, or every named station is dropped.
+    """
     named = [chain.normalize(s) for s in spec.stations or []]
     box = _search_box(spec, request, call)
 
     def discover(search_box):
+        """Search the stations of the variable in a box.
+
+        Parameters
+        ----------
+        search_box : tuple or None
+            Box (xmin, ymin, xmax, ymax) in WGS84. From `data.stations._search_box` or
+            `data.stations.expand_box`.
+
+        Returns
+        -------
+        list[str]
+            Station ids.
+        """
         return _discover(
             call,
             chain.stations_url,
@@ -465,6 +791,18 @@ def _stations(spec: StationSearch, request: Request, call: Call, chain: _Chain) 
         )
 
     def locate(sid):
+        """Locate one station.
+
+        Parameters
+        ----------
+        sid : str
+            Station code.
+
+        Returns
+        -------
+        tuple or None
+            Point (longitude, latitude), None when unknown.
+        """
         key = chain.key_of(sid) if chain.key_of else chain.id_key
         return _first_place(call, chain.stations_url, {key: sid, "size": 1, "format": "json"})
 
@@ -512,9 +850,36 @@ def _stations(spec: StationSearch, request: Request, call: Call, chain: _Chain) 
 
 
 def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind="points"):
-    """`@source` for a Hub'Eau entry, plus the record name of `variable_of` when it is given."""
+    """`@source` for a Hub'Eau entry, plus the record name of `variable_of` when it is given.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    variable_of : Callable[[Any], str] | None, optional
+        Function of the spec that gives the record name, None keeps the records as they are.
+    kind : str, optional
+        Shape of the answer, given to `data.source.source`.
+
+    Returns
+    -------
+    Callable
+        Decorator of a Hub'Eau source function.
+    """
 
     def wrap(fn):
+        """Register one Hub'Eau function as a source.
+
+        Parameters
+        ----------
+        fn : Callable
+            Source function `fn(spec, request, call)`.
+
+        Returns
+        -------
+        Callable
+            Wrapped source function.
+        """
         wrapped = source(
             variable,
             "hubeau",
@@ -529,6 +894,22 @@ def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind
 
         @functools.wraps(wrapped)
         def run(spec, request, call):
+            """Run the source and rename its records.
+
+            Parameters
+            ----------
+            spec : StationSearch
+                Options of the Hub'Eau entry.
+            request : Request
+                Variable, cache folder, box, CRS, mask and period asked.
+            call : Call
+                Bounds, lock, data root and stop flag of the run.
+
+            Returns
+            -------
+            Loaded
+                Answer whose records carry the name given by `variable_of`.
+            """
             loaded = wrapped(spec, request, call)
             name = variable_of(spec)
             return replace(loaded, records=tuple(replace(r, variable=name) for r in loaded.records))
@@ -542,12 +923,45 @@ HYDRO_API = "v2/hydrometrie"
 
 
 def _hydro_id(raw: str) -> str:
-    """A site code of 8 characters gets the default sensor suffix 01."""
+    """A site code of 8 characters gets the default sensor suffix 01.
+
+    Parameters
+    ----------
+    raw : str
+        Site or station code as written.
+
+    Returns
+    -------
+    str
+        Stripped code, with suffix 01 when it has 8 characters.
+    """
     cleaned = str(raw).strip()
     return cleaned + "01" if len(cleaned) == 8 else cleaned
 
 
 def _hydro_chunk(call: Call, sid: str, code: str, product: Product, start: datetime, end: datetime):
+    """Fetch the observations of one station in a single request.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    sid : str
+        Station code.
+    code : str
+        Hub'Eau product code, a key of `PRODUCTS`.
+    product : Product
+        Unit and factor of the product, from `data.stations.PRODUCTS`.
+    start : datetime
+        First day asked.
+    end : datetime
+        Last day asked.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns datetime and value, in the SI unit of the product, sorted.
+    """
     import pandas as pd
 
     payload = _get(
@@ -579,7 +993,30 @@ def _hydro_chunk(call: Call, sid: str, code: str, product: Product, start: datet
 def _hydro_series(
     call: Call, sid: str, code: str, product: Product, start: datetime, end: datetime
 ):
-    """The observations of one station, in parts of `station_request_days` when the period is longer."""
+    """Fetch the observations of one station.
+
+    A period longer than `station_request_days` is asked in parts.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    sid : str
+        Station code.
+    code : str
+        Hub'Eau product code, a key of `PRODUCTS`.
+    product : Product
+        Unit and factor of the product, from `data.stations.PRODUCTS`.
+    start : datetime
+        First day asked.
+    end : datetime
+        Last day asked.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns datetime and value, in the SI unit of the product.
+    """
     import pandas as pd
 
     network = http.network_of(call)
@@ -600,10 +1037,39 @@ def _hydro_series(
 
 @_hubeau("discharge", lambda spec: PRODUCTS[spec.product].variable)
 def discharge_hubeau(spec: DischargeHubeau, request: Request, call: Call) -> Loaded:
-    """Hub'Eau hydrometry: the observations of each station, in the SI unit of the product."""
+    """Hub'Eau hydrometry: the observations of each station, in the SI unit of the product.
+
+    Parameters
+    ----------
+    spec : DischargeHubeau
+        Hub'Eau entry of `[data.discharge]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record per station with data, in the SI unit of the product.
+    """
     product = PRODUCTS[spec.product]
 
     def series(sid, place):
+        """Fetch the record of one gauging station.
+
+        Parameters
+        ----------
+        sid : str
+            Station code.
+        place : tuple or None
+            Station (longitude, latitude) in WGS84.
+
+        Returns
+        -------
+        list[Record]
+            One record, empty when there is no observation.
+        """
         frame = _hydro_series(call, sid, spec.product, product, request.start, request.end)
         return [] if frame.empty else [_record(sid, frame, product.unit, product.variable, place)]
 
@@ -630,7 +1096,26 @@ PIEZO_VARIABLE = {"level": "groundwater_level", "depth": "groundwater_depth"}
 
 
 def _piezo_series(call: Call, bss: str, product: str, start: datetime, end: datetime):
-    """The chronicle of one piezometer, asked year by year to stay under the page limit."""
+    """The chronicle of one piezometer, asked year by year to stay under the page limit.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    bss : str
+        BSS code of the piezometer.
+    product : str
+        "level" for the water table altitude, "depth" for its depth below the ground.
+    start : datetime
+        First day asked.
+    end : datetime
+        Last day asked.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns datetime and value, in m, sorted.
+    """
     import pandas as pd
 
     rows: list[dict] = []
@@ -668,9 +1153,38 @@ def _piezo_series(call: Call, bss: str, product: str, start: datetime, end: date
 
 @_hubeau("groundwater_level", lambda spec: PIEZO_VARIABLE[spec.product])
 def groundwater_level_hubeau(spec: GroundwaterLevelHubeau, request: Request, call: Call) -> Loaded:
-    """Hub'Eau piezometry: the chronicle of each piezometer in metres."""
+    """Hub'Eau piezometry: the chronicle of each piezometer in metres.
+
+    Parameters
+    ----------
+    spec : GroundwaterLevelHubeau
+        Hub'Eau entry of `[data.groundwater_level]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record per piezometer with data, in m.
+    """
 
     def series(bss, place):
+        """Fetch the record of one piezometer.
+
+        Parameters
+        ----------
+        bss : str
+            BSS code of the piezometer.
+        place : tuple or None
+            Piezometer (longitude, latitude) in WGS84.
+
+        Returns
+        -------
+        list[Record]
+            One record, empty when there is no observation.
+        """
         frame = _piezo_series(call, bss, spec.product, request.start, request.end)
         return (
             [] if frame.empty else [_record(bss, frame, "m", PIEZO_VARIABLE[spec.product], place)]
@@ -697,6 +1211,24 @@ ONDE_API = "v1/ecoulement"
 
 
 def _onde_series(call: Call, sid: str, start: datetime, end: datetime):
+    """Fetch the flow states of one ONDE station.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    sid : str
+        Station code.
+    start : datetime
+        First day asked.
+    end : datetime
+        Last day asked.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns datetime and value, the value being a flow state from 1 to 5.
+    """
     import pandas as pd
 
     raw = http.pages(
@@ -725,10 +1257,39 @@ def _onde_series(call: Call, sid: str, start: datetime, end: datetime):
 
 @_hubeau("flow_state", lambda spec: "flow_state")
 def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Loaded:
-    """Hub'Eau ONDE campaigns: the flow state of each station as a code."""
+    """Hub'Eau ONDE campaigns: the flow state of each station as a code.
+
+    Parameters
+    ----------
+    spec : FlowStateHubeau
+        Hub'Eau entry of `[data.flow_state]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record of flow state codes per station.
+    """
     params = {"code_departement": ",".join(spec.departments)} if spec.departments else None
 
     def series(sid, place):
+        """Fetch the record of one ONDE station.
+
+        Parameters
+        ----------
+        sid : str
+            Station code.
+        place : tuple or None
+            Station (longitude, latitude) in WGS84.
+
+        Returns
+        -------
+        list[Record]
+            One record, empty when there is no observation.
+        """
         frame = _onde_series(call, sid, request.start, request.end)
         return [] if frame.empty else [_record(sid, frame, "code", "flow_state", place)]
 
@@ -756,19 +1317,67 @@ WQ_GROUND = "v1/qualite_nappes"
 
 
 def _wq_urls(call: Call, site_type: str) -> tuple[str, str]:
-    """The analyses and the stations endpoints of river or groundwater quality."""
+    """The analyses and the stations endpoints of river or groundwater quality.
+
+    Parameters
+    ----------
+    call : Call
+        Run context that holds the address of the service.
+    site_type : str
+        "river" or "piezometer". From `WaterQualityHubeau.site_type`.
+
+    Returns
+    -------
+    analyses : str
+        URL of the analyses.
+    stations : str
+        URL of the stations.
+    """
     if site_type.startswith("river"):
         return f"{_api(call, WQ_RIVER)}/analyse_pc", f"{_api(call, WQ_RIVER)}/station_pc"
     return f"{_api(call, WQ_GROUND)}/analyses", f"{_api(call, WQ_GROUND)}/stations"
 
 
 def _wq_key(sid: str, river: bool) -> str:
-    """The query key of a station code: a river code, a BSS code (with a slash) or a BSS id."""
+    """The query key of a station code: a river code, a BSS code (with a slash) or a BSS id.
+
+    Parameters
+    ----------
+    sid : str
+        Station code.
+    river : bool
+        True for a river station. Set in `data.stations._wq_frame` or
+        `data.stations.water_quality_hubeau`.
+
+    Returns
+    -------
+    str
+        Name of the query parameter.
+    """
     return "code_station" if river else "code_bss" if "/" in sid else "bss_id"
 
 
 def _wq_frame(call: Call, spec: WaterQualityHubeau, sid: str, start: datetime, end: datetime):
-    """The analyses of one station, asked year by year, as (datetime, parameter, value, unit)."""
+    """The analyses of one station, asked year by year, as (datetime, parameter, value, unit).
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    spec : WaterQualityHubeau
+        Hub'Eau entry of `[data.water_quality]`.
+    sid : str
+        Station code.
+    start : datetime
+        First day asked.
+    end : datetime
+        Last day asked.
+
+    Returns
+    -------
+    tuple
+        Table (datetime, parameter, value, unit) and a (longitude, latitude) or None.
+    """
     import pandas as pd
 
     river = spec.site_type.startswith("river")
@@ -790,6 +1399,18 @@ def _wq_frame(call: Call, spec: WaterQualityHubeau, sid: str, start: datetime, e
     df = pd.DataFrame(rows)
 
     def first(names):
+        """Return the first of the column names that the table holds.
+
+        Parameters
+        ----------
+        names : tuple[str, ...]
+            Candidate names, the preferred one first. Set in `data.stations._wq_frame`.
+
+        Returns
+        -------
+        str or None
+            Column name, None when the table has none.
+        """
         return next((c for c in names if c in df.columns), None)
 
     date_col = first(("date_prelevement", "date_debut_prelevement", "date"))
@@ -820,7 +1441,22 @@ def _wq_frame(call: Call, spec: WaterQualityHubeau, sid: str, start: datetime, e
 
 @_hubeau("water_quality", kind="files")
 def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call) -> Loaded:
-    """Hub'Eau water quality: one record per station and parameter. This source keeps no station cache."""
+    """Hub'Eau water quality: one record per station and parameter. This source keeps no station cache.
+
+    Parameters
+    ----------
+    spec : WaterQualityHubeau
+        Hub'Eau entry of `[data.water_quality]`.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        One record per station and parameter, in the unit the service gives.
+    """
     import pandas as pd
 
     reject_frozen(
@@ -831,6 +1467,20 @@ def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call)
     wanted = None if spec.parameters is None else [p.lower() for p in spec.parameters]
 
     def series(sid, place):
+        """Fetch the records of one station.
+
+        Parameters
+        ----------
+        sid : str
+            Station code.
+        place : tuple or None
+            Station (longitude, latitude) in WGS84.
+
+        Returns
+        -------
+        list[Record]
+            One record per parameter, empty when there is no analysis.
+        """
         raw, found = _wq_frame(call, spec, sid, request.start, request.end)
         place = place or found
         if raw.empty:
@@ -868,13 +1518,39 @@ def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call)
 
 
 def site_of_station(station_id: str) -> str:
-    """The site of a station, its code without the two-digit sensor number."""
+    """The site of a station, its code without the two-digit sensor number.
+
+    Parameters
+    ----------
+    station_id : str
+        Station or site code. Set in `data.stations.check_gauge_area`.
+
+    Returns
+    -------
+    str
+        Code in upper case without its last two characters when longer than 8.
+    """
     cleaned = str(station_id).strip().upper()
     return cleaned[:-2] if len(cleaned) > 8 else cleaned
 
 
 def published_area_km2(call: Call, station_id: str) -> float | None:
-    """The drainage area Hub'Eau publishes for the site of a station, None when it has none (or is unreachable)."""
+    """Ask Hub'Eau for the drainage area of the site of a station.
+
+    None when it has none or is unreachable.
+
+    Parameters
+    ----------
+    call : Call
+        Run context of the request. Set in `pipeline.data.data_of`.
+    station_id : str
+        Station or site code. Set in `data.stations.check_gauge_area`.
+
+    Returns
+    -------
+    float | None
+        Drainage area in km2, None when Hub'Eau gives none or cannot be reached.
+    """
     try:
         payload = _get(
             call,
@@ -903,6 +1579,24 @@ def check_gauge_area(
     Returns the signed relative gap (delineated against published), or None when there is
     nothing to compare. It never refuses: an outlet on the wrong branch of a confluence
     gives a gap that a distance to the station cannot show.
+
+    Parameters
+    ----------
+    call : Call
+        Run context of the request. Set in `pipeline.data.data_of`.
+    gauge : str | None
+        Station code of the gauge, None skips the check. Set in `pipeline.data._check_the_gauge`.
+    delineated_km2 : float | None
+        Area of the delineated catchment in km2, None skips the check. From `pipeline.data.area_of`.
+    warn_relative_gap : float, optional
+        Relative gap above which a warning is written, 0.2 for 20 %, set by the key area_warning_gap
+        in `[data.discharge]`.
+
+    Returns
+    -------
+    float | None
+        Signed gap (delineated minus published) divided by the published area, None without
+        comparison.
     """
     if gauge is None or not delineated_km2 or delineated_km2 <= 0.0:
         return None
@@ -919,10 +1613,43 @@ def check_gauge_area(
 
 
 def _file_source(variable: str, record_variable: str, *, clamp=None, expand=True):
-    """The `<variable>_file` source: a folder of chronicles, or one chronicle."""
+    """The `<variable>_file` source: a folder of chronicles, or one chronicle.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    record_variable : str
+        Name given to the records.
+    clamp : tuple or None, optional
+        Bounds (low, high) passed on to the reader `data.chronicles.read_chronicles`.
+    expand : bool, optional
+        The `expand_constants` flag passed on to the reader `data.chronicles.read_chronicles`.
+
+    Returns
+    -------
+    Callable
+        Registered `file` source of the variable.
+    """
 
     @source(variable, "file", kind="points")
     def read(spec: StationFile, request: Request, call: Call) -> Loaded:
+        """Read the chronicles of the file entry.
+
+        Parameters
+        ----------
+        spec : StationFile
+            File entry of the section, a folder of chronicles or one file.
+        request : Request
+            Variable, cache folder, box, CRS, mask and period asked.
+        call : Call
+            Bounds, lock, data root and stop flag of the run.
+
+        Returns
+        -------
+        Loaded
+            Chronicles in the internal unit of the variable.
+        """
         return read_chronicles(
             spec,
             request,

@@ -39,7 +39,22 @@ from hydromodpy.time import TimeAxis
 
 
 def soil_report(soil: SoilProduct, loaded: dict[str, Loaded], area_km2: float | None) -> dict:
-    """The soil budget of a soil run and what the outlet gauge says of it."""
+    """The soil budget of a soil run and what the outlet gauge says of it.
+
+    Parameters
+    ----------
+    soil : SoilProduct
+        Daily soil balance, from `model.soil.soil_of`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, read for the discharge. From `DataStep.loaded`.
+    area_km2 : float | None
+        Catchment area in km2, None without a delineation, from `pipeline.data.area_of`.
+
+    Returns
+    -------
+    dict
+        Yearly budget and gauge comparison.
+    """
     import pandas as pd
 
     report = {
@@ -89,16 +104,64 @@ def estimates_report(
     time: TimeAxis,
     soil: SoilProduct | None,
 ) -> dict:
-    """The comparison of `[model.recharge_estimates]`: its rows and the methods that gave none."""
+    """The comparison of `[model.recharge_estimates]`: its rows and the methods that gave none.
+
+    Parameters
+    ----------
+    options : RechargeEstimatesOptions
+        Methods to compare, from `[model.recharge_estimates]`.
+    config : ProjectBase
+        Project, read for `[run]`, `[model]` and `[data.recharge]`. From `Prepared.project`.
+    site : Site
+        Site of the run. From `Prepared.site`.
+    step : DataStep
+        Result of the data step. From `Prepared.step`.
+    time : TimeAxis
+        Period axis of the run. From `pipeline.prepare.time_of`.
+    soil : SoilProduct | None
+        Daily soil balance, None without a soil. From `Prepared.soil`.
+
+    Returns
+    -------
+    dict
+        Rows of the comparison and the methods that gave none.
+    """
     import pandas as pd
 
     outline = site.polygons.get("watershed")
 
     def daily(water, days) -> tuple:
+        """Make daily series of recharge and runoff.
+
+        Parameters
+        ----------
+        water : tuple
+            Recharge and runoff arrays. Set in `pipeline.estimates.estimates_report`.
+        days : ndarray
+            Dates of the values. From `SoilProduct.days` or set in
+            `pipeline.estimates.estimates_report`.
+
+        Returns
+        -------
+        tuple
+            Recharge and runoff series indexed by day.
+        """
         index = pd.DatetimeIndex(days)
         return pd.Series(water[0], index), pd.Series(water[1], index)
 
     def loaded_water(loaded) -> tuple | None:
+        """Give the daily loaded recharge and runoff over the catchment.
+
+        Parameters
+        ----------
+        loaded : dict
+            Data by kind. From `DataStep.compared` or `DataStep.loaded`.
+
+        Returns
+        -------
+        tuple | None
+            Recharge and runoff series, None without recharge. Missing runoff is zero.
+        """
         recharge = on_each_day(basin_series(loaded.get("recharge"), outline))
         if recharge is None:
             return None
@@ -161,6 +224,24 @@ def recharge_reports(
     """The closure, the soil budget and the recharge estimates of a run, the ones it asks for.
 
     `soil` is the daily balance of the columns, which the Model keeps on its cells only.
+
+    Parameters
+    ----------
+    config : ProjectBase
+        Project of the run. From `Prepared.project`.
+    site : Site
+        Site of the run. From `Prepared.site`.
+    step : DataStep
+        Result of the data step. From `Prepared.step`.
+    time : TimeAxis
+        Period axis of the run. From `pipeline.prepare.time_of`.
+    soil : SoilProduct | None
+        Daily balance of the soil columns, None without a soil. From `Prepared.soil`.
+
+    Returns
+    -------
+    dict[str, dict]
+        Reports by name, only those the run asks for.
     """
     reports = {}
     if step.closure is not None:

@@ -45,7 +45,18 @@ ASCII = {"done": "+", "failed": "x", "warning": "!", "full": "=", "empty": "-", 
 
 
 def display(*, plain: bool = False) -> Screen | Lines:
-    """The listener that shows a run on the standard error, `plain` for one line per event."""
+    """The listener that shows a run on the standard error, `plain` for one line per event.
+
+    Parameters
+    ----------
+    plain : bool, optional
+        True to get one line per event even on a terminal. Set in `cli.main.main`.
+
+    Returns
+    -------
+    Screen | Lines
+        `Screen` when the standard error is a terminal and `plain` is False, else `events.Lines`.
+    """
     drawn = sys.stderr.isatty() and os.environ.get("TERM") != "dumb"
     return Screen() if drawn and not plain else Lines(to_stream, read=True)
 
@@ -55,7 +66,13 @@ STATUS = {"completed": "bold green", "failed": "bold red", "stopped": "bold yell
 
 
 def print_facts(text: str) -> None:
-    """The `name  value` lines of a result: on a terminal, the names dim and the status in colour."""
+    """The `name  value` lines of a result: on a terminal, the names dim and the status in colour.
+
+    Parameters
+    ----------
+    text : str
+        Result as lines of `name  value`, the two parted by two spaces. From `cli.main.printed`.
+    """
     from rich.console import Console
     from rich.text import Text
 
@@ -67,7 +84,15 @@ def print_facts(text: str) -> None:
 
 
 def print_error(text: str, notes: tuple[str, ...] = ()) -> None:
-    """The error that ends a command, in red on a terminal, then where to look."""
+    """The error that ends a command, in red on a terminal, then where to look.
+
+    Parameters
+    ----------
+    text : str
+        Message of the error that ends the command. Set in `cli.main.main`.
+    notes : tuple[str, ...], optional
+        Notes of the error, printed dim after it to say where to look. Set in `cli.main.main`.
+    """
     from rich.console import Console
 
     console = Console(stderr=True, markup=False, highlight=False, emoji=False)
@@ -82,7 +107,15 @@ def print_error(text: str, notes: tuple[str, ...] = ()) -> None:
 
 @dataclass
 class Row:
-    """A step that runs."""
+    """A step that runs.
+
+    Parameters
+    ----------
+    note : str, optional
+        Last note of the step.
+    count : Event | None, optional
+        Last count event of the step, how far it is, None without one.
+    """
 
     note: str = ""  # its last note
     count: Event | None = None  # how far it is
@@ -92,6 +125,7 @@ class Screen:
     """The listener that draws. The live lines exist while a step is open, and only then."""
 
     def __init__(self) -> None:
+        """Open the console of the standard error, with no step and nothing drawn."""
         from rich.console import Console
 
         # our texts hold brackets, `[model.top]`, which Rich would read as marks of its own
@@ -117,6 +151,18 @@ class Screen:
             self.console.print(Text.assemble(*parts))
 
     def __call__(self, event: Event) -> bool:
+        """Show one event of a run.
+
+        Parameters
+        ----------
+        event : Event
+            Event of a step, of a warning or a title.
+
+        Returns
+        -------
+        bool
+            Always True.
+        """
         key = (event.step, event.since)
         with self.lock:
             if self.logo:
@@ -141,6 +187,20 @@ class Screen:
         return True
 
     def _say(self, start: str, text: str, style: str) -> None:
+        """Print a message above the live lines.
+
+        The first line of the text is wrapped to the width of the terminal, the others are printed
+        dim.
+
+        Parameters
+        ----------
+        start : str
+            Mark or blank put before the first line.
+        text : str
+            Message, on one or several lines. From `Event.text`.
+        style : str
+            Rich style of the first line.
+        """
         width = self.console.width - 1
         first, *others = text.splitlines()
         lines = textwrap.fill(first, width, initial_indent=start, subsequent_indent="   ")
@@ -149,6 +209,7 @@ class Screen:
             self.console.print(f"   {line.strip()}", style="dim")
 
     def _go_live(self) -> None:
+        """Start the live lines, unless they are running."""
         from rich.live import Live
 
         if self.live is None:
@@ -164,7 +225,15 @@ class Screen:
             self.live.start()
 
     def _close(self, event: Event, row: Row) -> None:
-        """Leave the line of a step that ended, and stop the live lines after the last one."""
+        """Leave the line of a step that ended, and stop the live lines after the last one.
+
+        Parameters
+        ----------
+        event : Event
+            Event of kind `end`, `failed` or `stopped` of the step.
+        row : Row
+            Line of the step, removed from the live rows. Set in `screen.Screen.__call__`.
+        """
         if self.live is not None and not self.rows:
             self.live.stop()
             self.live = None
@@ -176,7 +245,28 @@ class Screen:
         self.console.print(self._line(mark, event.step, text, _spent(event.since)))
 
     def _line(self, mark: tuple[str, str], path: str, text: str, times: str, bar: tuple = ()):
-        """One line of the display, cut to the width of the terminal."""
+        """One line of the display, cut to the width of the terminal.
+
+        Parameters
+        ----------
+        mark : tuple[str, str]
+            Symbol and its Rich style. Set in `screen.Screen._close` or `screen.Screen._drawn`.
+        path : str
+            Path of the step, its parts joined by `/`. A step inside another is moved right.
+        text : str
+            Text after the name, cut or padded to the room left. Set in `screen.Screen._close` or
+            `screen.Screen._drawn`.
+        times : str
+            Time spent, with the time left when known, printed dim at the end.
+        bar : tuple, optional
+            Pieces of the progress bar as (text, style) pairs, empty without a bar. Set in
+            `screen.Screen._drawn`.
+
+        Returns
+        -------
+        Text
+            One Rich line that fits the width of the terminal.
+        """
         from rich.cells import set_cell_size
         from rich.text import Text
 
@@ -187,7 +277,13 @@ class Screen:
         return Text.assemble(*start, set_cell_size(text, room - len(times)), (times, "dim"))
 
     def _drawn(self):
-        """The live lines. Rich asks for them from its own thread, eight times a second."""
+        """The live lines. Rich asks for them from its own thread, eight times a second.
+
+        Returns
+        -------
+        Group
+            One line per running step, with the lines under the bar of a counted step.
+        """
         from rich.console import Group
 
         turn = self.marks["turn"]
@@ -210,4 +306,17 @@ class Screen:
 
 
 def _spent(since: float) -> str:
+    """Format the time spent since a start.
+
+    Parameters
+    ----------
+    since : float
+        Start time on the performance counter clock, in s. From `Event.since` or set in
+        `screen.Screen._drawn`.
+
+    Returns
+    -------
+    str
+        Duration written by `events.duration`.
+    """
     return duration(time.perf_counter() - since)

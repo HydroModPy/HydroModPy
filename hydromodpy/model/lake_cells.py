@@ -36,6 +36,23 @@ def polygon_overlap(
     """The sorted ids of the cells `polygon` overlaps, and the overlap areas in m2.
 
     An overlap under `sliver_share` of the cell is left out.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    polygon : BaseGeometry
+        Lake footprint. Set in `model.lake_cells.lake_cells_of_lakes`.
+    footprint : LakeFootprint, optional
+        Area shares that decide which cells a lake owns. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    cells : np.ndarray
+        Sorted ids of the overlapped cells.
+    areas : np.ndarray
+        Overlap area of each of these cells in m2.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -51,7 +68,23 @@ def polygon_overlap(
 def covered_cells(
     grid: Grid, polygon: BaseGeometry, footprint: LakeFootprint = LakeFootprint()
 ) -> np.ndarray:
-    """The sorted cells `polygon` covers for more than `covered_share` of their area."""
+    """The sorted cells `polygon` covers for more than `covered_share` of their area.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    polygon : BaseGeometry
+        Lake footprint. Set in `model.lake_cells.lake_cells_of_lakes`.
+    footprint : LakeFootprint, optional
+        Area shares that decide which cells a lake owns. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted ids of the covered cells.
+    """
     cells, overlap = polygon_overlap(grid, polygon, footprint)
     areas = np.asarray(geometry(grid).areas, dtype=float)
     return cells[overlap > footprint.covered_share * areas[cells]]
@@ -60,7 +93,25 @@ def covered_cells(
 def interior_cells(
     grid: Grid, family: str, polygon: BaseGeometry, footprint: LakeFootprint = LakeFootprint()
 ) -> np.ndarray:
-    """The cells of the `family` regions `polygon` covers most of, plus its own covered cells."""
+    """The cells of the `family` regions `polygon` covers most of, plus its own covered cells.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    family : str
+        Face family that bounds the regions, such as `lakes`.
+    polygon : BaseGeometry
+        Lake footprint. Set in `model.lake_cells.lake_cells_of_lakes`.
+    footprint : LakeFootprint, optional
+        Area shares that decide which cells a lake owns. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted ids of the cells, empty when no region is covered.
+    """
     labels = family_regions(grid, family)
     n_regions = int(labels.max(initial=-1)) + 1
     cells, overlap = polygon_overlap(grid, polygon, footprint)
@@ -76,14 +127,38 @@ def interior_cells(
 
 
 def _has_lake_faces(grid: Grid) -> bool:
-    """Whether the engine puts faces on the lake shores."""
+    """Whether the engine puts faces on the lake shores.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+
+    Returns
+    -------
+    bool
+        True when the mesh engine has exact faces and some lie on lake shores.
+    """
     return bool(
         DECLARATIONS.get(grid.engine, {}).get("exact_faces") and face_rows(grid, "lakes").any()
     )
 
 
 def _shore_coverage(grid: Grid, shore_lines: Sequence[BaseGeometry]) -> float:
-    """The share of the shore lines the `lakes` faces cover."""
+    """The share of the shore lines the `lakes` faces cover.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    shore_lines : Sequence[BaseGeometry]
+        Shore rings the mesh was asked to follow. Set in `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    float
+        Share of their length that the `lakes` faces cover, from 0 to 1.
+    """
     import shapely
 
     rows = face_rows(grid, "lakes")
@@ -112,6 +187,33 @@ def resolve_lake_cells(
 
     Closed shores: the enclosed regions whole. Open shores or no lake faces: the
     overlapped cells.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    lake_id : str
+        Id of the lake, used in messages. Set in `model.lake_cells.lake_cells_of_lakes`.
+    polygon : BaseGeometry
+        Lake footprint. Set in `model.lake_cells.lake_cells_of_lakes`.
+    shores_closed : bool
+        True when the `lakes` faces cover the shores, so the enclosed regions are taken whole. Set
+        in `model.lake_cells.lake_cells_of_lakes`.
+    footprint : LakeFootprint, optional
+        Area shares that decide which cells a lake owns. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    cells : list[int]
+        Sorted ids of the lake cells.
+    areas : dict[int, float]
+        Overlap area of each cell in m2.
+
+    Raises
+    ------
+    ConfigError
+        When the polygon encloses no region of the lake faces or meets no cell (E101).
     """
     where = f"model.lakes.{lake_id}"
     if _has_lake_faces(grid):
@@ -140,7 +242,18 @@ def resolve_lake_cells(
 
 
 def _drop_interior_rings(geometry_obj: BaseGeometry) -> BaseGeometry:
-    """The geometry with its interior rings (islands) removed."""
+    """The geometry with its interior rings (islands) removed.
+
+    Parameters
+    ----------
+    geometry_obj : BaseGeometry
+        Lake footprint. Set in `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    BaseGeometry
+        Same geometry without its holes.
+    """
     from shapely.geometry import MultiPolygon, Polygon
 
     if isinstance(geometry_obj, Polygon):
@@ -154,7 +267,20 @@ def _resolve_shared_lake_cells(
     cells_by_lake: dict[str, list[int]],
     area_by_lake: Mapping[str, Mapping[int, float]],
 ) -> None:
-    """Give each cell claimed by several lakes to its largest-overlap lake, in place."""
+    """Give each cell claimed by several lakes to its largest-overlap lake, in place.
+
+    Parameters
+    ----------
+    cells_by_lake : dict[str, list[int]]
+        Cells of each lake by id, edited in place. Set in `model.lake_cells.lake_cells_of_lakes`.
+    area_by_lake : Mapping[str, Mapping[int, float]]
+        Overlap area of each cell in m2, by lake id. Set in `model.lake_cells.lake_cells_of_lakes`.
+
+    Raises
+    ------
+    ConfigError
+        When a lake loses all its cells (E101).
+    """
     owners: dict[int, list[str]] = {}
     for lake_id, cells in cells_by_lake.items():
         for cell in cells:
@@ -186,7 +312,21 @@ def _fill_lake_enclosed_cells(
     cells_by_lake: dict[str, list[int]],
     area_by_lake: dict[str, dict[int, float]],
 ) -> None:
-    """Absorb every interior cell whose faces all touch lake cells into the lake owning most."""
+    """Absorb every interior cell whose faces all touch lake cells into the lake owning most.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model, read for the active cells of its layers. Set in
+        `model.model.dig_the_lakes`.
+    cells_by_lake : dict[str, list[int]]
+        Cells of each lake by id, edited in place. Set in `model.lake_cells.lake_cells_of_lakes`.
+    area_by_lake : dict[str, dict[int, float]]
+        Area of each lake cell in m2, by lake id, edited in place. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+    """
     geo = geometry(grid)
     n_cells = geo.n_cells
     active0 = top_active_layer(column.idomain) >= 0
@@ -218,7 +358,22 @@ def _fill_lake_enclosed_cells(
 def downstream_of_wall(
     line: LineString, points: np.ndarray, laying: WallLaying = WallLaying()
 ) -> np.ndarray:
-    """Whether each point lies across a wall that has the lake on its left."""
+    """Whether each point lies across a wall that has the lake on its left.
+
+    Parameters
+    ----------
+    line : LineString
+        Wall line, with the lake on its left.
+    points : np.ndarray
+        Points (x, y) to classify, (n, 2). From `Grid.centres`.
+    laying : WallLaying, optional
+        Numbers used to lay the wall.
+
+    Returns
+    -------
+    np.ndarray
+        True for each point on the right of the wall, between its two ends.
+    """
     import shapely
 
     points = np.asarray(points, dtype=float).reshape(-1, 2)
@@ -245,7 +400,28 @@ def _drop_cutoff_wall_downstream_cells(
     area_by_lake: dict[str, dict[int, float]],
     layings: Mapping[str, WallLaying],
 ) -> None:
-    """Drop the lake cells downstream of the wall laid on the shore."""
+    """Drop the lake cells downstream of the wall laid on the shore.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    wall_lines : Mapping[str, LineString]
+        Snapped wall of each lake by id, with the lake on its left. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+    cells_by_lake : dict[str, list[int]]
+        Cells of each lake by id, edited in place. Set in `model.lake_cells.lake_cells_of_lakes`.
+    area_by_lake : dict[str, dict[int, float]]
+        Area of each lake cell in m2, by lake id, edited in place. Set in
+        `model.lake_cells.lake_cells_of_lakes`.
+    layings : Mapping[str, WallLaying]
+        Numbers of the wall of each lake, by id. Set in `model.lake_cells.lake_cells_of_lakes`.
+
+    Raises
+    ------
+    ConfigError
+        When every cell of a lake is downstream of its wall (E101).
+    """
     centres = np.asarray(grid.centres, dtype=float)
     for lake_id, cells in list(cells_by_lake.items()):
         line = wall_lines.get(lake_id)
@@ -281,10 +457,38 @@ def lake_cells_of_lakes(
 ) -> tuple[dict[str, list[int]], dict[str, dict[int, float]]]:
     """Resolve every lake polygon to its sorted cell ids and per-cell overlap areas.
 
-    `polygons` holds each footprint as the wall step left it (a crossing wall cuts it);
-    `shore_lines` are the rings the mesh followed (default: the rings of `polygons`);
-    `wall_lines` the snapped wall of each lake, lake on its left; `footprints` the shares
-    each lake reads its cells with, `layings` the numbers of its wall.
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.model.dig_the_lakes`.
+    polygons : Mapping[str, BaseGeometry | None]
+        Footprint of each lake by id, cut where a wall crosses it. From `LakeMeshLines.polygons`.
+    wall_lines : Mapping[str, LineString] | None, optional
+        Snapped wall of each lake by id, with the lake on its left. Set in
+        `model.model.dig_the_lakes`.
+    fill_enclosed : Mapping[str, bool] | None, optional
+        The `fill_enclosed_cells` key of each lake, by id, True to fill its islands. Set in
+        `model.model.dig_the_lakes`.
+    shore_lines : Sequence[BaseGeometry] | None, optional
+        Rings the mesh followed, None for the rings of `polygons`.
+    footprints : Mapping[str, LakeFootprint] | None, optional
+        Area shares each lake reads its cells with, by id. Set in `model.model.dig_the_lakes`.
+    layings : Mapping[str, WallLaying] | None, optional
+        Numbers of the wall of each lake, by id. Set in `model.model.dig_the_lakes`.
+
+    Returns
+    -------
+    cells : dict[str, list[int]]
+        Sorted cell ids of each lake.
+    areas : dict[str, dict[int, float]]
+        Area of each lake cell in m2, by lake id.
+
+    Raises
+    ------
+    ConfigError
+        When a lake has no polygon or ends with no cell (E101).
     """
     if shore_lines is None:
         shore_lines = [ring for polygon in polygons.values() for ring in polygon_rings(polygon)]
@@ -319,7 +523,18 @@ def lake_cells_of_lakes(
 
 
 def resolve_occupied_layers(lakes: Mapping[str, LakeOptions]) -> dict[str, int]:
-    """The occupied-layer count (>= 1) of each declared lake."""
+    """The occupied-layer count (>= 1) of each declared lake.
+
+    Parameters
+    ----------
+    lakes : Mapping[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+
+    Returns
+    -------
+    dict[str, int]
+        Number of occupied layers of each lake, by id.
+    """
     return {lake_id: options.occupied_layers for lake_id, options in lakes.items()}
 
 
@@ -336,6 +551,30 @@ def apply_lake_mask(
     The per-cell count comes from `occupied_layers_by_cell`, else the per-lake count,
     else the scalar. A column left with no active cell below is refused: the bed
     connection needs an aquifer cell to leak into.
+
+    Parameters
+    ----------
+    column : Column
+        Column of the model. Set in `model.model.dig_the_lakes`.
+    cells_by_lake : Mapping[str, Sequence[int]]
+        Cells of each lake, by id. Set in `model.model.dig_the_lakes`.
+    occupied_layers : int, optional
+        Number of top layers to switch off when a lake has no count of its own.
+    occupied_layers_by_lake : Mapping[str, int] | None, optional
+        Number of layers of each lake by id, from `model.lake_cells.resolve_occupied_layers`.
+    occupied_layers_by_cell : Mapping[str, Mapping[int, int]] | None, optional
+        Number of layers of each cell, by lake id, which wins over the lake count. Set in
+        `model.model.dig_the_lakes`.
+
+    Returns
+    -------
+    Column
+        Column with a new `idomain`.
+
+    Raises
+    ------
+    ConfigError
+        When a cell is off the grid or no active cell stays under the lake (E101).
     """
     n_cells = column.idomain.shape[1]
     nlay = column.idomain.shape[0]

@@ -10,7 +10,20 @@ from hydromodpy.mesh.options import MeshOptions
 
 
 def catchment(options: MeshOptions, plan: MeshPlan) -> Grid:
-    """One polygon cell on the catchment of the plan, counter-clockwise, centred inside it."""
+    """One polygon cell on the catchment of the plan, counter-clockwise, centred inside it.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Plan of the mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    Grid
+        Grid of one cell, in the CRS of the plan.
+    """
     import shapely
     from shapely.geometry import Polygon
     from shapely.geometry.polygon import orient

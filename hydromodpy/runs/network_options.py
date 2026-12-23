@@ -29,7 +29,18 @@ _SHARE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*%$")
 
 
 def as_area(value: float | str) -> float:
-    """An area in m2 from a number or a text such as "0.02 km2"."""
+    """An area in m2 from a number or a text such as "0.02 km2".
+
+    Parameters
+    ----------
+    value : float | str
+        Area as a number in m2 or a text such as "0.02 km2".
+
+    Returns
+    -------
+    float
+        Area in m2.
+    """
     return float(read_si(value, "area"))
 
 
@@ -43,6 +54,23 @@ def parse_visible_flow(text: str) -> tuple[float, float]:
     A percentage is a share of the routed discharge at the outlet at the same timestep.
     A discharge needs its unit: a bare number would be read in litres by one user and in
     cubic metres by the next. `"0 L/s"` is the geometric definition.
+
+    Parameters
+    ----------
+    text : str
+        Visible flow such as "1 L/s", "0.002 m3/s" or "1%".
+
+    Returns
+    -------
+    discharge_m3_s : float
+        Discharge threshold in m3/s, 0 for a share.
+    outlet_share : float
+        Share of the routed outlet discharge in [0, 1], 0 for a discharge.
+
+    Raises
+    ------
+    ValueError
+        When a share lies outside [0, 100]% or a number carries no unit.
     """
     value = str(text).strip()
     share = _SHARE.match(value)

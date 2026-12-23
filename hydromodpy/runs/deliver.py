@@ -61,6 +61,13 @@ class HostBlock(Options):
         return self
 
     def secret(self) -> str | None:
+        """Give the password of the block, read from `password_file` when `password` is not set.
+
+        Returns
+        -------
+        str | None
+            Password, None when the block gives none.
+        """
         if self.password is not None:
             return self.password
         return (
@@ -71,7 +78,23 @@ class HostBlock(Options):
 
 
 def without_password(url: str) -> str:
-    """The address itself, refused when it holds a password: a run writes it in its folder."""
+    """The address itself, refused when it holds a password: a run writes it in its folder.
+
+    Parameters
+    ----------
+    url : str
+        Address to check. Set in `runs.deliver.deliver` or `runs.export.check`.
+
+    Returns
+    -------
+    str
+        The same address.
+
+    Raises
+    ------
+    ConfigError
+        When the address holds a password.
+    """
     if urlsplit(url).password is not None:
         raise ConfigError(
             f"an address to deliver to holds a password for {urlsplit(url).hostname}: write it "
@@ -90,9 +113,37 @@ def deliver(
     tries: int = 3,
     wait_s: float = 1.0,
 ) -> list[str]:
-    """Send files to a local folder or an `ftp://`, `ftps://` or `sftp://` address, and give the address each file landed on.
+    """Send files to a local folder or an `ftp://`, `ftps://` or `sftp://` address.
 
-    A file that fails is sent again, `tries` times in all, after `wait_s`, then twice as long.
+    Give the address each file landed on. A file that fails is sent again, `tries` times in all,
+    after `wait_s`, then twice as long.
+
+    Parameters
+    ----------
+    paths : Path | str | Iterable[Path | str]
+        File or folder to send, or several of them. Set in `runs.export.export`.
+    url : str | Path
+        Local folder, or `ftp://`, `ftps://` or `sftp://` address. Set in `runs.export.export`.
+    credentials : Path | str, optional
+        TOML file of the passwords, outside every project.
+    call : Call | None, optional
+        Bounds that limit the hosts and the paths, None for no limit. From `Prepared.call` or set in
+        `pipeline.run.run`.
+    tries : int, optional
+        Number of attempts of each file. From `ExportOptions.delivery_tries`.
+    wait_s : float, optional
+        Wait before the second attempt, in seconds, then twice as long. From
+        `ExportOptions.delivery_wait`.
+
+    Returns
+    -------
+    list[str]
+        Address each file landed on.
+
+    Raises
+    ------
+    UsageError
+        When the scheme is unknown or there is no file to deliver.
     """
     url = without_password(os.fspath(url))
     scheme = urlsplit(url).scheme.lower()
@@ -120,6 +171,23 @@ def deliver(
 
 
 def _files_of(paths: Path | str | Iterable) -> list[tuple[Path, str]]:
+    """List the files to deliver with the name each one takes.
+
+    Parameters
+    ----------
+    paths : Path | str | Iterable
+        File or folder, or several of them. Set in `runs.export.export`.
+
+    Returns
+    -------
+    list[tuple[Path, str]]
+        (file, name) pairs, the name of a file in a folder relative to that folder.
+
+    Raises
+    ------
+    NotFoundError
+        When a path does not exist.
+    """
     items = [paths] if isinstance(paths, Path | str) else list(paths)
     out = []
     for item in items:
@@ -136,6 +204,34 @@ def _files_of(paths: Path | str | Iterable) -> list[tuple[Path, str]]:
 def _push(
     scheme: str, local: Path, dest: str, credential: HostBlock | None, tries: int, wait_s: float
 ) -> int:
+    """Send one file, with new attempts, and check its size.
+
+    Parameters
+    ----------
+    scheme : str
+        Scheme of the address, empty for a local path. Set in `runs.deliver.deliver`.
+    local : Path
+        File to send. Set in `runs.deliver.deliver`.
+    dest : str
+        Address the file takes. Set in `runs.deliver.deliver`.
+    credential : HostBlock | None
+        Block of the credentials file, None for a local folder. Set in `runs.deliver.deliver`.
+    tries : int
+        Number of attempts. From `ExportOptions.delivery_tries`.
+    wait_s : float
+        Wait before the second attempt, in seconds, then twice as long. From
+        `ExportOptions.delivery_wait`.
+
+    Returns
+    -------
+    int
+        Number of attempts used.
+
+    Raises
+    ------
+    DataError
+        When every attempt fails.
+    """
     last: BaseException | None = None
     for attempt in range(tries):
         try:
@@ -153,6 +249,21 @@ def _push(
 
 
 def _record(source: Path, name: str, url: str, local: Path, attempts: int) -> None:
+    """Append the delivery of a file to `published.jsonl` of the run that holds the source.
+
+    Parameters
+    ----------
+    source : Path
+        First file delivered, whose run folder receives the line. From `runs.deliver._files_of`.
+    name : str
+        Name the file takes at the address. Set in `runs.deliver.deliver`.
+    url : str
+        Address of the delivery. Set in `runs.deliver.deliver`.
+    local : Path
+        File sent. Set in `runs.deliver.deliver`.
+    attempts : int
+        Number of attempts used. From `runs.deliver._push`.
+    """
     home = source if source.is_dir() else source.parent
     home = next((p for p in (home, *home.parents) if (p / "outcome.json").is_file()), home)
     line = {"schema": PUBLISHED_SCHEMA, "version": str(FORMAT), "kind": "delivery"}
@@ -163,6 +274,26 @@ def _record(source: Path, name: str, url: str, local: Path, attempts: int) -> No
 
 
 def _refuse_out_of_bounds(check: Callable, call: Call | None, what: Any, why: str) -> None:
+    """Apply a check of the bounds and refuse with a configuration error.
+
+    Parameters
+    ----------
+    check : Callable
+        `require_host` or `require_path`.
+    call : Call | None
+        Bounds of the delivery, None to check nothing. From `Prepared.call` or set in
+        `pipeline.run.run`.
+    what : Any
+        Host or path to check. Set in `runs.deliver.credential_for` or `runs.deliver.deliver`.
+    why : str
+        Start of the refusal message. Set in `runs.deliver.credential_for` or
+        `runs.deliver.deliver`.
+
+    Raises
+    ------
+    ConfigError
+        When the bounds do not allow it.
+    """
     if call is not None:
         try:
             check(call.bounds, what, why)
@@ -171,6 +302,30 @@ def _refuse_out_of_bounds(check: Callable, call: Call | None, what: Any, why: st
 
 
 def credential_for(url: str, credentials: Path | str, call: Call | None) -> HostBlock:
+    """Give the `[[host]]` block with the longest prefix that holds an address.
+
+    Parameters
+    ----------
+    url : str
+        Address to deliver to. Set in `runs.deliver.deliver`.
+    credentials : Path | str
+        TOML file of the passwords.
+    call : Call | None
+        Bounds of the delivery, None to check nothing. From `Prepared.call` or set in
+        `pipeline.run.run`.
+
+    Returns
+    -------
+    HostBlock
+        Block for the address.
+
+    Raises
+    ------
+    ConfigError
+        When no block answers the address.
+    UsageError
+        When the address names no host.
+    """
     parts = urlsplit(url)
     host = parts.hostname or ""
     if not host:
@@ -191,6 +346,26 @@ def credential_for(url: str, credentials: Path | str, call: Call | None) -> Host
 
 
 def _load_credentials(credentials: Path | str, call: Call | None) -> list[HostBlock]:
+    """Read the blocks of the credentials file.
+
+    Parameters
+    ----------
+    credentials : Path | str
+        TOML file of the passwords.
+    call : Call | None
+        Bounds of the delivery, whose root must not hold the file, None to skip this check. From
+        `Prepared.call` or set in `pipeline.run.run`.
+
+    Returns
+    -------
+    list[HostBlock]
+        Blocks of the file.
+
+    Raises
+    ------
+    ConfigError
+        When the file is missing, inside the project, readable by others or wrong.
+    """
     path = Path(credentials).expanduser()
     if not path.is_file():
         raise ConfigError(
@@ -216,6 +391,22 @@ def _load_credentials(credentials: Path | str, call: Call | None) -> list[HostBl
 
 
 def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
+    """Copy a file to a local path, under a `.part` name until it is whole.
+
+    Parameters
+    ----------
+    local : Path
+        File to send.
+    url : str
+        Destination path.
+    credential : HostBlock | None
+        Not used for a local path.
+
+    Returns
+    -------
+    int
+        Size at the destination, in bytes.
+    """
     dest = Path(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + PART)
@@ -225,6 +416,24 @@ def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
 
 
 def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool = False) -> int:
+    """Send a file by FTP, with TLS when asked.
+
+    Parameters
+    ----------
+    local : Path
+        File to send.
+    url : str
+        Address the file takes.
+    credential : HostBlock | None
+        Block of the credentials file, None for an empty login.
+    tls : bool, optional
+        True for FTP with explicit TLS.
+
+    Returns
+    -------
+    int
+        Size on the server, in bytes.
+    """
     parts = urlsplit(url)
     host, port = parts.hostname or "", parts.port or 21  # ftps is explicit TLS, on the same port
     client = ftplib.FTP_TLS(context=ssl.create_default_context()) if tls else ftplib.FTP()
@@ -253,11 +462,42 @@ def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool 
 
 
 def _send_ftps(local: Path, url: str, credential: HostBlock | None) -> int:
+    """Send a file by FTP with explicit TLS.
+
+    Parameters
+    ----------
+    local : Path
+        File to send.
+    url : str
+        Address the file takes.
+    credential : HostBlock | None
+        Block of the credentials file, None for an empty login.
+
+    Returns
+    -------
+    int
+        Size on the server, in bytes.
+    """
     return _send_ftp(local, url, credential, tls=True)
 
 
 def check_host_key(credential: HostBlock | None, host: str, key: bytes) -> None:
-    """Refuse a server whose key is not the `host_fingerprint` of the credentials file."""
+    """Refuse a server whose key is not the `host_fingerprint` of the credentials file.
+
+    Parameters
+    ----------
+    credential : HostBlock | None
+        Block of the credentials file, None without one.
+    host : str
+        Name of the server.
+    key : bytes
+        Public host key of the server. Set in `runs.deliver._send_sftp.Known.missing_host_key`.
+
+    Raises
+    ------
+    ConfigError
+        When the block gives no fingerprint or another one.
+    """
     wanted = credential.host_fingerprint if credential else None
     digest = hashlib.sha256(key).hexdigest()
     if wanted is None:
@@ -273,6 +513,27 @@ def check_host_key(credential: HostBlock | None, host: str, key: bytes) -> None:
 
 
 def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
+    """Send a file by SFTP.
+
+    Parameters
+    ----------
+    local : Path
+        File to send.
+    url : str
+        Address the file takes.
+    credential : HostBlock | None
+        Block of the credentials file, None for the defaults.
+
+    Returns
+    -------
+    int
+        Size on the server, in bytes.
+
+    Raises
+    ------
+    UsageError
+        When paramiko is not installed.
+    """
     try:
         import paramiko
     except ImportError as error:
@@ -284,6 +545,17 @@ def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
         """Called before the password leaves, for a server the client does not know."""
 
         def missing_host_key(self, client, hostname, key):
+            """Check the key of a server the client does not know.
+
+            Parameters
+            ----------
+            client : paramiko.SSHClient
+                Client that connects, not used.
+            hostname : str
+                Name of the server.
+            key : paramiko.PKey
+                Host key the server sends.
+            """
             check_host_key(credential, hostname, key.asbytes())
 
     client = paramiko.SSHClient()

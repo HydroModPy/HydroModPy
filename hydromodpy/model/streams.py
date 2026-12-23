@@ -43,6 +43,68 @@ class ReachNetwork:
     `diversion_target[i]` by the MF6 rule `diversion_rule[i]`; `diversion_flow` is (nper, k),
     a share of the source outflow for FRACTION and m3/s otherwise. With `storage` the
     volume of water in a reach, rlen * rwid * depth, enters its balance.
+
+    Parameters
+    ----------
+    name : str
+        Name of the network in `[model.streams]`.
+    cell : np.ndarray
+        Cell of each reach, -1 without aquifer cell, (n,).
+    layer : np.ndarray
+        Layer of each reach, -1 unconnected, (n,).
+    rlen : np.ndarray
+        Length of each reach in m, (n,).
+    rwid : np.ndarray
+        Width of each reach in m, (n,).
+    rgrd : np.ndarray
+        Bed slope of each reach, unitless, (n,).
+    rtp : np.ndarray
+        Solved top of the streambed in m, (n,).
+    rbth : np.ndarray
+        Thickness of the streambed in m, (n,).
+    rhk : np.ndarray
+        Hydraulic conductivity of the streambed in m/s, (n,).
+    man : np.ndarray
+        Manning roughness of each reach, (n,).
+    ustrf : np.ndarray
+        Share of the upstream outflow each reach receives, (n,).
+    strahler : np.ndarray
+        Strahler order, (n,).
+    area_km2 : np.ndarray
+        Drained area in km2, (n,).
+    headwater : np.ndarray
+        True for a head reach, (n,).
+    terminal : np.ndarray
+        True for a reach on a lake shore, (n,).
+    terminal_lake : np.ndarray
+        Lake, from 0, that each reach ends in, -1 for none, (n,).
+    up_ptr : np.ndarray
+        CSR pointer of the upstream connections in ifno order, (n + 1,).
+    up_val : np.ndarray
+        Upstream reaches of the CSR table.
+    down_ptr : np.ndarray
+        CSR pointer of the downstream connections.
+    down_val : np.ndarray
+        Downstream reaches of the CSR table.
+    inflow : np.ndarray | None, optional
+        Headwater inflow in m3/s, (nper, n), None when not declared.
+    runoff : np.ndarray | None, optional
+        Runoff into the reaches in m3/s, (nper, n), None when not declared.
+    rainfall : np.ndarray | None, optional
+        Rain on the channel in m/s, (nper, n), None when not declared.
+    evaporation : np.ndarray | None, optional
+        Evaporation from the channel in m/s, (nper, n), None when not declared.
+    diversion_source : np.ndarray | None, optional
+        Reach each diversion takes water from, (k,).
+    diversion_target : np.ndarray | None, optional
+        Downstream reach each diversion gives water to, (k,).
+    diversion_rule : np.ndarray | None, optional
+        MF6 rule of each diversion, (k,).
+    diversion_flow : np.ndarray | None, optional
+        Amount of each diversion, (nper, k), a share of the source outflow for FRACTION and m3/s
+        otherwise.
+    storage : bool, optional
+        True when the water volume of a reach, rlen * rwid * depth, enters its balance.
     """
 
     name: str
@@ -77,6 +139,7 @@ class ReachNetwork:
 
     @property
     def n(self) -> int:
+        """Number of reaches."""
         return int(self.rlen.size)
 
     @property
@@ -85,19 +148,54 @@ class ReachNetwork:
         return [f"{self.name}:{ifno}" for ifno in range(self.n)]
 
     def downstream_of(self, ifno: int) -> np.ndarray:
+        """Return the reaches that a reach feeds.
+
+        Parameters
+        ----------
+        ifno : int
+            Reach number, from 0. Set in `model.streams.ReachNetwork.downstream_increasing`.
+
+        Returns
+        -------
+        np.ndarray
+            Numbers of the downstream reaches.
+        """
         return self.down_val[self.down_ptr[ifno] : self.down_ptr[ifno + 1]]
 
     def upstream_of(self, ifno: int) -> np.ndarray:
+        """Return the reaches that feed a reach.
+
+        Parameters
+        ----------
+        ifno : int
+            Reach number, from 0.
+
+        Returns
+        -------
+        np.ndarray
+            Numbers of the upstream reaches.
+        """
         return self.up_val[self.up_ptr[ifno] : self.up_ptr[ifno + 1]]
 
     @property
     def downstream_increasing(self) -> bool:
+        """True when every reach feeds only reaches with a higher number."""
         return all(d > i for i in range(self.n) for d in self.downstream_of(i))
 
 
 @dataclass(frozen=True)
 class LinePiece:
-    """The share of one traced line held by one cell: length and middle along the line [m]."""
+    """The share of one traced line held by one cell: length and middle along the line [m].
+
+    Parameters
+    ----------
+    cell : int
+        Index of the cell.
+    length : float
+        Length of the line held by the cell, in m.
+    middle : float
+        Distance of the middle of the share along the line, in m.
+    """
 
     cell: int
     length: float
@@ -105,7 +203,22 @@ class LinePiece:
 
 
 def reach_width(width: ReachWidth, *, strahler: int, area_km2: float) -> float:
-    """One reach width [m] from the law, clamped to the declared orders."""
+    """One reach width [m] from the law, clamped to the declared orders.
+
+    Parameters
+    ----------
+    width : ReachWidth
+        Width law, from `width` of the network.
+    strahler : int
+        Strahler order of the reach. Set in `model.streams.resolve_trace_network`.
+    area_km2 : float
+        Drained area in km2. Set in `model.streams.resolve_trace_network`.
+
+    Returns
+    -------
+    float
+        Width in m.
+    """
     if width.value is not None:
         return float(width.value)
     if width.by_order is not None:
@@ -124,7 +237,24 @@ def chain_pieces(
     family: str = "rivers",
     tolerances: ReachTolerances = ReachTolerances(),
 ) -> list[list[LinePiece]]:
-    """Share each line among the chain cells of `family` nearest to it, length conserved."""
+    """Share each line among the chain cells of `family` nearest to it, length conserved.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh with the chains of the family, from `pipeline.mesh.mesh_of`.
+    lines : list
+        Traced lines (shapely LineStrings). Set in `model.streams.resolve_trace_network`.
+    family : str, optional
+        Name of the chain family that holds the rivers.
+    tolerances : ReachTolerances, optional
+        Smallest sizes that count, from `tolerances` of the network.
+
+    Returns
+    -------
+    list[list[LinePiece]]
+        Pieces of each line, empty for a line far from every chain cell.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -160,6 +290,22 @@ def _shared_along(line, cells: np.ndarray, centres: np.ndarray, shortest: float)
     """Share the line among cells cut halfway between their projections on it.
 
     A share under `shortest` (m) goes to the piece before it.
+
+    Parameters
+    ----------
+    line : LineString
+        Traced line. Set in `model.streams.chain_pieces`.
+    cells : np.ndarray
+        Cells that share the line. Set in `model.streams.chain_pieces`.
+    centres : np.ndarray
+        Centres (x, y) of these cells, in m. From `Grid.centres`.
+    shortest : float
+        Least length of a share in m. From `ReachTolerances.shortest_piece`.
+
+    Returns
+    -------
+    list[LinePiece]
+        One piece per cell that keeps a share, in the order along the line.
     """
     import shapely
 
@@ -186,7 +332,22 @@ def _shared_along(line, cells: np.ndarray, centres: np.ndarray, shortest: float)
 def crossing_pieces(
     grid: Grid, line, tolerances: ReachTolerances = ReachTolerances()
 ) -> list[LinePiece]:
-    """Cut the line at the cell boundaries and give each cell the length inside it."""
+    """Cut the line at the cell boundaries and give each cell the length inside it.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh the line is cut on, from `pipeline.mesh.mesh_of`.
+    line : LineString
+        Traced line. Set in `model.streams.resolve_trace_network`.
+    tolerances : ReachTolerances, optional
+        Smallest sizes that count, from `tolerances` of the network.
+
+    Returns
+    -------
+    list[LinePiece]
+        One piece per crossed cell, in the order along the line.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -226,7 +387,30 @@ def crossing_pieces(
 
 
 def number_reaches(nodes: list[dict], edges: list[tuple[int, int]], *, location: str) -> list[dict]:
-    """Kahn-sort the post-split graph so ifno increases downstream; the sorted tie rule keeps it deterministic."""
+    """Number the reaches so that ifno increases downstream.
+
+    A Kahn sort of the post-split graph, deterministic because of the sorted tie rule.
+
+    Parameters
+    ----------
+    nodes : list[dict]
+        Reaches cut on the cells, as dicts. Set in `model.streams.resolve_trace_network`.
+    edges : list[tuple[int, int]]
+        Pairs (upstream, downstream) of indices into `nodes`. Set in
+        `model.streams.resolve_trace_network`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    list[dict]
+        Reaches in downstream order, each with `ifno`, `upstream` and `downstream`.
+
+    Raises
+    ------
+    ConfigError
+        When the graph has a cycle or the numbering does not increase downstream (E101).
+    """
     n = len(nodes)
     downstream_of: dict[int, list[int]] = {k: [] for k in range(n)}
     upstream_of: dict[int, list[int]] = {k: [] for k in range(n)}
@@ -270,7 +454,23 @@ def number_reaches(nodes: list[dict], edges: list[tuple[int, int]], *, location:
 
 
 def freeze_network(name: str, records: list[dict], options: ReachNetworkOptions) -> ReachNetwork:
-    """The frozen network of the numbered records, with the bed the options give to all."""
+    """The frozen network of the numbered records, with the bed the options give to all.
+
+    Parameters
+    ----------
+    name : str
+        Name of the network. Set in `model.model.streams_on_the_mesh`.
+    records : list[dict]
+        Numbered reaches, from `model.streams.number_reaches` or the explicit table.
+    options : ReachNetworkOptions
+        Table of the network, which gives the bed and storage of all reaches. Set in
+        `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    ReachNetwork
+        Frozen network without forcings.
+    """
     up_ptr, down_ptr, up_val, down_val = [0], [0], [], []
     for record in records:
         up_val.extend(int(x) for x in record["upstream"])
@@ -325,6 +525,42 @@ def resolve_trace_network(
     `rgrd`, `strahler`, `area_km2`, `upstream`, `downstream`, `is_terminal_to_lake`,
     `terminal_lake`. A parent stopped on a lake cell flags its last kept sub-reach terminal
     to that lake.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh the reaches are cut on, from `pipeline.mesh.mesh_of`.
+    column : Column
+        Layers of the mesh. Set in `model.model.build`.
+    options : ReachNetworkOptions
+        Table of the network in `[model.streams]`. Set in `model.model.streams_on_the_mesh`.
+    parents : list
+        Traced reaches, as `terrain.reaches.Reach` objects. Set in
+        `model.model.streams_on_the_mesh`.
+    name : str
+        Name of the network. Set in `model.model.streams_on_the_mesh`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+    lake_cell2d : frozenset[int], optional
+        Cells covered by a lake. Set in `model.model.streams_on_the_mesh`.
+    lake_of_cell : dict[int, int] | None, optional
+        Lake number, from 0, of each lake cell. From `LakesOnMesh.lake_of_cell`.
+    descent : Descent | None, optional
+        Receivers of the model top from `model.descent.descent_of`, read when the reaches are drawn
+        again on the cells.
+    spillway_cells : tuple[int, ...], optional
+        Dam-toe cells, read only when the reaches are drawn again on the cells. Set in
+        `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    ReachNetwork
+        Network split on the mesh, truncated at the lakes and numbered.
+
+    Raises
+    ------
+    ConfigError
+        When a reach misses the mesh, no reach is left or the descent is missing (E101).
     """
     lake_of_cell = lake_of_cell or {}
     parents = sorted(parents, key=lambda reach: int(reach.ifno))
@@ -458,7 +694,29 @@ def resolve_trace_network(
 
 
 def _connection_ids(raw: list[int], reach_count: int, location: str, field: str) -> tuple[int, ...]:
-    """Translate one 1-based connection list to validated 0-based ids."""
+    """Translate one 1-based connection list to validated 0-based ids.
+
+    Parameters
+    ----------
+    raw : list[int]
+        Reach numbers, from 1. Set in `model.streams.resolve_explicit_network`.
+    reach_count : int
+        Number of reaches of the network. Set in `model.streams.resolve_explicit_network`.
+    location : str
+        Name of the reach in refusals. Set in `model.streams.resolve_explicit_network`.
+    field : str
+        Name of the list, "upstream" or "downstream".
+
+    Returns
+    -------
+    tuple[int, ...]
+        Sorted reach numbers, from 0.
+
+    Raises
+    ------
+    ConfigError
+        When a number is outside the network (E101).
+    """
     ids: list[int] = []
     for value in list(raw or []):
         one_based = int(value)
@@ -475,7 +733,33 @@ def _connection_ids(raw: list[int], reach_count: int, location: str, field: str)
 def resolve_explicit_network(
     grid: Grid, column: Column, options: ReachNetworkOptions, *, name: str, location: str
 ) -> ReachNetwork:
-    """Build the network from the explicit `reaches` table, numbered as declared."""
+    """Build the network from the explicit `reaches` table, numbered as declared.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh, structured when a reach gives its cell, from `pipeline.mesh.mesh_of`.
+    column : Column
+        Layers of the mesh, with the active cells. Set in `model.model.build`.
+    options : ReachNetworkOptions
+        Table of the network with its `reaches`. Set in `model.model.streams_on_the_mesh`.
+    name : str
+        Name of the network. Set in `model.model.streams_on_the_mesh`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    ReachNetwork
+        Network numbered as declared.
+
+    Raises
+    ------
+    ConfigError
+        When a connection or a cell address is invalid (E101).
+    SolverError
+        When a reach sits on an inactive cell (E405).
+    """
     rows = list(options.reaches or [])
     n = len(rows)
     idomain = column.idomain
@@ -544,7 +828,23 @@ def resolve_explicit_network(
 
 
 def _validate_ustrf_siblings(records: list[dict], tolerance: float, *, location: str) -> None:
-    """The ustrf of the reaches fed by one bifurcation must sum to 1.0, within `tolerance`."""
+    """The ustrf of the reaches fed by one bifurcation must sum to 1.0, within `tolerance`.
+
+    Parameters
+    ----------
+    records : list[dict]
+        Reaches with their `ifno`, `downstream` and `ustrf`. Set in
+        `model.streams.resolve_explicit_network`.
+    tolerance : float
+        Difference allowed between 1 and the sum, `split_sum`. From `ReachTolerances.split_sum`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Raises
+    ------
+    ConfigError
+        When the shares of the reaches fed by one reach do not sum to 1 (E101).
+    """
     by_ifno = {record["ifno"]: record for record in records}
     for record in records:
         if len(record["downstream"]) <= 1:
@@ -559,7 +859,20 @@ def _validate_ustrf_siblings(records: list[dict], tolerance: float, *, location:
 
 
 def assert_reciprocal(network: ReachNetwork, *, location: str) -> None:
-    """Every downstream link must be mirrored by the matching upstream link."""
+    """Every downstream link must be mirrored by the matching upstream link.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network to check. Set in `model.streams.resolve_network`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Raises
+    ------
+    ConfigError
+        When a connection is listed on one side only (E101).
+    """
     for i in range(network.n):
         for down in network.downstream_of(i):
             if i not in network.upstream_of(int(down)):
@@ -578,7 +891,25 @@ def assert_reciprocal(network: ReachNetwork, *, location: str) -> None:
 
 
 def _downstream_order(network: ReachNetwork, *, location: str) -> list[int]:
-    """Reach ids with every reach after all its upstream reaches; ties keep the declared order."""
+    """Reach ids with every reach after all its upstream reaches; ties keep the declared order.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network to order. Set in `model.streams.resolve_network`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    list[int]
+        Reach numbers, each after all its upstream reaches.
+
+    Raises
+    ------
+    ConfigError
+        When the reaches form a cycle (E101).
+    """
     pending = {i: int(network.up_ptr[i + 1] - network.up_ptr[i]) for i in range(network.n)}
     ready = [i for i in range(network.n) if pending[i] == 0]
     order: list[int] = []
@@ -615,6 +946,35 @@ def bed_profile(
     band is refused); the downhill order is held wherever the boxes allow it, the box wins
     where they disagree. `bed_incision` None only drops the sag floor.
     The underside of the bed stays `bed_clearance` (m) above the bottom of the cell.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network whose `rtp` is the target bed. Set in `model.streams.resolve_network`.
+    column : Column
+        Layers of the mesh, with cell tops and bottoms in m. Set in `model.model.build`.
+    min_slope : float
+        Least slope of the bed, in m/m. From `ReachNetworkOptions.min_slope`.
+    bed_incision : float | None
+        Least depth of the bed under the top of its cell in m, None for no sag floor. From
+        `ReachNetworkOptions.bed_incision`.
+    max_bed_sag : float
+        Largest drop below `bed_incision` in m. From `ReachNetworkOptions.max_bed_sag`.
+    bed_clearance : float
+        Least height between the streambed bottom and the cell bottom, in m. From
+        `ReachNetworkOptions.bed_clearance`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    np.ndarray
+        Top of the streambed of each reach in m, (n,).
+
+    Raises
+    ------
+    SolverError
+        When a cell has no room for a streambed (E405).
     """
     top = np.asarray(column.top, dtype=float)
     botm = np.asarray(column.botm, dtype=float)
@@ -624,6 +984,20 @@ def bed_profile(
     target = np.asarray(network.rtp, dtype=float)
 
     def drop(up: int, down: int) -> float:
+        """Compute the least fall between two connected reaches.
+
+        Parameters
+        ----------
+        up : int
+            Upstream reach number. Set in `model.streams.bed_profile`.
+        down : int
+            Downstream reach number. Set in `model.streams.bed_profile`.
+
+        Returns
+        -------
+        float
+            Fall in m at `min_slope` between the two reach middles.
+        """
         return slope * 0.5 * (float(network.rlen[up]) + float(network.rlen[down]))
 
     lo = np.full(network.n, -np.inf)
@@ -667,7 +1041,25 @@ def bed_profile(
 def apply_bed_profile(
     network: ReachNetwork, column: Column, options: ReachNetworkOptions, *, location: str
 ) -> ReachNetwork:
-    """The network with its bed profile solved (`rtp` replaced)."""
+    """The network with its bed profile solved (`rtp` replaced).
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network whose `rtp` is the target bed. Set in `model.streams.resolve_network`.
+    column : Column
+        Layers of the mesh. Set in `model.model.build`.
+    options : ReachNetworkOptions
+        Table of the network, with the slope and incision keys. Set in
+        `model.model.streams_on_the_mesh`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    ReachNetwork
+        Network with `rtp` replaced.
+    """
     rtp = bed_profile(
         network,
         column,
@@ -690,7 +1082,21 @@ _FORCINGS = (
 
 
 def forcing_targets(keyword: str, network: ReachNetwork) -> np.ndarray:
-    """The per-reach scale of one forcing: inflow on headwaters by area, runoff by length."""
+    """The per-reach scale of one forcing: inflow on headwaters by area, runoff by length.
+
+    Parameters
+    ----------
+    keyword : str
+        Forcing name, "inflow", "runoff", "rainfall" or "evaporation". Set in
+        `model.streams.reach_forcings` or `solvers.modflow6.streams.sfr_period_rows`.
+    network : ReachNetwork
+        Network that receives the forcing.
+
+    Returns
+    -------
+    np.ndarray
+        Factor of each reach, empty when no reach can receive it.
+    """
     n = network.n
     if keyword == "inflow":
         head = np.flatnonzero(network.headwater)
@@ -729,6 +1135,26 @@ def reach_forcings(
 
     Each period value is scaled per reach (`si_value * scale`), so the runoff is shared by
     length and the inflow by drainage area on the headwaters.
+
+    Parameters
+    ----------
+    options : ReachNetworkOptions
+        Table of the network in `[model.streams]`.
+    network : ReachNetwork
+        Network that receives the forcings.
+    time : TimeAxis
+        Periods of the run.
+    folder : Path
+        Folder where the relative paths of a series start.
+    location : str
+        Name of the network in refusals.
+    coverage_policy : str, optional
+        What to do with a period a series does not cover, `outside_record` of `[run]`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        One (nper, n) array per declared forcing, in m3/s or m/s.
     """
     out: dict[str, np.ndarray] = {}
     for keyword, field, kind in _FORCINGS:
@@ -757,6 +1183,18 @@ def route_catchment_runoff(
 
     The networks that declare no runoff share it over their total reach length, so the
     basin water enters once. A declared runoff stays as written.
+
+    Parameters
+    ----------
+    networks : Sequence[ReachNetwork]
+        Stream networks of the model. Set in `model.model.build`.
+    discharge : np.ndarray
+        Catchment runoff of each period in m3/s, (nper,). Set in `model.model.build`.
+
+    Returns
+    -------
+    tuple[ReachNetwork, ...]
+        Networks, those without a declared runoff sharing `discharge` by reach length.
     """
     length = sum(float(net.rlen.sum()) for net in networks if net.runoff is None)
     if length <= 0.0:
@@ -782,6 +1220,32 @@ def diversion_records(
 
     `reach` and `to_reach` are 1-based ids of the explicit table. MF6 only diverts into a
     reach that the source also lists downstream. One `divflow` value per period.
+
+    Parameters
+    ----------
+    options : ReachNetworkOptions
+        Table of the network with its `diversions`.
+    network : ReachNetwork
+        Network the diversions act on.
+    time : TimeAxis
+        Periods of the run.
+    folder : Path
+        Folder where the relative paths of a series start.
+    location : str
+        Name of the network in refusals.
+    coverage_policy : str, optional
+        What to do with a period a series does not cover, `outside_record` of `[run]`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Diversion arrays of `ReachNetwork`, empty without any.
+
+    Raises
+    ------
+    ConfigError
+        When a reach is outside the network, the target is not downstream or a value is out of
+        bounds (E101).
     """
     if not options.diversions:
         return {}
@@ -824,16 +1288,51 @@ def diversion_records(
 
 
 def drain_cells_of(network: ReachNetwork) -> np.ndarray:
-    """The cells hosting a connected reach; their drain rows are dropped."""
+    """The cells hosting a connected reach; their drain rows are dropped.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network whose connected reaches are read. Set in `model.model.boundaries_of` or
+        `solvers.modflow6.particles.river_mask`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cells that hold a connected reach.
+    """
     return np.unique(network.cell[network.cell >= 0]).astype(np.int64)
 
 
 def feeding_reaches(
     terminal: np.ndarray, has_downstream: np.ndarray, *, location: str
 ) -> np.ndarray:
-    """The reaches whose outflow leaves the network: the flagged terminals, else the single bare outlet.
+    """Find the reaches whose outflow leaves the network.
+
+    They are the flagged terminals, else the single bare outlet.
 
     This is the one definition of the outlet rule, read by the stream-to-lake transfers.
+
+    Parameters
+    ----------
+    terminal : np.ndarray
+        True for the reaches flagged as ending on a lake shore. Set in
+        `model.transfers.stream_to_lake_transfers`.
+    has_downstream : np.ndarray
+        True for the reaches that feed another one. Set in
+        `model.transfers.stream_to_lake_transfers`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_to_lakes`.
+
+    Returns
+    -------
+    np.ndarray
+        Numbers of the reaches whose outflow leaves the network.
+
+    Raises
+    ------
+    ConfigError
+        When there is no flag and not exactly one outlet (E101).
     """
     flagged = np.flatnonzero(np.asarray(terminal, dtype=bool))
     if flagged.size:
@@ -864,6 +1363,40 @@ def resolve_network(
     """Resolve one network: explicit table or trace, reciprocal check, solved bed profile.
 
     `descent` and `spillway_cells` are read by `rectify_on_mesh` only.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model, from `pipeline.mesh.mesh_of`.
+    column : Column
+        Layers of the mesh. Set in `model.model.build`.
+    options : ReachNetworkOptions
+        Table of the network in `[model.streams]`. Set in `model.model.streams_on_the_mesh`.
+    parents : list | None, optional
+        Traced reaches, as `terrain.reaches.Reach` objects, None without a trace. Set in
+        `model.model.streams_on_the_mesh`.
+    name : str
+        Name of the network. Set in `model.model.streams_on_the_mesh`.
+    location : str
+        Name of the network in refusals. Set in `model.model.streams_on_the_mesh`.
+    lake_cell2d : frozenset[int], optional
+        Cells covered by a lake. Set in `model.model.streams_on_the_mesh`.
+    lake_of_cell : dict[int, int] | None, optional
+        Lake number, from 0, of each lake cell. From `LakesOnMesh.lake_of_cell`.
+    descent : Descent | None, optional
+        Receivers of the model top, from `model.descent.descent_of`.
+    spillway_cells : tuple[int, ...], optional
+        Dam-toe cells. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    ReachNetwork
+        Network with its solved bed profile.
+
+    Raises
+    ------
+    ConfigError
+        When there is neither a reaches table nor a trace (E101).
     """
     if options.reaches:
         network = resolve_explicit_network(grid, column, options, name=name, location=location)
@@ -894,6 +1427,20 @@ def refuse_a_river_mesh_without_a_threshold(geographic, mesh, model) -> str | No
     """A mesh that follows the rivers, with no threshold to draw them.
 
     A triangulation read from a file needs the rivers only for an active stream boundary.
+
+    Parameters
+    ----------
+    geographic : SiteOptions
+        The `[site]` table.
+    mesh : MeshOptions
+        The `[mesh]` table.
+    model : ModelOptions
+        The `[model]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the rivers can be drawn or are not needed.
     """
     if geographic.synthetic is not None or geographic.streams is not None:
         return None
@@ -915,7 +1462,18 @@ def refuse_a_river_mesh_without_a_threshold(geographic, mesh, model) -> str | No
 
 
 def refuse_unknown_lake_names(model) -> str | None:
-    """A lake named by an outlet, a mover or a network is one of [model.lakes], and another one."""
+    """A lake named by an outlet, a mover or a network is one of [model.lakes], and another one.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when every name is a lake.
+    """
     named = []
     for lake_id, lake in model.lakes.items():
         for i, outlet in enumerate(lake.outlets):

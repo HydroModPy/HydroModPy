@@ -83,14 +83,35 @@ BOUNDARY_LABEL = "boundary::"
 
 @dataclass(frozen=True)
 class TriangleFamilies:
-    """Every family of one triangulation and the zone names its rows index."""
+    """Every family of one triangulation and the zone names its rows index.
+
+    Parameters
+    ----------
+    families : tuple[FamilyEdges, ...]
+        Face rows of each line family.
+    zone_names : tuple[str, ...]
+        Names that the zone indices of the rows point to.
+    cell_families : tuple[str, ...]
+        Names of the families meshed as cells, such as the rivers.
+    """
 
     families: tuple[FamilyEdges, ...]
     zone_names: tuple[str, ...]
     cell_families: tuple[str, ...]
 
     def get(self, name: str) -> FamilyEdges | None:
-        """The family named `name`, or None."""
+        """The family named `name`, or None.
+
+        Parameters
+        ----------
+        name : str
+            Name of the family.
+
+        Returns
+        -------
+        FamilyEdges | None
+            Face rows of that family, or None.
+        """
         return next((family for family in self.families if family.name == name), None)
 
 
@@ -100,6 +121,21 @@ class Triangulated:
 
     `lines` are the families with the lines the triangulation follows, `grid` has the
     vertices, the triangles and the vertex-mean centres only.
+
+    Parameters
+    ----------
+    grid : Grid
+        Vertices, triangles and vertex-mean centres.
+    lines : tuple[LineFamily, ...]
+        Families with the lines the triangulation follows.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    families : TriangleFamilies
+        Face rows of the families and their zone names.
+    read : bool
+        True when the triangulation was read and not generated.
+    notes : tuple[str, ...]
+        Notes of the plan and of the engine.
     """
 
     grid: Grid
@@ -114,12 +150,38 @@ class Triangulated:
 
 
 def triangle(options: MeshOptions, plan: MeshPlan) -> Grid:
-    """The triangles of the plan, with their face families, river chains and side cells."""
+    """The triangles of the plan, with their face families, river chains and side cells.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    Grid
+        Triangular grid.
+    """
     return assemble(triangulate(options, plan))
 
 
 def triangulate(options: MeshOptions, plan: MeshPlan) -> Triangulated:
-    """Triangulate the plan, or take its input triangulation, and derive its families."""
+    """Triangulate the plan, or take its input triangulation, and derive its families.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    Triangulated
+        Triangulation with its face families.
+    """
     triangulation = plan.triangulation
     if triangulation is not None:
         vertices = np.array(triangulation.vertices, dtype=np.float64)
@@ -161,7 +223,18 @@ def triangulate(options: MeshOptions, plan: MeshPlan) -> Triangulated:
 
 
 def assemble(triangulated: Triangulated) -> Grid:
-    """The grid of a triangulation: families, chains, zones and the side-cell note."""
+    """The grid of a triangulation: families, chains, zones and the side-cell note.
+
+    Parameters
+    ----------
+    triangulated : Triangulated
+        Triangulation and its families, from `mesh.triangle.triangulate`.
+
+    Returns
+    -------
+    Grid
+        Grid with its faces, chains, cell zones and notes.
+    """
     grid = triangulated.grid
     families = triangulated.families
     chains = []
@@ -182,6 +255,13 @@ def assemble(triangulated: Triangulated) -> Grid:
 
 
 def _generated_note() -> str:
+    """Write the note that gives the gmsh version of a generated mesh.
+
+    Returns
+    -------
+    str
+        Note.
+    """
     import gmsh
 
     return (
@@ -194,15 +274,40 @@ def _generated_note() -> str:
 
 
 def edge_per_cell(options: MeshOptions) -> float:
-    """Length of the triangle sides asked from gmsh, for one cell size."""
+    """Length of the triangle sides asked from gmsh, for one cell size.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+
+    Returns
+    -------
+    float
+        Ratio of the triangle side to the cell size.
+    """
     asked = options.triangle.edge_per_cell
     return MESH_SIZE_PER_CELL_SIZE[options.algorithm] if asked is None else asked
 
 
 def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ...]:
-    """The family lines a generated triangulation follows, resampled at the gmsh edge
-    length. The barrier corners stay vertices; a plan without a size field keeps its
-    lines, since gmsh splits each segment at its own mesh size."""
+    """Give the family lines a generated triangulation follows, resampled at the gmsh edge length.
+
+    The barrier corners stay vertices. A plan without a size field keeps its lines, since gmsh
+    splits each segment at its own mesh size.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    tuple[LineFamily, ...]
+        Line families.
+    """
     if plan.triangulation is not None or plan.size_field is None or not plan.lines:
         return plan.lines
     scale = edge_per_cell(options)
@@ -226,7 +331,17 @@ def embedded_lines(options: MeshOptions, plan: MeshPlan) -> tuple[LineFamily, ..
 
 @dataclass
 class LineGraph:
-    """A noded planar straight-line graph: merged vertices and polylines of vertex ids."""
+    """A noded planar straight-line graph: merged vertices and polylines of vertex ids.
+
+    Parameters
+    ----------
+    vertices : list[tuple[float, float]]
+        Coordinates of the merged vertices in the local frame, in m.
+    rings : list[list[int]]
+        Vertex ids of each ring of the domain, closed.
+    lines : dict[tuple[str, int], list[int]]
+        Vertex ids of each line, keyed by (family name, line index).
+    """
 
     vertices: list[tuple[float, float]]
     rings: list[list[int]]
@@ -234,6 +349,18 @@ class LineGraph:
 
 
 def _origin(domain) -> np.ndarray:
+    """Compute the origin of the local frame, the domain centre rounded to `ORIGIN_STEP_M`.
+
+    Parameters
+    ----------
+    domain : shapely Polygon
+        Domain to mesh, from `MeshPlan.domain`.
+
+    Returns
+    -------
+    np.ndarray
+        Origin (x, y) in m.
+    """
     xmin, ymin, xmax, ymax = domain.bounds
     centre = np.array([0.5 * (xmin + xmax), 0.5 * (ymin + ymax)])
     return np.round(centre / ORIGIN_STEP_M) * ORIGIN_STEP_M
@@ -245,6 +372,29 @@ def _node(
     """Split every ring and line at every crossing, then merge the vertices on a grid.
 
     A vertex within `on_line` m of a line splits it. `merge` is the step of the grid in m.
+
+    Parameters
+    ----------
+    domain : shapely Polygon
+        Domain to mesh, from `MeshPlan.domain`.
+    lines : tuple[LineFamily, ...]
+        Line families to embed, from `mesh.triangle.embedded_lines`.
+    origin : np.ndarray
+        Origin (x, y) of the local frame in m, from `mesh.triangle._origin`.
+    on_line : float
+        Distance in m within which a vertex splits a line, from `[mesh.triangle]` node_on_line.
+    merge : float
+        Step in m of the grid on which vertices are merged, from `[mesh.touch]` vertex_merge.
+
+    Returns
+    -------
+    LineGraph
+        Noded graph in the local frame.
+
+    Raises
+    ------
+    MeshError
+        When a line leaves the domain or keeps fewer than two vertices.
     """
     import shapely
     from shapely.geometry.polygon import orient
@@ -273,6 +423,20 @@ def _node(
     vertices: list[tuple[float, float]] = []
 
     def vertex_ids(source, *, closed: bool) -> list[int]:
+        """List the ids of the vertices along a ring or a line, in order.
+
+        Parameters
+        ----------
+        source : shapely LineString
+            Ring or line in the local frame. Set in `mesh.triangle._node`.
+        closed : bool
+            Whether to end the list on its first id.
+
+        Returns
+        -------
+        list[int]
+            Vertex ids.
+        """
         hits = tree.query(source, predicate="dwithin", distance=on_line)
         along = shapely.line_locate_point(source, points[hits])
         coords = shapely.get_coordinates(points[hits])[np.argsort(along, kind="stable")]
@@ -308,9 +472,26 @@ def _write_size_field(
     scratch: Path,
     field_nodes: int,
 ):
-    """Hand the size field times `scale` to gmsh as a `Structured` background field on the
-    pixel centres. A field above `field_nodes` nodes is coarsened by an integer factor,
-    keeping the minimum of each block."""
+    """Hand the scaled size field to gmsh as its background field.
+
+    It is a `Structured` field on the pixel centres. A field above `field_nodes` nodes is coarsened
+    by an integer factor, keeping the minimum of each block.
+
+    Parameters
+    ----------
+    gmsh : module
+        Initialised gmsh module.
+    size_field : SizeField
+        Target cell sizes on the DEM grid, from `MeshPlan.size_field`.
+    scale : float
+        Factor from cell size to triangle side, from `mesh.triangle.edge_per_cell`.
+    origin : np.ndarray
+        Origin (x, y) of the local frame in m, from `mesh.triangle._origin`.
+    scratch : Path
+        Temporary folder for the field file. Set in `mesh.triangle._generate`.
+    field_nodes : int
+        Largest number of nodes of the field, from `[mesh.triangle]` field_nodes.
+    """
     grid = size_field.grid
     values = scale * np.asarray(size_field.values, dtype=float)
     factor = max(1, int(np.ceil(np.sqrt(values.size / field_nodes))))
@@ -345,6 +526,34 @@ def _mesh_with_gmsh(
     origin: np.ndarray,
     scratch: Path,
 ):
+    """Triangulate a noded graph with gmsh.
+
+    Parameters
+    ----------
+    gmsh : module
+        Initialised gmsh module.
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+    graph : LineGraph
+        Noded domain and lines, from `mesh.triangle._node`.
+    origin : np.ndarray
+        Origin (x, y) of the local frame in m, from `mesh.triangle._origin`.
+    scratch : Path
+        Temporary folder for the size field file. Set in `mesh.triangle._generate`.
+
+    Returns
+    -------
+    tuple
+        Vertices (n, 2) in the project CRS, triangles (m, 3), and the mesh edges of each line keyed
+        by (family name, line index).
+
+    Raises
+    ------
+    MeshError
+        When gmsh returns no triangle or a line edge has a vertex outside the triangulation.
+    """
     gmsh.option.setNumber("General.Terminal", 0)
     # One thread: gmsh meshes differ from run to run when multi-threaded.
     gmsh.option.setNumber("General.NumThreads", 1)
@@ -361,7 +570,20 @@ def _mesh_with_gmsh(
     curves: dict[tuple[int, int], int] = {}
 
     def curve(a: int, b: int) -> int:
-        """Signed tag of the curve from vertex `a` to vertex `b`, created once."""
+        """Signed tag of the curve from vertex `a` to vertex `b`, created once.
+
+        Parameters
+        ----------
+        a : int
+            Index of the start vertex. Set in `mesh.triangle._mesh_with_gmsh`.
+        b : int
+            Index of the end vertex. Set in `mesh.triangle._mesh_with_gmsh`.
+
+        Returns
+        -------
+        int
+            Signed gmsh tag, negative when the curve runs from `b` to `a`.
+        """
         if (a, b) in curves:
             return curves[(a, b)]
         if (b, a) in curves:
@@ -427,7 +649,23 @@ def _mesh_with_gmsh(
 
 
 def _ordered_along(pairs: np.ndarray, xy: np.ndarray, direction: np.ndarray) -> np.ndarray:
-    """Orient and order the mesh edges of one straight segment along `direction`."""
+    """Orient and order the mesh edges of one straight segment along `direction`.
+
+    Parameters
+    ----------
+    pairs : np.ndarray
+        Vertex indices of the mesh edges of the segment, (k, 2). Set in
+        `mesh.triangle._mesh_with_gmsh`.
+    xy : np.ndarray
+        Vertex coordinates, (n, 2). Set in `mesh.triangle._mesh_with_gmsh`.
+    direction : np.ndarray
+        Vector (x, y) of the segment. Set in `mesh.triangle._mesh_with_gmsh`.
+
+    Returns
+    -------
+    np.ndarray
+        Oriented edges in order, (k, 2).
+    """
     flip = ((xy[pairs[:, 1]] - xy[pairs[:, 0]]) @ direction) < 0.0
     pairs = np.where(flip[:, None], pairs[:, ::-1], pairs)
     along = xy[pairs].mean(axis=1) @ direction
@@ -435,7 +673,25 @@ def _ordered_along(pairs: np.ndarray, xy: np.ndarray, direction: np.ndarray) -> 
 
 
 def _generate(options: MeshOptions, plan: MeshPlan):
-    """Triangulate the plan domain with every family line embedded as mesh edges."""
+    """Triangulate the plan domain with every family line embedded as mesh edges.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    tuple
+        Vertices, triangles, embedded line families, and the mesh edges of each line.
+
+    Raises
+    ------
+    MeshError
+        When gmsh is not installed.
+    """
     try:
         import gmsh
     except ModuleNotFoundError as exc:
@@ -465,7 +721,23 @@ def _generate(options: MeshOptions, plan: MeshPlan):
 
 
 def _zone_indices(family: LineFamily, names: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
-    """Zone index of each line of a family on its left and right, -1 without zones."""
+    """Zone index of each line of a family on its left and right, -1 without zones.
+
+    Parameters
+    ----------
+    family : LineFamily
+        Line family. Set in `mesh.triangle._families_from_line_edges` or
+        `mesh.triangle.families_from_matching`.
+    names : tuple[str, ...]
+        Zone names the indices point to. From `mesh.families.zone_names`.
+
+    Returns
+    -------
+    left : np.ndarray
+        Zone index on the left of each line.
+    right : np.ndarray
+        Zone index on the right of each line.
+    """
     if not family.zone_left:
         unknown = np.full(len(family.lines), -1, dtype=np.int32)
         return unknown, unknown
@@ -479,7 +751,23 @@ def _zone_indices(family: LineFamily, names: tuple[str, ...]) -> tuple[np.ndarra
 def _families_from_line_edges(
     plan: MeshPlan, lookup: EdgeLookup, line_edges: Mapping[tuple[str, int], np.ndarray]
 ) -> TriangleFamilies:
-    """Families of a generated triangulation, from the mesh edges of each line."""
+    """Families of a generated triangulation, from the mesh edges of each line.
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Plan of the mesh, from `mesh.plan.plan`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    line_edges : Mapping[tuple[str, int], np.ndarray]
+        Mesh edges (k, 2) of each line, keyed by (family name, line index), from
+        `mesh.triangle._generate`.
+
+    Returns
+    -------
+    TriangleFamilies
+        Face rows of the families.
+    """
     names = zone_names(plan.lines)
     families = []
     for family in plan.lines:
@@ -502,7 +790,26 @@ def _families_from_line_edges(
 def _read_families(
     plan: MeshPlan, grid: Grid, lookup: EdgeLookup, edge_on_line: float
 ) -> tuple[TriangleFamilies, tuple[str, ...]]:
-    """Families of a read triangulation: physical line groups first, else the plan lines."""
+    """Families of a read triangulation: physical line groups first, else the plan lines.
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Plan holding the read triangulation, from `mesh.plan.plan`.
+    grid : Grid
+        Grid of the triangles. Set in `mesh.triangle.triangulate`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    edge_on_line : float
+        Distance in m within which an edge lies on a line, from `[mesh.lines]`.
+
+    Returns
+    -------
+    families : TriangleFamilies
+        Face rows of the families.
+    notes : tuple[str, ...]
+        Notes of the reading.
+    """
     labelled, label_zones, notes = families_from_labels(
         plan.triangulation.edge_labels, lookup, grid
     )
@@ -522,7 +829,20 @@ def _read_families(
 
 
 def _matching_tolerance(vertices: np.ndarray, edge_on_line: float) -> float:
-    """Distance [m] within which an edge lies on a line, over the noise of the coordinates."""
+    """Distance [m] within which an edge lies on a line, over the noise of the coordinates.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Vertex coordinates of the mesh in m, (n, 2). From `Grid.vertices`.
+    edge_on_line : float
+        Smallest tolerance in m, from `[mesh.lines]`.
+
+    Returns
+    -------
+    float
+        Tolerance in m.
+    """
     extent = float(np.ptp(vertices, axis=0).max())
     return max(EDGE_ON_LINE_SHARE * extent, edge_on_line)
 
@@ -534,7 +854,27 @@ def _matched_family(
     names: tuple[str, ...],
     edge_on_line: float,
 ) -> FamilyEdges:
-    """Rows of the mesh edges whose ends and middle lie on a line of `family`."""
+    """Rows of the mesh edges whose ends and middle lie on a line of `family`.
+
+    Parameters
+    ----------
+    family : LineFamily
+        Line family to find in the mesh. Set in `mesh.triangle.families_from_matching`.
+    grid : Grid
+        Grid of the triangles. Set in `mesh.triangle.triangulate` or
+        `mesh.voronoi.read_triangulation`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    names : tuple[str, ...]
+        Zone names the indices point to, from `mesh.families.zone_names`.
+    edge_on_line : float
+        Distance in m within which an edge lies on a line, from `[mesh.lines]`.
+
+    Returns
+    -------
+    FamilyEdges
+        Face rows ordered along each line.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -573,7 +913,28 @@ def families_from_matching(
     skip: frozenset[str] = frozenset(),
     edge_on_line: float = LineNumbers().edge_on_line,
 ) -> tuple[FamilyEdges, ...]:
-    """Families of a read triangulation, by matching its edges to the plan lines."""
+    """Families of a read triangulation, by matching its edges to the plan lines.
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Plan of the mesh, from `mesh.plan.plan`.
+    grid : Grid
+        Grid of the triangles. Set in `mesh.triangle.triangulate` or
+        `mesh.voronoi.read_triangulation`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    skip : frozenset[str], optional
+        Names of the families left out. Set in `mesh.triangle._read_families` or
+        `mesh.voronoi.read_triangulation`.
+    edge_on_line : float, optional
+        Distance in m within which an edge lies on a line, from `[mesh.lines]`.
+
+    Returns
+    -------
+    tuple[FamilyEdges, ...]
+        Face rows of each family matched.
+    """
     names = zone_names(plan.lines)
     return tuple(
         _matched_family(family, grid, lookup, names, edge_on_line)
@@ -583,7 +944,18 @@ def families_from_matching(
 
 
 def _walks(edges: np.ndarray) -> list[np.ndarray]:
-    """Split undirected edges into polylines through the vertices of degree two."""
+    """Split undirected edges into polylines through the vertices of degree two.
+
+    Parameters
+    ----------
+    edges : np.ndarray
+        Undirected edges as vertex indices, (k, 2). Set in `mesh.triangle.families_from_labels`.
+
+    Returns
+    -------
+    list[np.ndarray]
+        Directed edges (m, 2) of each polyline.
+    """
     if edges.size == 0:
         return []
     incident: dict[int, list[int]] = {}
@@ -613,6 +985,18 @@ def _walks(edges: np.ndarray) -> list[np.ndarray]:
 
 
 def _label_family(label: str) -> str:
+    """Give the family name of a physical group.
+
+    Parameters
+    ----------
+    label : str
+        Name of the physical group of the `.msh` file. Set in `mesh.triangle.families_from_labels`.
+
+    Returns
+    -------
+    str
+        Family name.
+    """
     if label.startswith(RIVER_LABEL):
         return "rivers"
     if label.startswith(INTERFACE_LABEL):
@@ -625,10 +1009,30 @@ def _label_family(label: str) -> str:
 def families_from_labels(
     edge_labels: Mapping[str, np.ndarray], lookup: EdgeLookup, grid: Grid
 ) -> tuple[tuple[FamilyEdges, ...], tuple[str, ...], tuple[str, ...]]:
-    """Families of a read triangulation from its physical line groups: `river::*` gives
-    `rivers`, `interface::<a>::<b>` gives `geology` with both zones, `watershed::*` gives
-    `watershed_boundary`, any other group `boundary:<name>`. Returns the families, the
-    zone names and the notes."""
+    """Build the families of a read triangulation from its physical line groups.
+
+    `river::*` gives `rivers`, `interface::<a>::<b>` gives `geology` with both zones, `watershed::*`
+    gives `watershed_boundary`, any other group `boundary:<name>`.
+
+    Parameters
+    ----------
+    edge_labels : Mapping[str, np.ndarray]
+        Edges (k, 2) of each physical group, from `Triangulation.edge_labels`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    grid : Grid
+        Grid of the triangles. Set in `mesh.triangle.triangulate` or
+        `mesh.voronoi.read_triangulation`.
+
+    Returns
+    -------
+    families : tuple[FamilyEdges, ...]
+        Face rows of each family.
+    names : tuple[str, ...]
+        Zone names read from the interface groups.
+    notes : tuple[str, ...]
+        Notes on the edges left out.
+    """
     grouped: dict[str, list[tuple[str, np.ndarray]]] = {}
     for label, edges in edge_labels.items():
         if len(edges):
@@ -668,6 +1072,20 @@ def families_from_labels(
 
 
 def _subset(rows: FamilyEdges, keep: np.ndarray) -> FamilyEdges:
+    """Keep the rows of a family that a mask selects.
+
+    Parameters
+    ----------
+    rows : FamilyEdges
+        Face rows of a family. Set in `mesh.triangle.families_from_labels`.
+    keep : np.ndarray
+        Boolean mask over the rows. Set in `mesh.triangle.families_from_labels`.
+
+    Returns
+    -------
+    FamilyEdges
+        Selected rows.
+    """
     return FamilyEdges(
         name=rows.name,
         node_a=rows.node_a[keep],
@@ -684,9 +1102,28 @@ def _subset(rows: FamilyEdges, keep: np.ndarray) -> FamilyEdges:
 def _labelled_geology(
     parts: list[tuple[str, np.ndarray]], lookup: EdgeLookup, grid: Grid, names: tuple[str, ...]
 ) -> FamilyEdges:
-    """Geology rows of `interface::a::b` groups, each zone set on the side it fills: the
-    component whose pairs share one zone takes it, and the zone propagates across each
-    interface to the other side."""
+    """Build the geology rows of the `interface::a::b` groups, with each zone on the side it fills.
+
+    The component whose pairs share one zone takes it, and the zone propagates across each interface
+    to the other side.
+
+    Parameters
+    ----------
+    parts : list[tuple[str, np.ndarray]]
+        Label and edges (k, 2) of each interface group. Set in `mesh.triangle.families_from_labels`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+    grid : Grid
+        Grid of the triangles. Set in `mesh.triangle.triangulate` or
+        `mesh.voronoi.read_triangulation`.
+    names : tuple[str, ...]
+        Zone names the indices point to. Set in `mesh.triangle.families_from_labels`.
+
+    Returns
+    -------
+    FamilyEdges
+        Geology face rows, -1 where a zone stays unknown.
+    """
     index = {name: position for position, name in enumerate(names)}
     pairs = [
         tuple(index[zone] for zone in label.removeprefix(INTERFACE_LABEL).split("::"))
@@ -740,8 +1177,22 @@ def _labelled_geology(
 
 
 def _chains_of(family: FamilyEdges, lookup: EdgeLookup) -> tuple[Chain, ...]:
-    """One chain per line: the triangles on its left bank, in order, stepping by faces. The
-    chain ids count from 0 in each family."""
+    """Build one chain of triangles per line, on its left bank, in order and stepping by faces.
+
+    The chain ids count from 0 in each family.
+
+    Parameters
+    ----------
+    family : FamilyEdges
+        Face rows of a cell family. Set in `mesh.triangle.assemble`.
+    lookup : EdgeLookup
+        Edge lookup of the triangles, from `mesh.families.edge_lookup`.
+
+    Returns
+    -------
+    tuple[Chain, ...]
+        Chains.
+    """
     chains = []
     for line in np.unique(family.line[family.line >= 0]).tolist():
         rows = np.flatnonzero(family.line == line)
@@ -756,7 +1207,22 @@ def _chains_of(family: FamilyEdges, lookup: EdgeLookup) -> tuple[Chain, ...]:
 
 
 def cell_zones(grid: Grid, geology: FamilyEdges | None, n_zones: int) -> np.ndarray | None:
-    """Zone of each cell: the zone its component of cells between contacts borders most."""
+    """Zone of each cell: the zone its component of cells between contacts borders most.
+
+    Parameters
+    ----------
+    grid : Grid
+        Grid of the triangles. From `Triangulated.grid`.
+    geology : FamilyEdges | None
+        Geology face rows, None without contacts. Set in `mesh.triangle.assemble`.
+    n_zones : int
+        Number of zone names. Set in `mesh.triangle.assemble`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Zone index of each cell, -1 where no contact gives one, None without geology.
+    """
     if geology is None or n_zones == 0 or geology.cell_a.size == 0:
         return None
     component = components_without(geometry(grid), geology.cell_a, geology.cell_b)

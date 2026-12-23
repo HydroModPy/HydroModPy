@@ -32,13 +32,46 @@ def calibrate(project: ProjectBase, call: Call | None = None, **asked: Any) -> S
 
     `asked` goes to `pipeline.calibrate`: `until`, `method`, `max_trials`, `seed`, `parallel`,
     `keep`, `force` and `on_trial`.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [calibration] and [sites], such as the one `config.load.load` reads.
+    call : Call | None, optional
+        Call of the run, None to let `config.schema.ProjectBase.call` build one.
+    **asked : Any
+        Options passed to `pipeline.calibrate.calibrate`, such as `until` or `seed`.
+
+    Returns
+    -------
+    Session
+        Session of the calibration.
     """
     call = project.call(call)
     return play(project, call, sites=site_projects(project, call), **asked)
 
 
 def site_projects(project: ProjectBase, call: Call) -> dict[str, SiteProject]:
-    """The project of each site: the one of the file, with what the row of the site sets."""
+    """The project of each site: the one of the file, with what the row of the site sets.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [calibration] and [sites].
+    call : Call
+        Call whose root receives the files of the sites. Set in `api.verbs.calibrate` or
+        `campaign.calibrate.calibrate`.
+
+    Returns
+    -------
+    dict[str, SiteProject]
+        Project of each site and its row of the table, by site name.
+
+    Raises
+    ------
+    ConfigError
+        When the project has no [sites], or has `cases` or `design`.
+    """
     options = options_of(project)
     if project.sites is None:
         raise ConfigError(
@@ -65,14 +98,45 @@ def site_projects(project: ProjectBase, call: Call) -> dict[str, SiteProject]:
 
 
 def _table_value(key: str, cell: Any) -> Any:
-    """A cell as the project reads it: a CSV holds the pair of a bounds column as a text."""
+    """A cell as the project reads it: a CSV holds the pair of a bounds column as a text.
+
+    Parameters
+    ----------
+    key : str
+        Dotted key of the project that the cell sets. Set in `campaign.calibrate.site_projects`.
+    cell : Any
+        Cell of the table of the sites. Set in `campaign.calibrate.site_projects`.
+
+    Returns
+    -------
+    Any
+        The value, with a text that starts with "[" read as a list.
+    """
     if isinstance(cell, str) and cell.startswith("["):
         return next(iter(read_assignments([f"{key}={cell}"]).values()))
     return cell
 
 
 def _bounds_of(columns: Mapping[str, Any], parameters: Mapping[str, Any]) -> dict[str, Any]:
-    """The bounds the columns `K_min` and `K_max` give to the parameter K."""
+    """The bounds the columns `K_min` and `K_max` give to the parameter K.
+
+    Parameters
+    ----------
+    columns : Mapping[str, Any]
+        Columns of one row of the table of the sites. Set in `campaign.calibrate.site_projects`.
+    parameters : Mapping[str, Any]
+        Parameters of the search, from `[calibration.parameters]`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Bounds [low, high] by dotted key `calibration.parameters.<name>.bounds`.
+
+    Raises
+    ------
+    ConfigError
+        When only one of the columns `<name>_min` and `<name>_max` is filled.
+    """
     out = {}
     for name in parameters:
         low, high = columns.get(f"{name}_min"), columns.get(f"{name}_max")

@@ -61,6 +61,18 @@ def atomic_write_bytes(path: Path | str, data: bytes) -> Path:
     The bytes go to a sibling, are flushed to disk, and the sibling is renamed onto
     `path`. The folder is created. A failed write removes the sibling and leaves `path`
     as it was.
+
+    Parameters
+    ----------
+    path : Path | str
+        File to write.
+    data : bytes
+        Content of the file. Set in `io.atomic_write_text`.
+
+    Returns
+    -------
+    Path
+        Path of the written file.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +91,20 @@ def atomic_write_bytes(path: Path | str, data: bytes) -> Path:
 
 
 def atomic_write_text(path: Path | str, text: str) -> Path:
-    """`atomic_write_bytes` of a text, in UTF-8."""
+    """`atomic_write_bytes` of a text, in UTF-8.
+
+    Parameters
+    ----------
+    path : Path | str
+        File to write.
+    text : str
+        Content of the file.
+
+    Returns
+    -------
+    Path
+        Path of the written file.
+    """
     return atomic_write_bytes(path, text.encode("utf-8"))
 
 
@@ -87,7 +112,18 @@ def atomic_write_text(path: Path | str, text: str) -> Path:
 
 
 def _plain(obj: Any) -> Any:
-    """A JSON-ready copy: sorted keys, sets as sorted lists, tuples as lists, numpy as Python."""
+    """A JSON-ready copy: sorted keys, sets as sorted lists, tuples as lists, numpy as Python.
+
+    Parameters
+    ----------
+    obj : Any
+        Object to copy, such as a mapping, a set, a path, a date or a numpy value.
+
+    Returns
+    -------
+    Any
+        Copy that `json` can serialize.
+    """
     if isinstance(obj, Mapping):
         return {str(k): _plain(obj[k]) for k in sorted(obj, key=str)}
     if isinstance(obj, (set, frozenset)):
@@ -104,7 +140,20 @@ def _plain(obj: Any) -> Any:
 
 
 def canonical_json(obj: Any, *, indent: int | None = None) -> str:
-    """The one JSON text of an object: sorted keys, no spaces unless `indent` is given."""
+    """The one JSON text of an object: sorted keys, no spaces unless `indent` is given.
+
+    Parameters
+    ----------
+    obj : Any
+        Object to serialize.
+    indent : int | None, optional
+        Number of spaces of each indentation level, None for a compact text.
+
+    Returns
+    -------
+    str
+        JSON text of the object.
+    """
     return json.dumps(
         _plain(obj),
         ensure_ascii=False,
@@ -115,12 +164,34 @@ def canonical_json(obj: Any, *, indent: int | None = None) -> str:
 
 
 def sha256_value(obj: Any) -> str:
-    """The SHA-256 of the canonical JSON of an object, whatever order its keys came in."""
+    """The SHA-256 of the canonical JSON of an object, whatever order its keys came in.
+
+    Parameters
+    ----------
+    obj : Any
+        Object to digest.
+
+    Returns
+    -------
+    str
+        Hexadecimal SHA-256 digest.
+    """
     return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
 
 
 def sha256_file(path: Path | str) -> str:
-    """The hex SHA-256 of a file, read in chunks."""
+    """The hex SHA-256 of a file, read in chunks.
+
+    Parameters
+    ----------
+    path : Path | str
+        File to digest.
+
+    Returns
+    -------
+    str
+        Hexadecimal SHA-256 digest.
+    """
     with Path(path).open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
@@ -132,6 +203,27 @@ def write_document(path: Path | str, obj: Mapping[str, Any], schema: str, versio
     """Store a JSON document with its `schema` id and its `version`, atomically.
 
     `schema` names the kind of document (`hydromodpy.outcome`), `version` its format.
+
+    Parameters
+    ----------
+    path : Path | str
+        JSON file to write.
+    obj : Mapping[str, Any]
+        Content of the document, without `schema` and `version` keys.
+    schema : str
+        Schema id of the document.
+    version : str
+        Format version of the document.
+
+    Returns
+    -------
+    Path
+        Path of the written file.
+
+    Raises
+    ------
+    StoreError
+        When `obj` holds a `schema` or a `version` key.
     """
     if "schema" in obj or "version" in obj:
         raise StoreError(
@@ -144,6 +236,18 @@ def write_document(path: Path | str, obj: Mapping[str, Any], schema: str, versio
 
 
 def _version_key(text: object) -> tuple[int, ...] | None:
+    """Parse a dotted version into a tuple of integers.
+
+    Parameters
+    ----------
+    text : object
+        Version, such as the `version` of a stored document. Set in `io.read_document`.
+
+    Returns
+    -------
+    tuple[int, ...] | None
+        Integers of the version, None when a part is not an integer.
+    """
     try:
         return tuple(int(part) for part in str(text).split("."))
     except ValueError:
@@ -156,6 +260,26 @@ def read_document(path: Path | str, schema: str, *, version: str | None = None) 
     Refused with E824 when the file carries no schema, another schema, no version, or a
     version other than `version` when it is given. The message says what to do: upgrade
     for a newer document, run again for an older one.
+
+    Parameters
+    ----------
+    path : Path | str
+        JSON file to read.
+    schema : str
+        Schema id the document must carry.
+    version : str | None, optional
+        Version the document must carry, None to accept any version.
+
+    Returns
+    -------
+    dict[str, Any]
+        Content of the document, with its `schema` and `version` keys.
+
+    Raises
+    ------
+    StoreError
+        When the file does not read as JSON, or carries another schema, no version or another
+        version.
     """
     try:
         document = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -196,6 +320,26 @@ def write_parquet(
 
     The metadata sits in the footer of the file, next to the schema, so a table is never
     anonymous. Options are `PARQUET_OPTIONS`.
+
+    Parameters
+    ----------
+    path : Path | str
+        Parquet file to write. Set in `runs.zarr_store.FolderStore.write_table`.
+    frame : Any
+        Pandas table to store. Set in `runs.zarr_store.FolderStore.write_table`.
+    metadata : Mapping[str, str]
+        Key-value metadata of the file footer, added to the metadata of the table. Set in
+        `runs.zarr_store.FolderStore.write_table`.
+    schema : Any, optional
+        Arrow schema of the table, None to infer it. With a schema, the index is not stored. From
+        `store.arrow_schema`.
+    compression_level : int, optional
+        Level of the zstd compression.
+
+    Returns
+    -------
+    Path
+        Path of the written file.
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -227,7 +371,19 @@ def write_parquet(
 
 @dataclass(frozen=True, slots=True)
 class LockInfo:
-    """Who took a lock: the process, the host, the date and a token drawn at each take."""
+    """Who took a lock: the process, the host, the date and a token drawn at each take.
+
+    Parameters
+    ----------
+    pid : int
+        Process id of the holder.
+    host : str
+        Name of the host of the holder.
+    created : float
+        Time the lock was taken, in s since the epoch.
+    token : str
+        Random hexadecimal string drawn at each take.
+    """
 
     pid: int
     host: str
@@ -236,6 +392,18 @@ class LockInfo:
 
 
 def _parse(raw: bytes) -> LockInfo | None:
+    """Parse the content of a lock file.
+
+    Parameters
+    ----------
+    raw : bytes
+        Bytes of the lock file.
+
+    Returns
+    -------
+    LockInfo | None
+        Holder of the lock, None when the bytes do not read.
+    """
     try:
         return LockInfo(**json.loads(raw))
     except (ValueError, TypeError):
@@ -243,7 +411,19 @@ def _parse(raw: bytes) -> LockInfo | None:
 
 
 def _identity(path: Path) -> tuple[tuple[int, int, int], bytes] | None:
-    """Device, inode and date of a lock file, with its bytes. None when it is gone."""
+    """Device, inode and date of a lock file, with its bytes. None when it is gone.
+
+    Parameters
+    ----------
+    path : Path
+        Lock file.
+
+    Returns
+    -------
+    tuple[tuple[int, int, int], bytes] | None
+        Identity (device, inode, modification time in ns) with the bytes of the file, None when it
+        is gone.
+    """
     try:
         stat = path.stat()
         return (stat.st_dev, stat.st_ino, stat.st_mtime_ns), path.read_bytes()
@@ -256,6 +436,21 @@ def _is_stale(path: Path, info: LockInfo | None, stale_after_s: float) -> bool:
 
     A file that does not read is the trace of a writer that died between creating it and
     writing it, so it is stale once it is older than `TORN_AFTER_S`.
+
+    Parameters
+    ----------
+    path : Path
+        Lock file.
+    info : LockInfo | None
+        Holder read from the file by `io._parse`, None when the file does not read. From
+        `io._parse`.
+    stale_after_s : float
+        Age in s past which a lock is stale.
+
+    Returns
+    -------
+    bool
+        True when the lock may be taken back.
     """
     if info is None:
         try:
@@ -266,6 +461,13 @@ def _is_stale(path: Path, info: LockInfo | None, stale_after_s: float) -> bool:
 
 
 def _discard(path: Path) -> None:
+    """Remove a file, with only a warning when Windows refuses.
+
+    Parameters
+    ----------
+    path : Path
+        File to remove. From `io._move_aside` or set in `io._take_back_if_stale`.
+    """
     try:
         unlink_when_free(path)
     except PermissionError as error:
@@ -275,7 +477,15 @@ def _discard(path: Path) -> None:
 
 
 def _put_back(aside: Path, path: Path) -> None:
-    """Return a file moved aside, unless a new lock took its place meanwhile."""
+    """Return a file moved aside, unless a new lock took its place meanwhile.
+
+    Parameters
+    ----------
+    aside : Path
+        File moved aside, from `io._move_aside`.
+    path : Path
+        Original path of the file.
+    """
     try:
         try:
             path.hardlink_to(aside)
@@ -291,6 +501,18 @@ def _put_back(aside: Path, path: Path) -> None:
 
 
 def _move_aside(path: Path) -> Path | None:
+    """Rename a file to a unique sibling name.
+
+    Parameters
+    ----------
+    path : Path
+        File to move.
+
+    Returns
+    -------
+    Path | None
+        New path, None when the file is gone.
+    """
     aside = path.with_name(f"{path.name}.aside-{os.getpid()}-{uuid.uuid4().hex[:8]}")
     try:
         replace_file(path, aside)
@@ -304,6 +526,18 @@ def _take_back_if_stale(path: Path, stale_after_s: float) -> bool:
 
     One process at a time does it, holding the guard `<lock>.takeover` made with O_EXCL.
     The file is renamed aside and removed only when it is the very file judged stale.
+
+    Parameters
+    ----------
+    path : Path
+        Lock file.
+    stale_after_s : float
+        Age in s past which a lock is stale.
+
+    Returns
+    -------
+    bool
+        True when the path is free.
     """
     judged = _identity(path)
     if judged is None:
@@ -341,6 +575,20 @@ def _take_back_if_stale(path: Path, stale_after_s: float) -> bool:
 
 
 def _try_take(path: Path, stale_after_s: float) -> LockInfo | None:
+    """Try to create the lock file, taking back a stale one.
+
+    Parameters
+    ----------
+    path : Path
+        Lock file.
+    stale_after_s : float
+        Age in s past which a lock is stale.
+
+    Returns
+    -------
+    LockInfo | None
+        Record written in the file, None when the lock is held.
+    """
     for _ in range(2):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -356,7 +604,20 @@ def _try_take(path: Path, stale_after_s: float) -> LockInfo | None:
 
 
 def lock_is_mine(path: Path | str, info: LockInfo) -> bool:
-    """Whether the file still carries the bytes this holder wrote, so no one took it back."""
+    """Whether the file still carries the bytes this holder wrote, so no one took it back.
+
+    Parameters
+    ----------
+    path : Path | str
+        Lock file.
+    info : LockInfo
+        Record written by this holder, from `io._try_take`.
+
+    Returns
+    -------
+    bool
+        True when the file still holds this record.
+    """
     try:
         return _parse(Path(path).read_bytes()) == info
     except OSError:
@@ -373,6 +634,25 @@ def file_lock(
     or that is older than `stale_after_s`, is taken back. When the lock is still held after
     `timeout_s` seconds, E804 is raised and the holder is named. The lock is released on
     exit only if the file still carries the token this holder wrote.
+
+    Parameters
+    ----------
+    path : Path | str
+        Lock file. Its folder is created.
+    timeout_s : float, optional
+        Longest wait for the lock, in s.
+    stale_after_s : float, optional
+        Age in s past which a lock is stale.
+
+    Yields
+    ------
+    LockInfo
+        Record of the holder, written in the lock file.
+
+    Raises
+    ------
+    StoreError
+        When the lock is still held after `timeout_s`.
     """
     lock = Path(path)
     lock.parent.mkdir(parents=True, exist_ok=True)

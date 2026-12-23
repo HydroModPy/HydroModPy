@@ -23,7 +23,25 @@ D8_WBT = {
 
 @dataclass(frozen=True)
 class Engine:
-    """The seven members of the port."""
+    """The seven members of the port.
+
+    Parameters
+    ----------
+    condition : Callable
+        Function that removes the depressions of a DEM.
+    d8_pointer : Callable
+        Function that computes the D8 pointer of a conditioned DEM.
+    accumulation : Callable
+        Function that accumulates the flow along a D8 pointer.
+    streams : Callable
+        Function that thresholds an accumulation into a stream raster.
+    delineate : Callable
+        Function that snaps an outlet and returns the mask of its basin.
+    mass_flux : Callable
+        Function that routes a loading downstream along the D8 pointer.
+    trace_downstream : Callable
+        Function that counts the paths from seed cells through each cell.
+    """
 
     condition: Callable
     d8_pointer: Callable

@@ -55,7 +55,17 @@ MONTHLY_STEP_DAYS = 2.0  # a median step of at least two days is a monthly file,
 
 @dataclass(frozen=True)
 class Member:
-    """One Dataset of a SIM2 product: its name, the EDR parameters it sums, a scale."""
+    """One Dataset of a SIM2 product: its name, the EDR parameters it sums, a scale.
+
+    Parameters
+    ----------
+    variable : str
+        Name of the Dataset of the product.
+    parameters : tuple[str, ...]
+        EDR parameters of SIM2 that are summed.
+    scale : float, optional
+        Factor applied to the sum.
+    """
 
     variable: str
     parameters: tuple[str, ...]
@@ -315,7 +325,33 @@ class ClosureOptions(Options):
 
 
 def _in_lambert(variable: str, name: str, request: Request) -> tuple[float, float, float, float]:
-    """The box of the request, which a SIM2 or Explore2 call needs in EPSG:2154."""
+    """The box of the request, which a SIM2 or Explore2 call needs in EPSG:2154.
+
+    Parameters
+    ----------
+    variable : str
+        Name of the variable, for the message.
+    name : str
+        Name of the source, for the message.
+    request : Request
+        Request whose box must be in EPSG:2154.
+
+    Returns
+    -------
+    xmin : float
+        West edge in EPSG:2154, in m.
+    ymin : float
+        South edge, in m.
+    xmax : float
+        East edge, in m.
+    ymax : float
+        North edge, in m.
+
+    Raises
+    ------
+    DataError
+        When the request has no box or another CRS.
+    """
     crs = (request.crs or SIM2_CRS).upper().replace(" ", "")
     if crs != SIM2_CRS or request.bbox is None:
         raise DataError(
@@ -326,7 +362,27 @@ def _in_lambert(variable: str, name: str, request: Request) -> tuple[float, floa
 
 
 def _cube(request: Request, call: Call, parameters: list[str]):
-    """The SIM2 cube of the request, as a NetCDF read in memory."""
+    """The SIM2 cube of the request, as a NetCDF read in memory.
+
+    Parameters
+    ----------
+    request : Request
+        Box, period and cache folder asked.
+    call : Call
+        Bounds, network numbers and addresses of the request.
+    parameters : list[str]
+        EDR parameters to read, from `data.climate.PRODUCTS`.
+
+    Returns
+    -------
+    xarray.Dataset
+        Cube of SIM2, loaded in memory.
+
+    Raises
+    ------
+    DataError
+        When the box is not in EPSG:2154 or the service refuses.
+    """
     import xarray as xr
 
     box = _in_lambert(request.variable, "sim2", request)
@@ -356,7 +412,22 @@ def _cube(request: Request, call: Call, parameters: list[str]):
 
 
 def _sim2_member(variable: str, member: Member) -> Callable:
-    """The cached source of one Dataset of a SIM2 product, asked as NetCDF: its axis names name the dimensions."""
+    """Make the cached source of one Dataset of a SIM2 product.
+
+    The cube is asked as NetCDF, whose axis names name the dimensions.
+
+    Parameters
+    ----------
+    variable : str
+        Climate variable of the product.
+    member : Member
+        Dataset of the product, from `data.climate.PRODUCTS`.
+
+    Returns
+    -------
+    Callable
+        Cached source of this Dataset.
+    """
 
     @source(
         variable,
@@ -369,6 +440,22 @@ def _sim2_member(variable: str, member: Member) -> Callable:
         selectors=("extent",),
     )
     def sim2(spec, request: Request, call: Call) -> Loaded:
+        """Load one Dataset of a SIM2 product over the box and period.
+
+        Parameters
+        ----------
+        spec : Sim2Series
+            Entry `sim2` of `[data.<variable>]`.
+        request : Request
+            Box, period and cache folder asked.
+        call : Call
+            Bounds, network numbers and data folder of the run.
+
+        Returns
+        -------
+        Loaded
+            Daily grid in the internal unit, in EPSG:2154.
+        """
         ds = _cube(request, call, list(dict.fromkeys(member.parameters)))
         da = ds[member.parameters[0]]
         for parameter in member.parameters[1:]:
@@ -387,10 +474,37 @@ def _sim2_member(variable: str, member: Member) -> Callable:
 
 
 def sim2_source(variable: str) -> Callable:
-    """The `<variable>_sim2` source: one cached call per component of the product."""
+    """The `<variable>_sim2` source: one cached call per component of the product.
+
+    Parameters
+    ----------
+    variable : str
+        Climate variable, a key of `PRODUCTS`.
+
+    Returns
+    -------
+    Callable
+        Source function of the variable.
+    """
     parts = {key: _sim2_member(variable, m) for key, m in PRODUCTS[variable].items()}
 
     def sim2(spec, request: Request, call: Call) -> Loaded:
+        """Load the components of a SIM2 variable that the entry asks.
+
+        Parameters
+        ----------
+        spec : Sim2Series
+            Entry `sim2` of `[data.<variable>]`, with `components`.
+        request : Request
+            Box and period asked.
+        call : Call
+            Call of the run.
+
+        Returns
+        -------
+        Loaded
+            One grid per component.
+        """
         keys = spec.components or DEFAULT_COMPONENTS.get(variable, ("",))
         loaded = [parts[key](spec, request, call) for key in keys]
         return Loaded(
@@ -413,7 +527,27 @@ HECTOMETRE_TOKENS = {"hm", "hectometre", "hectometres", "hectometer", "hectomete
 
 
 def _explore2_grid(ds, variable: str) -> tuple[str, str]:
-    """The name and the unit of the grid of the file the variable is read from."""
+    """The name and the unit of the grid of the file the variable is read from.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        Explore2 file, opened. Set in `data.climate._explore2_dataset`.
+    variable : str
+        Climate variable read.
+
+    Returns
+    -------
+    name : str
+        Name of the grid in the file.
+    unit : str
+        Unit of the grid.
+
+    Raises
+    ------
+    DataError
+        When the file holds no single grid or the grid declares no unit.
+    """
     if variable in EXPLORE2_NAMES:
         return EXPLORE2_NAMES[variable], "kg m-2 s-1"
     grids = [n for n, da in ds.data_vars.items() if {"time", "y", "x"} <= set(da.dims)]
@@ -432,6 +566,23 @@ def _explore2_grid(ds, variable: str) -> tuple[str, str]:
 
 
 def _metres(units: object) -> float:
+    """Give the factor that turns a length unit into metres.
+
+    Parameters
+    ----------
+    units : object
+        Unit of the x or y axis, metres or hectometres. Set in `data.climate._explore2_dataset`.
+
+    Returns
+    -------
+    float
+        Factor, 1 or 100.
+
+    Raises
+    ------
+    DataError
+        When the unit is neither.
+    """
     token = str(units).strip().lower()
     if token in METRE_TOKENS:
         return 1.0
@@ -444,6 +595,24 @@ def _metres(units: object) -> float:
 
 
 def _reproject(x: np.ndarray, y: np.ndarray, src: str, dst: str):
+    """Reproject coordinates from one CRS to another.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        First coordinates in `src`, 1-D axis or array. Set in `data.climate._explore2_dataset`.
+    y : np.ndarray
+        Second coordinates in `src`, 1-D axis or array. Set in `data.climate._explore2_dataset`.
+    src : str
+        CRS of the input.
+    dst : str
+        CRS of the output.
+
+    Returns
+    -------
+    tuple of np.ndarray
+        x and y in `dst`, 2-D when the inputs are two axes.
+    """
     from pyproj import Transformer
 
     if x.ndim == 1 and y.ndim == 1:
@@ -453,6 +622,29 @@ def _reproject(x: np.ndarray, y: np.ndarray, src: str, dst: str):
 
 
 def _range(coord: np.ndarray, lo: float, hi: float, what: str) -> slice:
+    """Give the slice of the coordinates between two bounds.
+
+    Parameters
+    ----------
+    coord : np.ndarray
+        Coordinates of an axis. Set in `data.climate._explore2_dataset`.
+    lo : float
+        Lower bound, included. Set in `data.climate._explore2_dataset`.
+    hi : float
+        Upper bound, included. Set in `data.climate._explore2_dataset`.
+    what : str
+        Name of the axis, for the message.
+
+    Returns
+    -------
+    slice
+        Slice of the indices.
+
+    Raises
+    ------
+    DataError
+        When no coordinate lies between the bounds.
+    """
     inside = np.flatnonzero((coord >= lo) & (coord <= hi))
     if inside.size == 0:
         raise DataError(
@@ -467,6 +659,24 @@ def _nearest_stack(values: np.ndarray, sx, sy, tx1d, ty1d) -> np.ndarray:
 
     A slice that holds no data at all stays NaN: the run refuses it later, when the
     grid is put on the mesh cells, rather than reading it as a zero.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Source grid, (time, rows, columns). Set in `data.climate._explore2_dataset`.
+    sx : np.ndarray
+        x of each source cell in EPSG:2154, in m, (rows, columns). From `data.climate._reproject`.
+    sy : np.ndarray
+        y of each source cell in EPSG:2154, in m, (rows, columns). From `data.climate._reproject`.
+    tx1d : np.ndarray
+        x axis of the target grid, in m. Set in `data.climate._explore2_dataset`.
+    ty1d : np.ndarray
+        y axis of the target grid, in m. Set in `data.climate._explore2_dataset`.
+
+    Returns
+    -------
+    np.ndarray
+        Resampled values, (time, len(ty1d), len(tx1d)).
     """
     from scipy.spatial import cKDTree
 
@@ -491,6 +701,25 @@ def _explore2_dataset(path: Path, variable: str, request: Request):
     The native SAFRAN grid is regular in EPSG:27572, and its centres turn into a warped
     set of points in EPSG:2154, resampled by nearest neighbour onto a regular grid of
     the same spacing. The cut by box and period happens before any value is read.
+
+    Parameters
+    ----------
+    path : Path
+        Explore2 NetCDF file. Set in `data.climate.explore2_source.explore2`.
+    variable : str
+        Climate variable read.
+    request : Request
+        Box in EPSG:2154 and period asked.
+
+    Returns
+    -------
+    xarray.Dataset
+        Grid (time, y, x) in mm/day, with `crs` and `frequency`.
+
+    Raises
+    ------
+    DataError
+        When the calendar, the units, the box or the period is refused.
     """
     import pandas as pd
     import xarray as xr
@@ -566,7 +795,18 @@ def _explore2_dataset(path: Path, variable: str, request: Request):
 
 
 def explore2_source(variable: str) -> Callable:
-    """The `<variable>_explore2` source: the file the section names, read at each run."""
+    """The `<variable>_explore2` source: the file the section names, read at each run.
+
+    Parameters
+    ----------
+    variable : str
+        Climate variable served by Explore2.
+
+    Returns
+    -------
+    Callable
+        Source function of the variable.
+    """
 
     @source(
         variable,
@@ -578,6 +818,27 @@ def explore2_source(variable: str) -> Callable:
         selectors=("extent",),
     )
     def explore2(spec, request: Request, call: Call) -> Loaded:
+        """Load the Explore2 file of the entry over the box and period.
+
+        Parameters
+        ----------
+        spec : Explore2Series
+            Entry `explore2` of `[data.<variable>]`, with `path`.
+        request : Request
+            Box and period asked.
+        call : Call
+            Its root resolves a relative path.
+
+        Returns
+        -------
+        Loaded
+            Grid and the file read.
+
+        Raises
+        ------
+        NotFoundError
+            When the file does not exist.
+        """
         path = call.root / spec.path
         if not path.is_file():
             raise NotFoundError(f"[data.{variable}] explore2 file not found: {path}. Fix the path")
@@ -592,12 +853,40 @@ def explore2_source(variable: str) -> Callable:
 
 
 def _masked(da, nodata):
+    """Replace the no-data code of a grid by NaN.
+
+    Parameters
+    ----------
+    da : xarray.DataArray
+        Values in the unit of the source. Set in `data.climate._read_netcdf`.
+    nodata : float
+        Code of a missing cell, NaN when there is none. Set in `data.climate._read_netcdf`.
+
+    Returns
+    -------
+    xarray.DataArray
+        Values as float.
+    """
     code = float(nodata)
     values = da.astype(float)
     return values if np.isnan(code) else values.where(values != code)
 
 
 def _attr(attrs, keys: tuple[str, ...]):
+    """Read the first filled attribute among several names.
+
+    Parameters
+    ----------
+    attrs : dict
+        Attributes of a NetCDF. Set in `data.climate._read_netcdf`.
+    keys : tuple[str, ...]
+        Names, in order of preference. Set in `data.climate._crs_of` or `data.climate._read_netcdf`.
+
+    Returns
+    -------
+    object
+        Value, or None.
+    """
     if isinstance(attrs, dict):
         for key in keys:
             raw = attrs.get(key)
@@ -607,7 +896,18 @@ def _attr(attrs, keys: tuple[str, ...]):
 
 
 def _encoded_fill(encoding):
-    """The finite fill value of the file. A NaN one is what every writer adds, so it is none."""
+    """The finite fill value of the file. A NaN one is what every writer adds, so it is none.
+
+    Parameters
+    ----------
+    encoding : dict
+        Encoding of a variable, as xarray keeps it. Set in `data.climate._read_netcdf`.
+
+    Returns
+    -------
+    float
+        Fill value, or None.
+    """
     if isinstance(encoding, dict):
         for key in ("_FillValue", "missing_value"):
             raw = encoding.get(key)
@@ -621,6 +921,29 @@ def _encoded_fill(encoding):
 
 
 def _crs_of(ds, var: str, fallback: str | None, label: str) -> str:
+    """Find the CRS of a NetCDF variable.
+
+    Parameters
+    ----------
+    ds : xarray.Dataset
+        File opened. Set in `data.climate._read_netcdf`.
+    var : str
+        Name of the variable.
+    fallback : str | None
+        CRS of the entry, used when the file declares none.
+    label : str
+        File name, for the message. Set in `data.climate.file_source.file`.
+
+    Returns
+    -------
+    str
+        CRS as text.
+
+    Raises
+    ------
+    DataError
+        When neither the file nor the entry gives a CRS.
+    """
     import rioxarray  # noqa: F401
 
     if ds.rio.crs is not None:
@@ -644,7 +967,29 @@ def _crs_of(ds, var: str, fallback: str | None, label: str) -> str:
 
 
 def _read_netcdf(path: Path, variable: str, spec, request: Request) -> Loaded:
-    """A NetCDF of the user as a Dataset of `variable`, in the internal unit."""
+    """A NetCDF of the user as a Dataset of `variable`, in the internal unit.
+
+    Parameters
+    ----------
+    path : Path
+        NetCDF file. Set in `data.climate.file_source.file`.
+    variable : str
+        Climate variable read.
+    spec : FileSeries
+        Entry `file` or `url` of `[data.<variable>]`, with the unit, CRS and no-data code.
+    request : Request
+        Period asked.
+
+    Returns
+    -------
+    Loaded
+        Grid of the file in the internal unit.
+
+    Raises
+    ------
+    DataError
+        When the variable, no-data, CRS, coordinates or time axis is refused.
+    """
     import pandas as pd
     import xarray as xr
 
@@ -700,7 +1045,27 @@ def _read_netcdf(path: Path, variable: str, spec, request: Request) -> Loaded:
 
 
 def _read_geotiff(path: Path, variable: str, spec) -> Loaded:
-    """A GeoTIFF of the user as a static raster in the internal unit, NaN where no data."""
+    """A GeoTIFF of the user as a static raster in the internal unit, NaN where no data.
+
+    Parameters
+    ----------
+    path : Path
+        GeoTIFF file. Set in `data.climate.file_source.file`.
+    variable : str
+        Climate variable read.
+    spec : FileSeries
+        Entry `file` or `url` of `[data.<variable>]`, with the unit.
+
+    Returns
+    -------
+    Loaded
+        One static raster, band 1.
+
+    Raises
+    ------
+    DataError
+        When the file declares no CRS or no no-data value.
+    """
     import rasterio
 
     from hydromodpy.terrain.dem import Raster
@@ -726,10 +1091,44 @@ def _read_geotiff(path: Path, variable: str, spec) -> Loaded:
 
 
 def file_source(variable: str) -> Callable:
-    """The `<variable>_file` source: a folder of chronicles, a chronicle, a .nc or a .tif."""
+    """The `<variable>_file` source: a folder of chronicles, a chronicle, a .nc or a .tif.
+
+    Parameters
+    ----------
+    variable : str
+        Climate variable served.
+
+    Returns
+    -------
+    Callable
+        Source function of the variable.
+    """
 
     @source(variable, "file", kind="files")
     def file(spec, request: Request, call: Call) -> Loaded:
+        """Read the file or folder of a climate entry.
+
+        Parameters
+        ----------
+        spec : FileSeries
+            Entry `file` or `url` of `[data.<variable>]`, with `path`.
+        request : Request
+            Mask, box and period asked.
+        call : Call
+            Its root resolves a relative path.
+
+        Returns
+        -------
+        Loaded
+            Station series, grid or raster.
+
+        Raises
+        ------
+        DataError
+            When the format or the content is refused.
+        NotFoundError
+            When the path does not exist.
+        """
         path = call.root / spec.path
         if not path.exists():
             raise NotFoundError(

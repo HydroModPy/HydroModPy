@@ -19,7 +19,18 @@ STATUS = {
 
 
 def report_of(document: Mapping[str, Any]) -> str:
-    """The report of a session, in Markdown."""
+    """The report of a session, in Markdown.
+
+    Parameters
+    ----------
+    document : Mapping[str, Any]
+        Content of session.json, from `calibration.journal.Journal`.
+
+    Returns
+    -------
+    str
+        The report as Markdown text.
+    """
     status = document["status"]
     if status == "partial" and all(p["status"] == "completed" for p in document["phases"]):
         status = "unrecorded"
@@ -44,13 +55,36 @@ def report_of(document: Mapping[str, Any]) -> str:
 
 
 def _number(value: Any) -> str:
+    """Format a value for the report.
+
+    Parameters
+    ----------
+    value : Any
+        Number, text or None.
+
+    Returns
+    -------
+    str
+        Number with 4 significant digits, `none` for None, else its text.
+    """
     if isinstance(value, float) or (isinstance(value, int) and not isinstance(value, bool)):
         return f"{value:.4g}"
     return "none" if value is None else str(value)
 
 
 def _widths(phases: list[Mapping[str, Any]]) -> dict[tuple[str | None, str], Mapping[str, Any]]:
-    """The width of each unknown, the last phase that looked for it counts."""
+    """The width of each unknown, the last phase that looked for it counts.
+
+    Parameters
+    ----------
+    phases : list[Mapping[str, Any]]
+        Phases of the session document. Set in `calibration.report.report_of`.
+
+    Returns
+    -------
+    dict[tuple[str | None, str], Mapping[str, Any]]
+        (site, parameter) -> width, the site is None for a phase without sites.
+    """
     found = {}
     for phase in phases:
         for site, row in (phase.get("sites") or {None: phase}).items():
@@ -60,6 +94,20 @@ def _widths(phases: list[Mapping[str, Any]]) -> dict[tuple[str | None, str], Map
 
 
 def _values(best: Mapping[str, Any], phases: list[Mapping[str, Any]]) -> list[str]:
+    """Write the tables of the values found.
+
+    Parameters
+    ----------
+    best : Mapping[str, Any]
+        Entry `best` of the session document. Set in `calibration.report.report_of`.
+    phases : list[Mapping[str, Any]]
+        Phases of the session document. Set in `calibration.report.report_of`.
+
+    Returns
+    -------
+    list[str]
+        Lines of Markdown.
+    """
     widths = _widths(phases)
     lines = []
     if best["values"]:
@@ -87,7 +135,18 @@ STREAMS = {
 
 
 def _parts(parts: Mapping[str, Any]) -> list[str]:
-    """The misfit of each target, and what is behind it."""
+    """The misfit of each target, and what is behind it.
+
+    Parameters
+    ----------
+    parts : Mapping[str, Any]
+        Name of each part of the cost -> its value. Set in `calibration.report.report_of`.
+
+    Returns
+    -------
+    list[str]
+        Lines of Markdown.
+    """
     lines = []
     for name, value in parts.items():
         target, _, part = name.partition(".")
@@ -100,7 +159,19 @@ def _parts(parts: Mapping[str, Any]) -> list[str]:
 
 
 def _failures(failed: Mapping[Any, str | None]) -> list[str]:
-    """Why trials failed, each reason once with the first trial it stopped."""
+    """Why trials failed, each reason once with the first trial it stopped.
+
+    Parameters
+    ----------
+    failed : Mapping[Any, str | None]
+        Number of each failed trial -> its error, None when it has none. Set in
+        `calibration.report.report_of`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per reason.
+    """
     first: dict[str, Any] = {}
     for number, error in failed.items():
         first.setdefault(error or "its cost is not a finite number", number)
@@ -108,6 +179,19 @@ def _failures(failed: Mapping[Any, str | None]) -> list[str]:
 
 
 def _phase(phase: Mapping[str, Any]) -> list[str]:
+    """Write the section of one phase, or of one of its sites.
+
+    Parameters
+    ----------
+    phase : Mapping[str, Any]
+        Phase of the session document, or the entry of one of its sites. Set in
+        `calibration.report.report_of`.
+
+    Returns
+    -------
+    list[str]
+        Lines of Markdown.
+    """
     if phase["status"] == "skipped":
         return [f"Not played: {phase['says']}."]
     if "sites" in phase:

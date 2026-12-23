@@ -81,15 +81,40 @@ class Bed(Options):
 
 
 def _bad(message: str) -> TerrainError:
+    """Build the refusal of an invalid input of the bed fit (E1003).
+
+    Parameters
+    ----------
+    message : str
+        Sentence of the refusal.
+
+    Returns
+    -------
+    TerrainError
+        Error to raise.
+    """
     return TerrainError(message, code="E1003")
 
 
 @dataclass(frozen=True, slots=True)
 class PooledBlock:
-    """A set of connected nodes the fit pooled to one value. `holds_confluence`: a member
-    has two givers or more and at least one of them is in the block, as when a tributary
-    end is pooled with the junction. The changes are in m, against the raw bed of the
-    measured nodes."""
+    """A set of connected nodes the fit pooled to one value.
+
+    `holds_confluence`: a member has two givers or more and at least one of them is in the block, as
+    when a tributary end is pooled with the junction. The changes are in m, against the raw bed of
+    the measured nodes.
+
+    Parameters
+    ----------
+    nodes : np.ndarray
+        Indices of the nodes of the block in the tree, sorted.
+    holds_confluence : bool
+        True when the block holds a confluence.
+    max_raise_m : float
+        Largest raise of a measured node, in m, 0 when none is raised.
+    max_lowering_m : float
+        Largest lowering of a measured node, as a positive number in m.
+    """
 
     nodes: np.ndarray
     holds_confluence: bool
@@ -104,13 +129,46 @@ class PooledBlock:
 
 @dataclass(frozen=True, slots=True)
 class BedFit:
-    """The fitted bed and what the fit changed, on measured nodes only: `violations_before`
-    counts the edges that rise downstream in the input (gaps interpolated), `rises_after_fit`
-    those that still rise after the fit, `violations_after` those short of the minimum drop
-    before the closing pass, `climbs_at_cuts` those that climb at a cut edge, which a barrier
-    allows. `min_drop_max_lift_m` is the largest lift the minimum drop gave a node and
-    `closing_raised`/`closing_max_raise_m` what the closing pass did to leave no edge short;
-    `blocks` are the pooled blocks of the fit, largest change first. All changes in m."""
+    """The fitted bed and what the fit changed, on measured nodes only.
+
+    `violations_before` counts the edges that rise downstream in the input (gaps interpolated),
+    `rises_after_fit` those that still rise after the fit, `violations_after` those short of the
+    minimum drop before the closing pass, `climbs_at_cuts` those that climb at a cut edge, which a
+    barrier allows. `min_drop_max_lift_m` is the largest lift the minimum drop gave a node and
+    `closing_raised`/`closing_max_raise_m` what the closing pass did to leave no edge short.
+    `blocks` are the pooled blocks of the fit, largest change first. All changes in m.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Fitted bed level of each node, gap nodes included.
+    raised : int
+        Number of measured nodes raised by more than `change_threshold`.
+    lowered : int
+        Number of measured nodes lowered by more than `change_threshold`.
+    median_change_m : float
+        Median absolute change, in m, of the measured nodes moved by more than `change_threshold`.
+    max_change_m : float
+        Largest absolute change of a measured node, in m.
+    mean_bias_m : float
+        Mean of fitted minus raw level over the measured nodes, in m.
+    violations_before : int
+        Number of edges that rise downstream in the input.
+    rises_after_fit : int
+        Number of edges that still rise after the fit.
+    violations_after : int
+        Number of edges short of the minimum drop before the closing pass.
+    min_drop_max_lift_m : float
+        Largest lift the minimum drop gave a node, in m.
+    closing_raised : int
+        Number of nodes raised by the closing pass.
+    closing_max_raise_m : float
+        Largest raise of the closing pass, in m.
+    climbs_at_cuts : int
+        Number of cut edges that climb downstream.
+    blocks : tuple[PooledBlock, ...]
+        Pooled blocks of two nodes or more, largest change first.
+    """
 
     values: np.ndarray
     raised: int
@@ -142,9 +200,37 @@ def fit_bed_on_tree(
 ) -> BedFit:
     """Fit a bed that never rises downstream and drops `min_slope` per metre.
 
-    `receiver` is the index of the downstream node, -1 at a root. `gap` marks nodes whose
-    raw value is not a measurement, `cut` nodes whose edge to the receiver is not
-    constrained. The other numbers are the keys of `Bed` with these names.
+    `receiver` is the index of the downstream node, -1 at a root. `gap` marks nodes whose raw value
+    is not a measurement, `cut` nodes whose edge to the receiver is not constrained. The other
+    numbers are the keys of `Bed` with these names.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Raw bed level of each node, in m, one-dimensional. Set in `terrain.bed.regularize_bed`.
+    receiver : np.ndarray
+        Index of the downstream node of each node, -1 at a root, from `terrain.bed.pixel_tree`.
+    edge_length : np.ndarray
+        Length of the edge from each node to its receiver, in m, from `terrain.bed.pixel_tree`.
+    gap : np.ndarray | None, optional
+        Nodes whose raw value is not a measurement, None for none. Set in
+        `terrain.bed.regularize_bed`.
+    cut : np.ndarray | None, optional
+        Nodes whose edge to the receiver is not constrained, None for none. From
+        `terrain.bed._cuts`.
+    min_slope : float, optional
+        Smallest downstream slope of the fitted bed, in m/m, from `[site.bed]`.
+    gap_weight : float, optional
+        Weight of a gap node in the fit, against 1 for a measured node, from `[site.bed]`.
+    flat_tolerance : float, optional
+        Two fitted levels closer than this, in m, belong to one flat reach, from `[site.bed]`.
+    change_threshold : float, optional
+        Change below which a node counts as neither raised nor lowered, in m, from `[site.bed]`.
+
+    Returns
+    -------
+    BedFit
+        Fitted bed and the counts of its changes.
     """
     z, recv, length, is_gap, is_cut, slope = _validated(
         values, receiver, edge_length, gap, cut, min_slope
@@ -200,7 +286,56 @@ def _validated(
     cut: np.ndarray | None,
     min_slope: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """Check the inputs of the bed fit and convert them to arrays.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Raw bed level of each node, in m. Set in `terrain.bed.regularize_bed`.
+    receiver : np.ndarray
+        Index of the downstream node of each node, -1 at a root. From `PixelTree.receiver`.
+    edge_length : np.ndarray
+        Length of the edge from each node to its receiver, in m. From `PixelTree.edge_length`.
+    gap : np.ndarray | None
+        Mask of the nodes without a measurement, None for none. Set in `terrain.bed.regularize_bed`.
+    cut : np.ndarray | None
+        Mask of the nodes whose edge to the receiver is not constrained, None for none. From
+        `terrain.bed._cuts`.
+    min_slope : float
+        Smallest downstream slope of the fitted bed, in m/m. From `Bed.min_slope`.
+
+    Returns
+    -------
+    z : np.ndarray
+        Copy of the levels as a float array.
+    recv : np.ndarray
+        Receivers as int64.
+    length : np.ndarray
+        Copy of the edge lengths as a float array.
+    is_gap : np.ndarray
+        Boolean mask of the gap nodes.
+    is_cut : np.ndarray
+        Boolean mask of the cut nodes.
+    slope : float
+        Minimum slope as a float.
+    """
+
     def mask_of(arr: np.ndarray | None, name: str) -> np.ndarray:
+        """Check an optional node mask and return a copy of it.
+
+        Parameters
+        ----------
+        arr : np.ndarray | None
+            Boolean mask with one value per node, None for no node. From `terrain.bed._cuts` or set
+            in `terrain.bed.regularize_bed`.
+        name : str
+            Name of the mask in the refusal.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean mask with one value per node.
+        """
         if arr is None:
             return np.zeros(n, dtype=bool)
         if arr.shape != (n,):
@@ -245,7 +380,18 @@ def _validated(
 
 
 def _topo_order(down: np.ndarray) -> np.ndarray:
-    """Topological order, headwaters first, roots last. Raises on a cycle."""
+    """Topological order, headwaters first, roots last. Raises on a cycle.
+
+    Parameters
+    ----------
+    down : np.ndarray
+        Index of the downstream node of each node, -1 at a root. From `terrain.bed._validated`.
+
+    Returns
+    -------
+    np.ndarray
+        Node indices, each one before its receiver.
+    """
     n = down.size
     pending = np.bincount(down[down >= 0], minlength=n)
     stack = list(np.flatnonzero(pending == 0))
@@ -266,6 +412,19 @@ def _topo_order(down: np.ndarray) -> np.ndarray:
 
 
 def _givers(down: np.ndarray) -> list[list[int]]:
+    """List the upstream neighbours of each node.
+
+    Parameters
+    ----------
+    down : np.ndarray
+        Index of the downstream node of each node, -1 at a root. Set in
+        `terrain.bed.fit_bed_on_tree`.
+
+    Returns
+    -------
+    list[list[int]]
+        For each node, the indices of the nodes that drain into it.
+    """
     givers: list[list[int]] = [[] for _ in range(down.size)]
     for node in np.flatnonzero(down >= 0):
         givers[down[node]].append(int(node))
@@ -281,10 +440,32 @@ def _fill_gaps(
     order: np.ndarray,
 ) -> np.ndarray:
     """Replace each gap value by the chain interpolation of its measured neighbours.
-    Downstream is the receiver chain; upstream follows, at each confluence, the branch
-    with the most nodes (lowest index on a tie), the pixel analogue of the largest
-    accumulation. A gap with a measured node on one side only takes that value; with none on
-    its chain, the value of the nearest measured node of its part."""
+
+    Downstream is the receiver chain. Upstream follows, at each confluence, the branch with the most
+    nodes (lowest index on a tie), the pixel analogue of the largest accumulation. A gap with a
+    measured node on one side only takes that value. With none on its chain, it takes the value of
+    the nearest measured node of its part.
+
+    Parameters
+    ----------
+    z : np.ndarray
+        Raw bed level of each node, in m. From `terrain.bed._validated`.
+    down : np.ndarray
+        Receiver of each node, -1 at a root or a cut edge. Set in `terrain.bed.fit_bed_on_tree`.
+    length : np.ndarray
+        Length of the edge to the receiver, in m. Set in `terrain.bed.fit_bed_on_tree`.
+    is_gap : np.ndarray
+        Mask of the nodes without a measurement. From `terrain.bed._validated`.
+    givers : list[list[int]]
+        Upstream neighbours of each node, from `terrain.bed._givers`.
+    order : np.ndarray
+        Node indices, headwaters first, from `terrain.bed._topo_order`.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of `z` with the gap values filled.
+    """
     reference = z.copy()
     if not is_gap.any():
         return reference
@@ -320,6 +501,24 @@ def _fill_gaps(
 def _first_measured_below(
     g: int, down: np.ndarray, length: np.ndarray, is_gap: np.ndarray
 ) -> tuple[int, float] | None:
+    """Find the first measured node downstream of a node.
+
+    Parameters
+    ----------
+    g : int
+        Index of the starting node. Set in `terrain.bed._fill_gaps`.
+    down : np.ndarray
+        Receiver of each node, -1 at a root or a cut edge. Set in `terrain.bed.fit_bed_on_tree`.
+    length : np.ndarray
+        Length of the edge to the receiver, in m. Set in `terrain.bed.fit_bed_on_tree`.
+    is_gap : np.ndarray
+        Mask of the nodes without a measurement. From `terrain.bed._validated`.
+
+    Returns
+    -------
+    tuple[int, float] | None
+        Node found and its distance along the tree in m, None when there is none.
+    """
     node, dist = g, 0.0
     while down[node] >= 0:
         dist += length[node]
@@ -332,6 +531,25 @@ def _first_measured_below(
 def _first_measured_above(
     g: int, main_giver: np.ndarray, length: np.ndarray, is_gap: np.ndarray
 ) -> tuple[int, float] | None:
+    """Find the first measured node up the main branch of a node.
+
+    Parameters
+    ----------
+    g : int
+        Index of the starting node. Set in `terrain.bed._fill_gaps`.
+    main_giver : np.ndarray
+        Upstream neighbour of each node on the main branch, -1 at a head. Set in
+        `terrain.bed._fill_gaps`.
+    length : np.ndarray
+        Length of the edge to the receiver, in m. Set in `terrain.bed.fit_bed_on_tree`.
+    is_gap : np.ndarray
+        Mask of the nodes without a measurement. From `terrain.bed._validated`.
+
+    Returns
+    -------
+    tuple[int, float] | None
+        Node found and its distance along the tree in m, None when there is none.
+    """
     node, dist = g, 0.0
     while main_giver[node] >= 0:
         node = int(main_giver[node])
@@ -344,7 +562,26 @@ def _first_measured_above(
 def _nearest_measured(
     g: int, down: np.ndarray, givers: list[list[int]], length: np.ndarray, is_gap: np.ndarray
 ) -> int | None:
-    """Nearest measured node of the part of `g`, by distance along the tree."""
+    """Nearest measured node of the part of `g`, by distance along the tree.
+
+    Parameters
+    ----------
+    g : int
+        Index of the starting node. Set in `terrain.bed._fill_gaps`.
+    down : np.ndarray
+        Receiver of each node, -1 at a root or a cut edge. Set in `terrain.bed.fit_bed_on_tree`.
+    givers : list[list[int]]
+        Upstream neighbours of each node, from `terrain.bed._givers`.
+    length : np.ndarray
+        Length of the edge to the receiver, in m. Set in `terrain.bed.fit_bed_on_tree`.
+    is_gap : np.ndarray
+        Mask of the nodes without a measurement. From `terrain.bed._validated`.
+
+    Returns
+    -------
+    int | None
+        Index of the node, None when the part holds no measured node.
+    """
     best: dict[int, float] = {g: 0.0}
     heap = [(0.0, g)]
     while heap:
@@ -366,14 +603,35 @@ def _nearest_measured(
 def _isotonic_pool(
     z: np.ndarray, weight: np.ndarray, order: np.ndarray, givers: list[list[int]]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Weighted least-squares fit non-increasing downstream, by bottom-up pooling (Pardalos
-    and Xue, 1999). Each node starts as its own block; while the lowest unmerged upstream
-    block has a mean below the node's block mean, the two are pooled. When a block is
-    absorbed, its still-unmerged upstream blocks are handed to the absorbing block as new
-    candidates (the frontier): a block that stayed separate at its own turn can need
-    pooling later, once its receiver's block is pulled up further downstream. This is the
-    tree analogue of the backward cascade of the 1-D pool-adjacent-violators algorithm.
-    Returns the pooled value and the block root of every node."""
+    """Fit least-squares levels that never increase downstream.
+
+    The fit is weighted and works by bottom-up pooling (Pardalos and Xue, 1999).
+
+    Each node starts as its own block. While the lowest unmerged upstream block has a mean below the
+    block mean of the node, the two are pooled. When a block is absorbed, its still unmerged
+    upstream blocks are handed to the absorbing block as new candidates (the frontier): a block that
+    stayed separate at its own turn can need pooling later, once the block of its receiver is pulled
+    up further downstream. This is the tree analogue of the backward cascade of the 1-D
+    pool-adjacent-violators algorithm.
+
+    Parameters
+    ----------
+    z : np.ndarray
+        Level of each node with the gaps filled, in m. From `terrain.bed._fill_gaps`.
+    weight : np.ndarray
+        Weight of each node in the fit. Set in `terrain.bed.fit_bed_on_tree`.
+    order : np.ndarray
+        Node indices, headwaters first, from `terrain.bed._topo_order`.
+    givers : list[list[int]]
+        Upstream neighbours of each node, from `terrain.bed._givers`.
+
+    Returns
+    -------
+    values : np.ndarray
+        Pooled level of each node, in m.
+    root : np.ndarray
+        Index of the block root of each node.
+    """
     n = z.size
     parent = np.arange(n)
     block_sum = weight * z
@@ -412,10 +670,34 @@ def _flat_fix(
     min_slope: float,
     flat_tolerance: float,
 ) -> np.ndarray:
-    """Give every flat run the minimum drop, centred on the run's weighted mean: a flat run
-    is the set of nodes that reach the same exit (the nearest drop of the pooled value)
-    without a drop, and each node gets `min_slope * (d - mean d)`, `d` its distance to the
-    exit, so the run keeps its mean. A node alone in its run is left untouched."""
+    """Give every flat run the minimum drop, centred on the weighted mean of the run.
+
+    A flat run is the set of nodes that reach the same exit (the nearest drop of the pooled value)
+    without a drop. Each node gets `min_slope * (d - mean d)`, `d` its distance to the exit, so the
+    run keeps its mean. A node alone in its run is left untouched.
+
+    Parameters
+    ----------
+    v : np.ndarray
+        Pooled level of each node, in m. From `terrain.bed._isotonic_pool`.
+    outlet_first : np.ndarray
+        Node indices, roots first. From `terrain.bed._topo_order`.
+    down : np.ndarray
+        Receiver of each node, -1 at a root or a cut edge. Set in `terrain.bed.fit_bed_on_tree`.
+    length : np.ndarray
+        Length of the edge to the receiver, in m. Set in `terrain.bed.fit_bed_on_tree`.
+    weight : np.ndarray
+        Weight of each node in the fit. Set in `terrain.bed.fit_bed_on_tree`.
+    min_slope : float
+        Drop per metre given to a flat run, in m/m, from `[site.bed]`.
+    flat_tolerance : float
+        Two levels closer than this, in m, belong to one flat run, from `[site.bed]`.
+
+    Returns
+    -------
+    np.ndarray
+        Level of each node after the tilt, in m.
+    """
     run_exit = np.arange(v.size)
     run_dist = np.zeros(v.size)
     for i in outlet_first:
@@ -432,9 +714,29 @@ def _flat_fix(
 def _close_min_drop(
     v: np.ndarray, outlet_first: np.ndarray, down: np.ndarray, length: np.ndarray, min_slope: float
 ) -> np.ndarray:
-    """Raise a node just enough to keep the minimum drop to its fitted receiver: the
-    centred tilt lifts the head of a flat run and lowers its exit, so the node just above
-    the run can be left short."""
+    """Raise a node just enough to keep the minimum drop to its fitted receiver.
+
+    The centred tilt lifts the head of a flat run and lowers its exit, so the node just above the
+    run can be left short.
+
+    Parameters
+    ----------
+    v : np.ndarray
+        Level of each node after the tilt of the flats, in m. From `terrain.bed._flat_fix`.
+    outlet_first : np.ndarray
+        Node indices, roots first. From `terrain.bed._topo_order`.
+    down : np.ndarray
+        Receiver of each node, -1 at a root or a cut edge. Set in `terrain.bed.fit_bed_on_tree`.
+    length : np.ndarray
+        Length of the edge to the receiver, in m. Set in `terrain.bed.fit_bed_on_tree`.
+    min_slope : float
+        Smallest downstream slope, in m/m, from `[site.bed]`.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of `v` with the short nodes raised.
+    """
     out = v.copy()
     for i in outlet_first:
         d = down[i]
@@ -446,9 +748,30 @@ def _close_min_drop(
 def _pooled_blocks(
     root: np.ndarray, down: np.ndarray, dz: np.ndarray, measured: np.ndarray, n: int
 ) -> tuple[PooledBlock, ...]:
-    """The blocks of two nodes or more the fit pooled to one value, largest change first.
-    A block holds a confluence when one of its members has two givers or more, one of them
-    in the block, as when a tributary end is pooled with the junction."""
+    """List the blocks of two nodes or more the fit pooled to one value, largest change first.
+
+    A block holds a confluence when one of its members has two givers or more, one of them in the
+    block, as when a tributary end is pooled with the junction.
+
+    Parameters
+    ----------
+    root : np.ndarray
+        Index of the block root of each node, from `terrain.bed._isotonic_pool`.
+    down : np.ndarray
+        Receiver of each node, -1 at a root or a cut edge. Set in `terrain.bed.fit_bed_on_tree`.
+    dz : np.ndarray
+        Fitted minus raw level of each node, in m, 0 on the gaps. Set in
+        `terrain.bed.fit_bed_on_tree`.
+    measured : np.ndarray
+        Mask of the nodes with a measurement. Set in `terrain.bed.fit_bed_on_tree`.
+    n : int
+        Number of nodes. From `terrain.bed._validated`.
+
+    Returns
+    -------
+    tuple[PooledBlock, ...]
+        Pooled blocks.
+    """
     if n == 0:
         return ()
     edges = np.flatnonzero(down >= 0)
@@ -480,7 +803,19 @@ def _pooled_blocks(
 
 @dataclass(frozen=True)
 class PixelTree:
-    """The channel pixels of a grid as a tree: one receiver per pixel, -1 at a root."""
+    """The channel pixels of a grid as a tree: one receiver per pixel, -1 at a root.
+
+    Parameters
+    ----------
+    rows : np.ndarray
+        Row of each channel pixel.
+    cols : np.ndarray
+        Column of each channel pixel.
+    receiver : np.ndarray
+        Index of the downstream pixel in the tree, -1 at a root.
+    edge_length : np.ndarray
+        Distance to the receiver in m, 0 at a root.
+    """
 
     rows: np.ndarray
     cols: np.ndarray
@@ -489,15 +824,35 @@ class PixelTree:
 
     @property
     def size(self) -> int:
+        """Number of channel pixels."""
         return int(self.rows.size)
 
 
 def pixel_tree(
     channel: np.ndarray, pointer: np.ndarray, *, res_x: float, res_y: float
 ) -> PixelTree:
-    """The tree of the `channel` pixels along the D8 `pointer` (Whitebox codes): a pixel
-    whose pointer leaves the channel, the grid, or carries no code is a root. Receivers
-    are found by a search on the sorted flat indices of the channel pixels."""
+    """Build the tree of the `channel` pixels along the D8 `pointer` (Whitebox codes).
+
+    A pixel whose pointer leaves the channel, the grid, or carries no code is a root. Receivers are
+    found by a search on the sorted flat indices of the channel pixels.
+
+    Parameters
+    ----------
+    channel : np.ndarray
+        Boolean mask of the channel pixels, (rows, columns). Set in `terrain.bed.regularize_bed`.
+    pointer : np.ndarray
+        D8 pointer as integer codes on the grid of `channel`, 0 where none. Set in
+        `terrain.bed.regularize_bed`.
+    res_x : float
+        Width of a pixel along x, in m. Set in `terrain.bed.regularize_bed`.
+    res_y : float
+        Height of a pixel along y, in m. Set in `terrain.bed.regularize_bed`.
+
+    Returns
+    -------
+    PixelTree
+        Tree of the channel pixels.
+    """
     n_rows, n_cols = channel.shape
     rows, cols = np.nonzero(channel)
     flat = rows.astype(np.int64) * n_cols + cols
@@ -521,7 +876,19 @@ def pixel_tree(
 
 @dataclass(frozen=True)
 class Barrier:
-    """A declared weir or dam: kind, name, drop in m (NaN when unknown) and geometry."""
+    """A declared weir or dam: kind, name, drop in m (NaN when unknown) and geometry.
+
+    Parameters
+    ----------
+    kind : str
+        "weir" or "dam".
+    name : str
+        Name of the structure, empty when the layer has none.
+    drop_m : float
+        Drop at the structure in m, NaN when unknown.
+    geometry : Any
+        Geometry of the structure (shapely), in the CRS of the DEM.
+    """
 
     kind: str
     name: str
@@ -530,7 +897,18 @@ class Barrier:
 
 
 def barriers_of(crossings: Any) -> list[Barrier]:
-    """The weirs and dams of a crossings frame in the CRS of the DEM."""
+    """The weirs and dams of a crossings frame in the CRS of the DEM.
+
+    Parameters
+    ----------
+    crossings : Any
+        Crossings layer (GeoDataFrame) with a `kind` column, from `pipeline.ground.crossings_of`.
+
+    Returns
+    -------
+    list[Barrier]
+        One barrier per weir or dam with a geometry.
+    """
     kinds = crossings["kind"].astype(str).str.strip().str.lower()
     names = crossings["name"].astype(str) if "name" in crossings.columns else None
     drops = crossings["drop_m"] if "drop_m" in crossings.columns else None
@@ -545,6 +923,18 @@ def barriers_of(crossings: Any) -> list[Barrier]:
 
 
 def _float_or_nan(value: object) -> float:
+    """Convert a value to a float, NaN when it cannot be converted.
+
+    Parameters
+    ----------
+    value : object
+        Cell of the `drop_m` column. Set in `terrain.bed.barriers_of`.
+
+    Returns
+    -------
+    float
+        The number, or NaN.
+    """
     try:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -557,7 +947,24 @@ def window_channel(
     bounds: tuple[float, float, float, float],
     margin_m: float = Bed().window_margin,
 ) -> np.ndarray:
-    """A copy of `channel` kept only inside `bounds` (xmin, ymin, xmax, ymax) widened by a margin."""
+    """A copy of `channel` kept only inside `bounds` (xmin, ymin, xmax, ymax) widened by a margin.
+
+    Parameters
+    ----------
+    channel : np.ndarray
+        Channel mask on the DEM grid, from `terrain.streams.active_channel`.
+    transform : tuple[float, float, float, float, float, float]
+        Affine transform of the grid in rasterio order (a, b, c, d, e, f). From `Raster.transform`.
+    bounds : tuple[float, float, float, float]
+        Extent of the domain (xmin, ymin, xmax, ymax) in m, from `Site.bounds`.
+    margin_m : float, optional
+        Width added around `bounds`, in m, from `[site.bed]`.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of `channel`, zero outside the window.
+    """
     xmin, ymin, xmax, ymax = bounds
     res_x, res_y, x0, y0 = float(transform[0]), -float(transform[4]), transform[2], transform[5]
     col0 = int(math.floor((xmin - margin_m - x0) / res_x))
@@ -574,9 +981,24 @@ def window_channel(
 
 @dataclass(frozen=True)
 class ConfluenceBlock:
-    """One pooled block at a confluence, as the fit moved the bed there: `pixels` nodes,
-    the largest lift and lowering in m, the exit of the block and the confluence pixels,
-    as (x_m, y_m) in the CRS of the ground."""
+    """One pooled block at a confluence, as the fit moved the bed there.
+
+    `pixels` nodes, the largest lift and lowering in m, the exit of the block and the confluence
+    pixels, as (x_m, y_m) in the CRS of the ground.
+
+    Parameters
+    ----------
+    pixels : int
+        Number of pixels in the block.
+    max_raise_m : float
+        Largest raise of the block, in m.
+    max_lowering_m : float
+        Largest lowering of the block, as a positive number in m.
+    exit_m : tuple[float, float]
+        Position (x, y) of the pixel whose receiver leaves the block.
+    confluences_m : tuple[tuple[float, float], ...]
+        Positions (x, y) of the confluence pixels of the block.
+    """
 
     pixels: int
     max_raise_m: float
@@ -587,11 +1009,53 @@ class ConfluenceBlock:
 
 @dataclass
 class BedReport:
-    """What the fit found and did on the channel pixels of the ground. Counts are
-    pixels or nodes, the changes in m, `cuts` one row per snapped barrier with its
-    position in m, `confluence_blocks` one `ConfluenceBlock` per pooled block at a
-    confluence, so a user reads how far the bed was lifted or lowered there and in the
-    closing pass."""
+    """What the fit found and did on the channel pixels of the ground.
+
+    Counts are pixels or nodes, the changes in m, `cuts` one row per snapped barrier with its
+    position in m, `confluence_blocks` one `ConfluenceBlock` per pooled block at a confluence, so a
+    user reads how far the bed was lifted or lowered there and in the closing pass.
+
+    Parameters
+    ----------
+    parameters : dict[str, Any], optional
+        Settings of the fit that the run records.
+    channel_pixels : int, optional
+        Number of pixels in the channel tree.
+    lake_pixels : int, optional
+        Number of valid channel pixels left out because they lie in a lake.
+    gap_pixels : int, optional
+        Number of tree pixels in the notch footprint.
+    cuts : list[dict[str, Any]], optional
+        One row per barrier snapped to the channel, with its kind, name, drop, position and climb.
+    barriers_skipped : dict[str, int], optional
+        Number of barriers left out, by reason.
+    raised : int, optional
+        Number of measured pixels raised.
+    lowered : int, optional
+        Number of measured pixels lowered.
+    median_change_m : float, optional
+        Median absolute change of the changed pixels, in m.
+    max_change_m : float, optional
+        Largest absolute change, in m.
+    mean_bias_m : float, optional
+        Mean of fitted minus raw level, in m.
+    violations_before : int, optional
+        Number of edges that rise downstream before the fit.
+    rises_after_fit : int, optional
+        Number of edges that still rise after the fit.
+    violations_after : int, optional
+        Number of edges short of the minimum drop before the closing pass.
+    min_drop_max_lift_m : float, optional
+        Largest lift the minimum drop gave a pixel, in m.
+    closing_raised : int, optional
+        Number of pixels raised by the closing pass.
+    closing_max_raise_m : float, optional
+        Largest raise of the closing pass, in m.
+    climbs_at_cuts : int, optional
+        Number of cut edges that climb downstream.
+    confluence_blocks : list[ConfluenceBlock], optional
+        Pooled blocks at a confluence.
+    """
 
     parameters: dict[str, Any] = field(default_factory=dict)
     channel_pixels: int = 0
@@ -615,7 +1079,18 @@ class BedReport:
 
 
 def bed_document(report: BedReport) -> dict[str, Any]:
-    """The JSON document a run writes for the bed fit: the report as plain data."""
+    """The JSON document a run writes for the bed fit: the report as plain data.
+
+    Parameters
+    ----------
+    report : BedReport
+        Report of the bed fit, from `terrain.bed.regularize_bed`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionary of plain values.
+    """
     return {
         "parameters": report.parameters,
         "channel_pixels": report.channel_pixels,
@@ -659,11 +1134,39 @@ def regularize_bed(
     gap: np.ndarray | None = None,
     snap_radius: float = Crossings().snap_radius,
 ) -> tuple[Raster, BedReport]:
-    """The ground with its channel pixels regularised, and the report. `channel` is the
-    boolean mask of the tree, `gap` the notch footprint, `snap_radius` the
-    `[site.crossings]` radius that snaps a barrier to the channel. Only pixels that
-    are channel, valid and outside every lake enter the tree; the result is the ground
-    itself off the tree, on its grid and in its dtype."""
+    """Regularise the channel pixels of the ground and report the changes.
+
+    `channel` is the boolean mask of the tree, `gap` the notch footprint, `snap_radius` the
+    `[site.crossings]` radius that snaps a barrier to the channel. Only pixels that are channel,
+    valid and outside every lake enter the tree. The result is the ground itself off the tree, on
+    its grid and in its dtype.
+
+    Parameters
+    ----------
+    dem : Raster
+        Ground to fit, the routed DEM in float, after the notch when it is on. From `Site.routed`.
+    pointer : Raster
+        D8 pointer of the routing DEM, from `Site.pointer`.
+    channel : np.ndarray
+        Channel mask on the DEM grid, from `terrain.bed.window_channel`.
+    options : Bed
+        Settings of the fit, from `[site.bed]`.
+    barriers : Sequence[Barrier], optional
+        Weirs and dams that cut the tree, from `terrain.bed.barriers_of`.
+    lakes : Sequence, optional
+        Lake polygons whose pixels stay out of the tree, from `pipeline.ground.lakes_of`.
+    gap : np.ndarray | None, optional
+        Mask of the pixels a notch lowered, from `terrain.corrections.notch`, None for none.
+    snap_radius : float, optional
+        Largest distance from a barrier to its channel pixel, in m, from `[site.crossings]`.
+
+    Returns
+    -------
+    ground : Raster
+        Ground with the fitted bed on the tree pixels.
+    report : BedReport
+        Report of the fit.
+    """
     from rasterio.features import geometry_mask
     from rasterio.transform import Affine, xy
 
@@ -743,9 +1246,31 @@ def _confluence_blocks(
     xs: np.ndarray,
     ys: np.ndarray,
 ) -> list[ConfluenceBlock]:
-    """The pooled blocks at a confluence, largest change first. The position of a block is
-    its confluence pixels (two givers or more, one of them in the block) and its exit, the
-    member whose receiver leaves the block."""
+    """Describe the pooled blocks at a confluence, largest change first.
+
+    The position of a block is its confluence pixels (two givers or more, one of them in the block)
+    and its exit, the member whose receiver leaves the block.
+
+    Parameters
+    ----------
+    blocks : tuple[PooledBlock, ...]
+        Pooled blocks of the fit, from `BedFit.blocks`.
+    cut : np.ndarray
+        Mask of the pixels whose edge to the receiver is cut. From `terrain.bed._cuts`.
+    tree : PixelTree
+        Tree of the channel pixels, from `terrain.bed.pixel_tree`.
+    xs : np.ndarray
+        x of the centre of each tree pixel, in the CRS of the ground. Set in
+        `terrain.bed.regularize_bed`.
+    ys : np.ndarray
+        y of the centre of each tree pixel, in the CRS of the ground. Set in
+        `terrain.bed.regularize_bed`.
+
+    Returns
+    -------
+    list[ConfluenceBlock]
+        One entry per block that holds a confluence.
+    """
     down = np.where(cut, -1, tree.receiver)
     edges = np.flatnonzero(down >= 0)
     all_givers = np.bincount(down[edges], minlength=tree.size)
@@ -783,8 +1308,37 @@ def _cuts(
     report: BedReport,
 ) -> tuple[np.ndarray, list[tuple[int, dict[str, Any]]]]:
     """Cut the tree around the channel pixel nearest each barrier within the snap radius.
-    Both edges of the snapped pixel are cut, so a snap on the crest or on the pond-side
-    foot leaves the pond its own tree and the crest its own value."""
+
+    Both edges of the snapped pixel are cut, so a snap on the crest or on the pond-side foot leaves
+    the pond its own tree and the crest its own value.
+
+    Parameters
+    ----------
+    xs : np.ndarray
+        x of the centre of each tree pixel, in the CRS of the ground. Set in
+        `terrain.bed.regularize_bed`.
+    ys : np.ndarray
+        y of the centre of each tree pixel, in the CRS of the ground. Set in
+        `terrain.bed.regularize_bed`.
+    receiver : np.ndarray
+        Index of the downstream pixel of each tree pixel, -1 at a root. From `PixelTree.receiver`.
+    barriers : Sequence[Barrier]
+        Weirs and dams, from `terrain.bed.barriers_of`.
+    lakes : Sequence
+        Lake polygons, a barrier inside one is skipped. From `pipeline.ground.lakes_of`.
+    snap_radius_m : float
+        Largest distance from a barrier to its pixel, in m.
+    report : BedReport
+        Report that receives the counts of the skipped barriers. Set in
+        `terrain.bed.regularize_bed`.
+
+    Returns
+    -------
+    cut : np.ndarray
+        Mask of the pixels whose edge to the receiver is cut.
+    rows : list[tuple[int, dict[str, Any]]]
+        One (pixel index, description) pair per snapped barrier.
+    """
     import shapely
 
     cut = np.zeros(xs.size, dtype=bool)

@@ -20,7 +20,27 @@ from hydromodpy.store import mask_sentinels
 
 
 def run_named(reference: str, root: Path, key: str = "[model.initial] run") -> Run:
-    """The completed run a name, an id or a folder leads to. A folder is read from `root`."""
+    """The completed run a name, an id or a folder leads to. A folder is read from `root`.
+
+    Parameters
+    ----------
+    reference : str
+        Name, identifier or folder of a run.
+    root : Path
+        Folder of the project, from which a folder is read. From `Call.root`.
+    key : str, optional
+        Key of the project that holds the reference, quoted in the error.
+
+    Returns
+    -------
+    Run
+        Completed run it leads to.
+
+    Raises
+    ------
+    ConfigError
+        When it leads to no run.
+    """
     folder = Path(root) / Path(reference).expanduser()
     try:
         return open(folder) if folder.is_dir() else named(root, reference)
@@ -33,7 +53,25 @@ def run_named(reference: str, root: Path, key: str = "[model.initial] run") -> R
 
 
 def state_of(run: Run, lake_ids: list[str] | tuple[str, ...] = ()) -> PriorState:
-    """The last head (nlay, n) in m, NaN on inactive cells, the stage of each lake and reach, m."""
+    """The last head (nlay, n) in m, NaN on inactive cells, the stage of each lake and reach, m.
+
+    Parameters
+    ----------
+    run : Run
+        Run to start from.
+    lake_ids : list[str] | tuple[str, ...], optional
+        Identifiers of the lakes of the new run.
+
+    Returns
+    -------
+    PriorState
+        Last head (nlay, n) in m, NaN on inactive cells, with the stage of each lake and reach in m.
+
+    Raises
+    ------
+    ConfigError
+        When `final_state.zarr` lacks one of the lakes.
+    """
     import zarr
 
     final = run.path / "final_state.zarr"
@@ -60,7 +98,20 @@ def state_of(run: Run, lake_ids: list[str] | tuple[str, ...] = ()) -> PriorState
 
 
 def _stages(final, kind: str) -> dict[str, float]:
-    """The stage of each lake or each reach of `final_state.zarr`, by id, m."""
+    """The stage of each lake or each reach of `final_state.zarr`, by id, m.
+
+    Parameters
+    ----------
+    final : zarr.Group
+        Zarr group of the final state. Set in `runs.restart.state_of`.
+    kind : str
+        "lake" or "reach".
+
+    Returns
+    -------
+    dict[str, float]
+        Stage in m by identifier, empty when the store holds none.
+    """
     if f"{kind}_stage" not in final:
         return {}
     values = np.asarray(final[f"{kind}_stage"][:], dtype=np.float64).reshape(-1)

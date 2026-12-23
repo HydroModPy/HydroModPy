@@ -73,7 +73,23 @@ VOLUME_SCALE, AREA_SCALE = 1.0e6, 1.0e6  # m3 to hm3 and m2 to km2, the units of
 
 
 def lake_ids_of(run: Run) -> list[str]:
-    """The ids of the lakes of the run, the stations of its `stage` series."""
+    """The ids of the lakes of the run, the stations of its `stage` series.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    list[str]
+        Sorted ids of the lakes.
+
+    Raises
+    ------
+    DisplayError
+        When the run kept no lake stage.
+    """
     if "timeseries" not in run.tables():
         raise DisplayError(f"{run.name} kept no timeseries, it solved no lake", code="E700")
     frame = run.table("timeseries")
@@ -85,7 +101,27 @@ def lake_ids_of(run: Run) -> list[str]:
 
 
 def _chosen(run: Run, lake: str | None) -> str:
-    """The lake to draw: `lake`, else the one whose project abacus holds the most water at full pool."""
+    """Choose the lake to draw.
+
+    It is `lake`, else the one whose project abacus holds the most water at full pool.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : str | None
+        Id of the lake, None for the largest of the run.
+
+    Returns
+    -------
+    str
+        Id of the lake to draw.
+
+    Raises
+    ------
+    DisplayError
+        When the run solved no such lake.
+    """
     ids = lake_ids_of(run)
     if lake is not None:
         if lake not in ids:
@@ -104,6 +140,16 @@ def _abacus_sources(run: Run) -> list[tuple[str, str | None]]:
 
     The provenance keeps the resolved path of every input; the config keeps the `lake_id` written
     beside the path of each source, matched here by the end of the path.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    list[tuple[str, str | None]]
+        (path, `lake_id` of its source in the configuration) of each abacus input.
     """
     inputs = [
         item
@@ -125,8 +171,28 @@ def _abacus_sources(run: Run) -> list[tuple[str, str | None]]:
 
 
 def _project_abacus(run: Run, lake: str) -> pd.DataFrame:
-    """The abacus of one lake, read through the reader of `data/lakes.py`: every input file, the
-    `lake_id` column of the table or the `lake_id` of its source, else the file stem, CSV or parquet."""
+    """Read the abacus of one lake from the inputs of the run.
+
+    Every input file is read by `data.lakes.read_abacus`, in CSV or parquet. A row belongs to a lake
+    by the `lake_id` column or the `lake_id` of its source, else the file stem.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : str
+        Id of the lake. From `figures.lakes._chosen` or set in `figures.lakes._chosen`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `stage`, `volume` and `sarea`, sorted by stage.
+
+    Raises
+    ------
+    DisplayError
+        When the run read no abacus, a file is missing or no row is for this lake.
+    """
     sources = _abacus_sources(run)
     if not sources:
         raise DisplayError(
@@ -161,7 +227,20 @@ def _project_abacus(run: Run, lake: str) -> pd.DataFrame:
 
 
 def _weir_of(run: Run, lake: str) -> float | None:
-    """The crest of the first outlet of the lake in the configuration of the run, None when unset."""
+    """The crest of the first outlet of the lake in the configuration of the run, None when unset.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : str
+        Id of the lake. From `figures.lakes._chosen`.
+
+    Returns
+    -------
+    float | None
+        Crest elevation in m, or None.
+    """
     try:
         return as_length(run.config()["model"]["lakes"][lake]["outlets"][0]["crest"])
     except (KeyError, IndexError, TypeError, ValueError):
@@ -173,6 +252,19 @@ def lake_abacus_table(run: Run, *, lake: Lake = None) -> pd.DataFrame:
 
     Columns: `stage` (m), `volume` (m3) and `sarea` (m2). The attrs hold `lake`, the `stage_range`
     the run reached on this abacus and the `weir` crest.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : Lake, optional
+        Id of the lake, None for the largest of the run.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `stage` (m), `volume` (m3), `sarea` (m2), with `lake`, `stage_range` and `weir` in
+        `attrs`.
     """
     name = _chosen(run, lake)
     table = _project_abacus(run, name)
@@ -191,6 +283,23 @@ def lake_budget_table(run: Run, *, lake: Lake = None) -> pd.DataFrame:
     writes: positive enters the lake, except `outlet_outflow` which leaves it), `closure`, the sum
     of the flows of the period with the signs of the budget above, and `residual`, that closure
     against the storage change `-lake_storage`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : Lake, optional
+        Id of the lake, None for the largest of the run.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per period and flow, fluxes in m3/s, with `closure` and `residual`.
+
+    Raises
+    ------
+    DisplayError
+        When the run kept no flow of the lake.
     """
     name = _chosen(run, lake)
     starts, ends, dated = time_bounds_of(run)
@@ -244,8 +353,23 @@ def lake_budget_table(run: Run, *, lake: Lake = None) -> pd.DataFrame:
 
 
 def _flow_colours(terms: list[str], style: theme.Style) -> dict[str, str]:
-    """One colour per flow: the ones of `budget.term_colours` while the palette has enough entries,
-    else one hue of a ramp per flow, since a lake can stack more flows than the palette has colours."""
+    """Give one colour to each flow of a lake.
+
+    The colours are the ones of `figures.budget.term_colours` while the palette has enough entries,
+    else one hue of a ramp per flow, since a lake can stack more flows than the palette has colours.
+
+    Parameters
+    ----------
+    terms : list[str]
+        Names of the flows, in stacking order. Set in `figures.lakes.lake_budget`.
+    style : theme.Style
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    dict[str, str]
+        Colour of each flow, by name.
+    """
     if len(terms) <= len(style.series_colours):
         return term_colours(terms, style)
     ramp = colour_map("turbo")
@@ -267,6 +391,22 @@ def lake_abacus(
     Volume on the bottom axis in hm3, area on the top axis in km2, both against the stage in m. The
     band shades the stages the run reached on this abacus, and the dashed line is the crest of the
     first outlet when the configuration keeps one. The note gives the lake and its full pool.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : Lake, optional
+        Id of the lake, None for the largest of the run.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     table = lake_abacus_table(run, lake=lake)
     name = table.attrs["lake"]
@@ -338,6 +478,22 @@ def lake_budget(
     what leaves it, one colour per flow, and draws their sum, which the storage of the
     lake must balance. A flow that is always zero is left out. The title of the bottom panel gives the worst residual of
     that closure against the storage change.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    lake : Lake, optional
+        Id of the lake, None for the largest of the run.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     table = lake_budget_table(run, lake=lake)
     name = table.attrs["lake"]

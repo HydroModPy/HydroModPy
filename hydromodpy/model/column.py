@@ -42,7 +42,21 @@ GRID_MATCH_RTOL = 1e-9  # relative tolerance on bounds and step sizes vs DEM
 
 @dataclass(frozen=True)
 class Column:
-    """Ground and top `(n,)`, layer bottoms and activity `(nlay, n)` in metres."""
+    """Ground, top, layer bottoms and activity of each cell.
+
+    Altitudes are in m.
+
+    Parameters
+    ----------
+    ground : np.ndarray
+        Ground altitude of each cell, (n,), in m.
+    top : np.ndarray
+        Top altitude of each cell, (n,), in m.
+    botm : np.ndarray
+        Bottom altitude of each layer, (nlay, n), in m.
+    idomain : np.ndarray
+        Activity of each layer and cell, (nlay, n), positive where active.
+    """
 
     ground: np.ndarray
     top: np.ndarray
@@ -56,7 +70,18 @@ class Column:
 
 
 def top_active_layer(idomain: np.ndarray) -> np.ndarray:
-    """First active layer (`idomain > 0`) of each cell, or -1 if the column is inactive."""
+    """First active layer (`idomain > 0`) of each cell, or -1 if the column is inactive.
+
+    Parameters
+    ----------
+    idomain : np.ndarray
+        Activity (nlay, n), positive where active, from `Column.idomain`.
+
+    Returns
+    -------
+    np.ndarray
+        Layer index of each cell, (n,).
+    """
     active = np.asarray(idomain) > 0
     return np.where(active.any(axis=0), np.argmax(active, axis=0), -1).astype(np.int64)
 
@@ -64,7 +89,25 @@ def top_active_layer(idomain: np.ndarray) -> np.ndarray:
 def bottom_of(
     top: np.ndarray, options: ColumnOptions, nodata: float, maps: Mapping[str, np.ndarray]
 ) -> np.ndarray:
-    """Aquifer base altitude (m) on the DEM grid; nodata cells keep the sentinel."""
+    """Aquifer base altitude (m) on the DEM grid; nodata cells keep the sentinel.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Ground altitude on the DEM grid, in m, from `Site.dem`.
+    options : ColumnOptions
+        Keys of `[model]` that place the bottom of the column.
+    nodata : float
+        Value that marks a cell without data. From `Frame.nodata`.
+    maps : Mapping[str, np.ndarray]
+        Maps of `[data.maps]` on the DEM grid, by name. Set in `model.column.centre_column` or
+        `model.column.layered_column`.
+
+    Returns
+    -------
+    np.ndarray
+        Bottom altitude on the DEM grid, in m.
+    """
     rule = options.bottom or options.thickness or Thickness(value=options.assumed_thickness)
     if rule.map is None:
         if isinstance(rule, Thickness):
@@ -92,6 +135,26 @@ def bottom_under_lowered_top(
     """Lower `bottom` to keep the centre-sampled thickness when a lowered top squeezes the column.
 
     It does so where less than `kept_share` of that thickness, or `min_thickness` (m), is left.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Lowered top of each cell, in m. Set in `model.column._surfaces_on_cells`.
+    centroid_top : np.ndarray
+        Top sampled at the cell centre, in m. From `model.surface.sample_bilinear`.
+    bottom : np.ndarray
+        Bottom of each cell before the correction, in m. Set in `model.column._surfaces_on_cells`.
+    min_thickness : float
+        Least thickness of the column, in m, from `[model.top]`.
+    nodata : float
+        Value that marks a cell without data.
+    kept_share : float
+        Share of the centre-sampled thickness under which the bottom moves down, from `[model.top]`.
+
+    Returns
+    -------
+    np.ndarray
+        Bottom of each cell, in m.
     """
     valid = (
         np.isfinite(top)
@@ -113,6 +176,18 @@ def channel_pixels(site: Site, buffer_px: int) -> np.ndarray | None:
     The full-extent network is read, so the cells outside the catchment keep their channels.
     Each DEM pixel takes the stream pixel that holds its centre, then the mask is dilated by
     `buffer_px` pixels.
+
+    Parameters
+    ----------
+    site : Site
+        Site with its DEM and stream rasters.
+    buffer_px : int
+        Pixels added on each side of the streams, from `[model.top]`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Boolean mask on the DEM grid, or None.
     """
     stream = active_channel(site)
     if stream is None:
@@ -148,6 +223,31 @@ def _zonal_top(
     """Top (m) of each cell from the DEM pixels it covers, by the statistics of `sampling`.
 
     With `bottom`, a top is kept `min_thickness_m` above it.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    site : Site
+        Site with its DEM and stream rasters.
+    centroid_top : np.ndarray
+        Top sampled at the cell centres, in m. From `model.surface.sample_bilinear` or set in
+        `model.column._surfaces_on_cells`.
+    sampling : TopOptions
+        Statistics of `[model.top]`. From `ColumnOptions.top`.
+    labels : np.ndarray | None, optional
+        Cell id of each DEM pixel, None to let `mesh.cells.zonal_top` find them. From
+        `model.column.regular_pixel_cells`.
+    active : np.ndarray | None, optional
+        Cells to reduce, None for all of them. Set in `model.column._zonal_regular_top`.
+    bottom : np.ndarray | None, optional
+        Bottom of each cell in m, None for no minimum thickness. Set in
+        `model.column._surfaces_on_cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Top of each cell, in m.
     """
     from hydromodpy.mesh.cells import zonal_top
 
@@ -183,6 +283,20 @@ def regular_pixel_cells(frame: surface.Frame, nrow: int, ncol: int) -> np.ndarra
     """Cell id `row * ncol + col` of every DEM pixel, on a regular grid over the DEM extent.
 
     A pixel belongs to the cell whose box holds its centre.
+
+    Parameters
+    ----------
+    frame : surface.Frame
+        Extent and pixel size of the DEM, from `model.surface.frame_of`.
+    nrow : int
+        Number of rows of the regular grid.
+    ncol : int
+        Number of columns of the regular grid.
+
+    Returns
+    -------
+    np.ndarray
+        Cell ids on the DEM grid, (rows, columns).
     """
     x = frame.xmin + (np.arange(frame.ncols) + 0.5) * frame.dx
     y = frame.ymax - (np.arange(frame.nrows) + 0.5) * frame.dy
@@ -203,6 +317,26 @@ def _zonal_regular_top(
 
     A cell the resample left without data stays so, hence `idomain` does not move. A lowered
     top is raised back `min_thickness_m` above the bottom, which keeps the resample.
+
+    Parameters
+    ----------
+    grid : Grid
+        Regular mesh of the model.
+    site : Site
+        Site with its DEM and stream rasters.
+    top : np.ndarray
+        Top of each cell resampled from the DEM, in m. Set in `model.column._surfaces_on_cells`.
+    bottom : np.ndarray
+        Bottom of each cell, in m. Set in `model.column._surfaces_on_cells`.
+    sampling : TopOptions
+        Statistics of `[model.top]`. From `ColumnOptions.top`.
+    nodata : float
+        Value that marks a cell without data.
+
+    Returns
+    -------
+    np.ndarray
+        Top of each cell, in m.
     """
     if site.dem.size < sampling.pixels_per_cell * grid.n_cells * (1.0 - GRID_MATCH_RTOL):
         warn(
@@ -226,7 +360,26 @@ def _zonal_regular_top(
 def _lower_crossing_cells(
     grid: Grid, site: Site, centroid_top: np.ndarray, bottom: np.ndarray, nodata: float
 ) -> np.ndarray:
-    """Lower off-centre river-crossing cells to their lowest DEM pixel (m)."""
+    """Lower off-centre river-crossing cells to their lowest DEM pixel (m).
+
+    Parameters
+    ----------
+    grid : Grid
+        Unstructured mesh of the model, with its river chains.
+    site : Site
+        Site with its DEM.
+    centroid_top : np.ndarray
+        Top sampled at the cell centres, in m. From `model.surface.sample_bilinear`.
+    bottom : np.ndarray
+        Bottom of each cell, in m. Set in `model.column._surfaces_on_cells`.
+    nodata : float
+        Value that marks a cell without data.
+
+    Returns
+    -------
+    np.ndarray
+        Top of each cell, in m.
+    """
     from hydromodpy.mesh.cells import zonal_top
 
     crossing = np.zeros(grid.n_cells, dtype=bool)
@@ -257,7 +410,20 @@ def _lower_crossing_cells(
 
 
 def check_grid_matches_dem(grid: Grid, frame: surface.Frame) -> None:
-    """Refuse a regular mesh whose bounds or cell spacing deviate from the source DEM."""
+    """Refuse a regular mesh whose bounds or cell spacing deviate from the source DEM.
+
+    Parameters
+    ----------
+    grid : Grid
+        Regular mesh of the model.
+    frame : surface.Frame
+        Extent and pixel size of the DEM, from `model.surface.frame_of`.
+
+    Raises
+    ------
+    MeshError
+        When bounds or spacing differ from the DEM beyond the relative tolerance (E303).
+    """
     nrow, ncol = grid.shape
     x, y = grid.vertices[:, 0], grid.vertices[:, 1]
     mesh = (float(x.min()), float(x.max()), float(y.min()), float(y.max()))
@@ -282,6 +448,28 @@ def _surfaces_on_cells(
     options: ColumnOptions,
     maps: Mapping[str, np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """Sample the top, the bottom and the layer bases on the mesh cells.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    site : Site
+        Site with its DEM.
+    options : ColumnOptions
+        Keys of `[model]` that place the column.
+    maps : Mapping[str, np.ndarray]
+        Maps of `[data.maps]` on the DEM grid, by name. Set in `model.column.layered_column`.
+
+    Returns
+    -------
+    top : np.ndarray
+        Top of each cell, in m.
+    bottom : np.ndarray
+        Bottom of each cell, in m.
+    bases : dict[str, np.ndarray]
+        Base of each mapped layer on the cells, by map name.
+    """
     nodata, sampling = NODATA_M, options.top
     frame = surface.frame_of(site)
     dem = np.asarray(site.dem, dtype=float)
@@ -324,6 +512,22 @@ def layered_column(
     """Build the layered `Column` (m) on any mesh; inactive cells get nodata and `idomain = 0`.
 
     `maps` holds the maps of `[data.maps]` the options name, on the DEM grid of the site.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    site : Site
+        Site with its DEM.
+    options : ColumnOptions
+        Keys of `[model]` that place the column.
+    maps : Mapping[str, np.ndarray] | None, optional
+        Maps of `[data.maps]` the options name, on the DEM grid of the site, None for none.
+
+    Returns
+    -------
+    Column
+        Column with the layers of `[model]`.
     """
     top, bottom, bases = _surfaces_on_cells(grid, site, options, maps or {})
     invalid = ~np.isfinite(top) | ~np.isfinite(bottom) | (top <= NODATA_M) | (bottom <= NODATA_M)
@@ -337,7 +541,24 @@ def layered_column(
 def centre_column(
     grid: Grid, site: Site, options: ColumnOptions, maps: Mapping[str, np.ndarray] | None = None
 ) -> Column:
-    """Build a one-layer `Column` (m) sampled at cell centres, falling back to finite corners."""
+    """Build a one-layer `Column` (m) sampled at cell centres, falling back to finite corners.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    site : Site
+        Site with its DEM.
+    options : ColumnOptions
+        Keys of `[model]` that place the column.
+    maps : Mapping[str, np.ndarray] | None, optional
+        Maps of `[data.maps]` the options name, on the DEM grid of the site, None for none.
+
+    Returns
+    -------
+    Column
+        One-layer column.
+    """
     frame = surface.frame_of(site)
     dem = np.asarray(site.dem, dtype=float)
     bottom = bottom_of(dem, options, frame.nodata, maps or {})
@@ -493,7 +714,18 @@ class TopOptions(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """`"cell_centre"` is the table without a statistic."""
+        """`"cell_centre"` is the table without a statistic.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for `[model.top]`, a table or `"cell_centre"`.
+
+        Returns
+        -------
+        Any
+            Empty table for `"cell_centre"`, else the value unchanged.
+        """
         return {} if value == "cell_centre" else value
 
     @property

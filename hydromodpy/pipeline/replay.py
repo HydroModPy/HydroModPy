@@ -31,7 +31,28 @@ from hydromodpy.solvers.forcing import replay as recorded_forcing
 
 
 def replay(first: Run, call: Call | None = None) -> tuple[Run, dict[str, float]]:
-    """Play a run again. Give the new run, and the largest gap of each field with the first one."""
+    """Play a run again. Give the new run, and the largest gap of each field with the first one.
+
+    Parameters
+    ----------
+    first : Run
+        Completed run to play again, with what its folder keeps.
+    call : Call | None, optional
+        Bounds of the new run, completed by the project.
+
+    Returns
+    -------
+    run : Run
+        New run, named `<name>_replay`.
+    gaps : dict[str, float]
+        Largest absolute gap of each field with the first run, in the unit of the field.
+
+    Raises
+    ------
+    PipelineError
+        When the folder says the run is not replayable, a parent run changed or a window before is
+        gone.
+    """
     refuse_unfinished(first)
     provenance = first.provenance()
     if not provenance["replayable"]["ok"]:
@@ -68,6 +89,23 @@ def on_the_same_parents(
     """The project with each run it starts from named by its folder, so a newer version is not read.
 
     `started` says a window before gives the initial state, so [model.initial] run is not read.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of the `config.toml` of the run, from `config.load.load`.
+    parents : list[dict]
+        Parent rows of the provenance, from `pipeline.run.parent_row`, in the order [model.initial]
+        then [[mesh.zones]].
+    root : Path
+        Root of the project, which holds `runs/`. From `Call.root`.
+    started : bool
+        True when a window before gives the initial state. Set in `pipeline.replay.replay`.
+
+    Returns
+    -------
+    ProjectBase
+        Project whose initial state and mesh zones name their parent runs by folder.
     """
     rows = iter(parents)
     initial, zones = project.model.initial, []
@@ -86,7 +124,23 @@ def on_the_same_parents(
 
 
 def _place_of(row: dict, reference: str, root: Path) -> str:
-    """The folder of a parent run, from the root of the project, or as the project names it."""
+    """The folder of a parent run, from the root of the project, or as the project names it.
+
+    Parameters
+    ----------
+    row : dict
+        Parent row of the provenance, from `pipeline.run.parent_row`.
+    reference : str
+        Name, id or folder by which the project names the parent run, from `[model.initial]` or
+        `[[mesh.zones]]`.
+    root : Path
+        Root of the project, which holds `runs/`. From `Call.root`.
+
+    Returns
+    -------
+    str
+        `runs/<name>` when this folder exists, else `reference`.
+    """
     place = f"runs/{row['run']}"
     if not (root / place).is_dir():
         place = reference
@@ -95,6 +149,20 @@ def _place_of(row: dict, reference: str, root: Path) -> str:
 
 
 def _refuse_another(parent: Run, row: dict) -> None:
+    """Refuse a parent run whose seal is not the recorded one.
+
+    Parameters
+    ----------
+    parent : Run
+        Run at the place of the parent, from `runs.restart.run_named` or `pipeline.replay.before`.
+    row : dict
+        Parent row of the provenance, from `pipeline.run.parent_row`.
+
+    Raises
+    ------
+    PipelineError
+        When the digest of the manifest differs from the recorded seal.
+    """
     if sha256_file(parent.path / "manifest.json") != row["seal"]:
         raise PipelineError(
             f"the run started from {row['run']} ({row['run_id']}), and {parent.path.name} is "
@@ -104,7 +172,23 @@ def _refuse_another(parent: Run, row: dict) -> None:
 
 
 def before(run: Run) -> Run | None:
-    """The window a window started from, None for the first of its chain."""
+    """The window a window started from, None for the first of its chain.
+
+    Parameters
+    ----------
+    run : Run
+        Window of a chain.
+
+    Returns
+    -------
+    Run | None
+        Window of rank one below, None for the first window.
+
+    Raises
+    ------
+    PipelineError
+        When the window before is gone.
+    """
     index = run.provenance()["chain"]["index"]
     parts = {part.provenance()["chain"]["index"]: part for part in run.chain()}
     if index > 1 and index - 1 not in parts:
@@ -115,7 +199,20 @@ def before(run: Run) -> Run | None:
 
 
 def check_inputs(inputs: list[dict], root: Path) -> None:
-    """Refuse a replay on other data than the ones of the run."""
+    """Refuse a replay on other data than the ones of the run.
+
+    Parameters
+    ----------
+    inputs : list[dict]
+        Input rows of the provenance, from `runs.identity.input_rows`.
+    root : Path
+        Root that the paths of the rows are relative to. From `Call.root`.
+
+    Raises
+    ------
+    DataError
+        When an input is withheld, gone or changed.
+    """
     problems = []
     for row in inputs:
         if row["path"] is None:
@@ -133,7 +230,21 @@ def check_inputs(inputs: list[dict], root: Path) -> None:
 
 
 def gaps(first: Run, second: Run) -> dict[str, float]:
-    """The largest absolute gap of each field both runs store, in the unit of the field."""
+    """The largest absolute gap of each field both runs store, in the unit of the field.
+
+    Parameters
+    ----------
+    first : Run
+        First run of the comparison.
+    second : Run
+        Run compared with it, from `pipeline.run.run` or `pipeline.run.play_window`.
+
+    Returns
+    -------
+    dict[str, float]
+        Largest absolute gap of each float field both runs store with the same shape, in the unit of
+        the field. Infinite when a cell is computed in one run only.
+    """
     a, b = first.dataset(), second.dataset()
     out = {}
     for name in a.data_vars:

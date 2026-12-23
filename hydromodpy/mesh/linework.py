@@ -40,18 +40,51 @@ _SAME_VERTEX_REL = 1.0e-9
 
 
 def node_tolerance(domain) -> float:
-    """Distance [m] under which a fixed node lies on a line: 1e-9 of the domain extent."""
+    """Distance [m] under which a fixed node lies on a line: 1e-9 of the domain extent.
+
+    Parameters
+    ----------
+    domain : shapely.geometry.Polygon
+        Area to mesh.
+
+    Returns
+    -------
+    float
+        Tolerance in m, at least 1e-9 m.
+    """
     minx, miny, maxx, maxy = domain.bounds
     return max(_NODE_TOL_REL * max(maxx - minx, maxy - miny), 1.0e-9)
 
 
 def lake_shapes(inputs: MeshInputs) -> list:
-    """The outline of each lake of `inputs`, without its id."""
+    """The outline of each lake of `inputs`, without its id.
+
+    Parameters
+    ----------
+    inputs : MeshInputs
+        Mesh inputs. Set in `mesh.plan.plan`.
+
+    Returns
+    -------
+    list
+        Polygon of each lake, in the order of `MeshInputs.lakes`.
+    """
     return [polygon for _, polygon in inputs.lakes]
 
 
 def barrier_shapes(inputs: MeshInputs) -> list:
-    """The line of each barrier of `inputs`, cutoff walls included once prepared."""
+    """The line of each barrier of `inputs`, cutoff walls included once prepared.
+
+    Parameters
+    ----------
+    inputs : MeshInputs
+        Mesh inputs. Set in `mesh.plan.plan`.
+
+    Returns
+    -------
+    list
+        LineString of each barrier.
+    """
     return [line for _, line in inputs.barriers]
 
 
@@ -64,6 +97,25 @@ def contact_lines(
     """The shared boundaries between polygons of different zone keys, as oriented lines.
 
     The outlines are rounded on a grid of `grid` m first, 0 for none.
+
+    Parameters
+    ----------
+    zones : Iterable[tuple[str, object]]
+        Pairs of zone key and polygon or multipolygon.
+    grid : float, optional
+        Grid on which the outlines are rounded, in m, 0 for none. From `LineNumbers.map_grid`.
+    numbers : LineNumbers, optional
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    GeologyLines
+        Contact lines with the zone on each side.
+
+    Raises
+    ------
+    MeshError
+        When a zone holds a geometry that is not a polygon.
     """
     import shapely
     from shapely.geometry import LineString
@@ -121,7 +173,33 @@ def band_zones(
     *,
     relative: bool,
 ) -> list[tuple[str, object]]:
-    """The bands of an analytical support: slices of `bounds` cut at `breaks` along `axis`."""
+    """The bands of an analytical support: slices of `bounds` cut at `breaks` along `axis`.
+
+    Parameters
+    ----------
+    axis : str
+        Axis the breaks cut, "x" or else y. From `model.supports.build_support`.
+    breaks : Sequence[float]
+        Positions of the cuts, in m, or as shares of the extent when `relative` is True. From
+        `model.supports.build_support`.
+    labels : Sequence[str]
+        Zone key of each band, one more than the breaks, from low to high. From
+        `model.supports.build_support`.
+    bounds : tuple[float, float, float, float]
+        Extent (xmin, ymin, xmax, ymax) of the support, in m. Set in `pipeline.mesh.contacts_of`.
+    relative : bool
+        Whether `breaks` are shares of the extent.
+
+    Returns
+    -------
+    list[tuple[str, object]]
+        Pairs of label and box.
+
+    Raises
+    ------
+    MeshError
+        When a break lies outside the extent.
+    """
     from shapely.geometry import box
 
     xmin, ymin, xmax, ymax = bounds
@@ -150,7 +228,36 @@ def ring_zones(
     relative: bool,
     circle_segments: int = LineNumbers().circle_segments,
 ) -> list[tuple[str, object]]:
-    """The concentric zones of an analytical support: a disc and annuli inside `bounds`."""
+    """The concentric zones of an analytical support: a disc and annuli inside `bounds`.
+
+    Parameters
+    ----------
+    radii : Sequence[float]
+        Radius of each circle, in m, or as a share of the largest circle around the centre when
+        `relative` is True. From `model.supports.build_support`.
+    labels : Sequence[str]
+        Zone key of the disc, of each annulus and of the outside, from the centre. From
+        `model.supports.build_support`.
+    bounds : tuple[float, float, float, float]
+        Extent (xmin, ymin, xmax, ymax) of the support, in m. Set in `pipeline.mesh.contacts_of`.
+    centre : tuple[float | None, float | None], optional
+        Centre (x, y) in m, None in a coordinate to take the middle of the extent. From
+        `model.supports.build_support`.
+    relative : bool
+        Whether `radii` are shares.
+    circle_segments : int, optional
+        Segments per quarter circle. From `LineNumbers.circle_segments`.
+
+    Returns
+    -------
+    list[tuple[str, object]]
+        Pairs of label and polygon.
+
+    Raises
+    ------
+    MeshError
+        When the centre lies outside the domain or a radius reaches its border.
+    """
     from shapely.geometry import Point, Polygon, box
 
     xmin, ymin, xmax, ymax = bounds
@@ -179,7 +286,26 @@ def ring_zones(
 def requested_families(
     options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float
 ) -> tuple[tuple[LineFamily, ...], tuple[str, ...]]:
-    """The line families `[mesh.families]` asks for, clipped to `domain`, and the notes."""
+    """The line families `[mesh.families]` asks for, clipped to `domain`, and the notes.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Mesh inputs, prepared by `mesh.plan.prepare_inputs`. Set in `mesh.plan.plan`.
+    domain : shapely.geometry.Polygon
+        Area to mesh. Set in `mesh.plan.plan`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    families : tuple[LineFamily, ...]
+        Line families asked for by `[mesh.families]`.
+    notes : tuple[str, ...]
+        One note per family the engine ignores.
+    """
     ignored = frozenset(FAMILY_NAMES) if options.engine in LUMPED else frozenset()
     wanted = options.families
     step = options.lines.direction_step
@@ -187,6 +313,24 @@ def requested_families(
     families: list[LineFamily] = []
 
     def take(name: str, value: str, lines, intent: str, closed: bool = False, zones=()):
+        """Add one family when its option asks for its intent and it has lines.
+
+        Parameters
+        ----------
+        name : str
+            Name of the family.
+        value : str
+            Option of `[mesh.families]` for this family. From `MeshOptions.families`.
+        lines : sequence of shapely.geometry.LineString
+            Lines of the family. Set in `mesh.linework.requested_families`.
+        intent : str
+            What the lines shape, "cell" or "face".
+        closed : bool, optional
+            Whether the lines are closed rings.
+        zones : sequence of tuple, optional
+            Zones (left, right) of each line, empty without zones. Set in
+            `mesh.linework.requested_families`.
+        """
         if value == "none":
             return
         if name in ignored:
@@ -243,13 +387,39 @@ def requested_families(
 
 
 def river_margin(options: MeshOptions, pixel: float) -> float:
-    """How far [m] a river of a generated Voronoi mesh stays off the lake outlines."""
+    """How far [m] a river of a generated Voronoi mesh stays off the lake outlines.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+
+    Returns
+    -------
+    float
+        Margin in m.
+    """
     size = options.rivers.cell_size if options.rivers is not None else None
     return options.lines.river_margin * max(size or pixel, pixel)
 
 
 def follows_shores_by_pairs(options: MeshOptions, inputs: MeshInputs) -> bool:
-    """Whether the engine lays mirror pairs on lake shores: a generated Voronoi mesh with lakes."""
+    """Whether the engine lays mirror pairs on lake shores: a generated Voronoi mesh with lakes.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Mesh inputs. Set in `mesh.plan.plan`.
+
+    Returns
+    -------
+    bool
+        True for a generated Voronoi mesh with lakes.
+    """
     return (
         options.engine == "voronoi"
         and options.families.lakes == "face"
@@ -270,6 +440,28 @@ def with_shore_rings(
     """The families with the lake rings a generated Voronoi mesh can follow, and the notes.
 
     `shores` is the `FollowedShores` of the lakes at the local cell size.
+
+    Parameters
+    ----------
+    families : tuple[LineFamily, ...]
+        Line families, from `mesh.linework.requested_families`.
+    inputs : MeshInputs
+        Mesh inputs, prepared by `mesh.plan.prepare_inputs`. Set in `mesh.plan.plan`.
+    domain : shapely.geometry.Polygon
+        Area to mesh. Set in `mesh.plan.plan`.
+    shores : mesh.sizing.FollowedShores
+        Lake outlines at the local cell size, from `mesh.sizing.shore_rings`.
+    margin : float
+        Distance of the rivers from the lakes, in m, from `mesh.linework.river_margin`.
+    numbers : LineNumbers, optional
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    families : tuple[LineFamily, ...]
+        Families with the new lake rings and rivers.
+    notes : tuple[str, ...]
+        Notes of the shores, empty when no ring is left.
     """
     lines, _ = _clipped(_rings(shores.polygons), domain, numbers.direction_step)
     if not lines:
@@ -293,7 +485,27 @@ def with_shore_rings(
 def _rivers_off_lakes(
     lines: Iterable, lakes: Iterable, domain, margin: float, numbers: LineNumbers
 ) -> tuple:
-    """The river parts outside the lakes, each cut back by `margin` m where it meets a lake."""
+    """The river parts outside the lakes, each cut back by `margin` m where it meets a lake.
+
+    Parameters
+    ----------
+    lines : Iterable
+        River lines. From `MeshInputs.rivers`.
+    lakes : Iterable
+        Lake polygons the rivers keep off. From `mesh.linework.lake_shapes` or set in
+        `mesh.linework.with_shore_rings`.
+    domain : shapely.geometry.Polygon
+        Area to mesh. Set in `mesh.plan.plan`.
+    margin : float
+        Length cut from a river end at a lake, in m. From `mesh.linework.river_margin`.
+    numbers : LineNumbers
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    tuple
+        River parts.
+    """
     import shapely
     from shapely.ops import substring
 
@@ -312,6 +524,18 @@ def _rivers_off_lakes(
 
 
 def _rings(polygons: Iterable) -> list:
+    """List the rings of polygons in a fixed order.
+
+    Parameters
+    ----------
+    polygons : Iterable
+        Shapely polygons.
+
+    Returns
+    -------
+    list
+        Rings, normalized and sorted by their coordinates.
+    """
     import shapely
 
     parts = shapely.get_parts(list(polygons))
@@ -325,6 +549,27 @@ def _clipped(
     """The parts of `lines` inside `domain`, in line order and direction, each with its tag.
 
     `step` is the share of the line followed to compare the direction of a part.
+
+    Parameters
+    ----------
+    lines : Iterable
+        Lines to clip.
+    domain : shapely.geometry.Polygon or MultiPolygon
+        Area to mesh, outside which the lines are cut. Set in `mesh.linework._rivers_off_lakes` or
+        `mesh.plan.plan`.
+    step : float
+        Share of a line followed to compare the direction of a part. From
+        `LineNumbers.direction_step`.
+    tags : Iterable | None, optional
+        One value per line, carried to its parts, None for none. Set in
+        `mesh.linework.requested_families`.
+
+    Returns
+    -------
+    parts : tuple
+        Clipped LineStrings.
+    tags : list
+        Tag of each part, None without tags.
     """
     import shapely
     from shapely.geometry import LineString
@@ -356,7 +601,19 @@ def _clipped(
 
 @dataclass(frozen=True)
 class _Stretch:
-    """A part of a barrier line on ring `ring` from `start` to `end`."""
+    """A part of a barrier line on ring `ring` from `start` to `end`.
+
+    Parameters
+    ----------
+    ring : int
+        Index of the lake ring.
+    start : np.ndarray
+        Start point (x, y), in m.
+    end : np.ndarray
+        End point (x, y), in m.
+    middle : np.ndarray
+        Middle point of the stretch, in m.
+    """
 
     ring: int
     start: np.ndarray
@@ -366,7 +623,21 @@ class _Stretch:
 
 @dataclass(frozen=True)
 class BarrierSplit:
-    """The families with each barrier line cut off the rings, and how to weld it back."""
+    """The families with each barrier line cut off the rings, and how to weld it back.
+
+    Parameters
+    ----------
+    families : tuple[LineFamily, ...]
+        Line families with the barrier lines cut off the rings.
+    fixed_points : np.ndarray
+        Ends (k, 2) of the stretches, in m.
+    layout : tuple[tuple, ...], optional
+        Ordered pieces and stretches of each barrier line.
+    barrier : LineFamily | None, optional
+        Barrier family before the cut, None when nothing was cut.
+    tolerance : float, optional
+        Distance within which a barrier lies on a ring, in m.
+    """
 
     families: tuple[LineFamily, ...]
     fixed_points: np.ndarray
@@ -381,6 +652,16 @@ class BarrierSplit:
         resampled vertices, a stretch that ran on a ring takes the vertices of the
         resampled ring between its two ends, on the side that passes near the stretch
         middle, so the welded barrier follows the resampled ring exactly.
+
+        Parameters
+        ----------
+        resampled : Sequence[LineFamily]
+            Families after resampling, from `mesh.linework.resample_families`.
+
+        Returns
+        -------
+        tuple[LineFamily, ...]
+            Families with whole barrier lines.
         """
         import shapely
         from shapely.geometry import LineString
@@ -423,6 +704,20 @@ def split_barriers(
     wing at a line end shorter than `shortest` is dropped, so it does not force a cell
     finer than the finest size. The layout remembers the ordered pieces of each barrier
     line, so `welded` can put the line back whole after resampling.
+
+    Parameters
+    ----------
+    families : Sequence[LineFamily]
+        Line families of the plan. Set in `mesh.plan._sizing`.
+    tolerance : float
+        Distance within which a barrier lies on a ring, in m, from `mesh.linework.node_tolerance`.
+    shortest : Callable[[np.ndarray], np.ndarray] | None, optional
+        Length in m, at points (n, 2), under which a dangling wing is dropped, None to keep all.
+
+    Returns
+    -------
+    BarrierSplit
+        Split families with what welds them back.
     """
     import shapely
     from shapely.geometry import LineString
@@ -473,7 +768,22 @@ def split_barriers(
 
 
 def _runs(coords: np.ndarray, rings: Sequence, tolerance: float) -> list[tuple[int, np.ndarray]]:
-    """Cut a line into runs of segments on one ring, as (ring index, points); -1 is off all rings."""
+    """Cut a line into runs of segments on one ring, as (ring index, points); -1 is off all rings.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Vertices (n, 2) of a barrier line, in m. Set in `mesh.linework.split_barriers`.
+    rings : Sequence
+        Lake rings. Set in `mesh.linework.split_barriers`.
+    tolerance : float
+        Distance within which a segment lies on a ring, in m. From `mesh.linework.node_tolerance`.
+
+    Returns
+    -------
+    list[tuple[int, np.ndarray]]
+        Runs as (ring index, points), -1 off all rings.
+    """
     import shapely
 
     start, stop = coords[:-1], coords[1:]
@@ -494,7 +804,22 @@ def _runs(coords: np.ndarray, rings: Sequence, tolerance: float) -> list[tuple[i
 
 
 def _ring_run(ring, stretch: _Stretch, tolerance: float) -> np.ndarray:
-    """The vertices of `ring` from the start to the end of `stretch`, by the side of its middle."""
+    """The vertices of `ring` from the start to the end of `stretch`, by the side of its middle.
+
+    Parameters
+    ----------
+    ring : shapely LineString
+        Resampled lake ring.
+    stretch : _Stretch
+        Stretch of a barrier on this ring, from `mesh.linework.split_barriers`.
+    tolerance : float
+        Largest distance of a stretch end from a ring vertex, in m.
+
+    Returns
+    -------
+    np.ndarray
+        Ring vertices (k, 2) from the start to the end of the stretch.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -519,6 +844,27 @@ def _ring_run(ring, stretch: _Stretch, tolerance: float) -> np.ndarray:
 
 
 def _nearest_vertex(vertices: np.ndarray, point: np.ndarray, tolerance: float) -> int:
+    """Find the ring vertex nearest to a stretch end.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Ring vertices (n, 2), in m. Set in `mesh.linework._ring_run`.
+    point : np.ndarray
+        Stretch end (x, y), in m. From `_Stretch.end` or `_Stretch.start`.
+    tolerance : float
+        Largest distance accepted, in m.
+
+    Returns
+    -------
+    int
+        Index of the vertex.
+
+    Raises
+    ------
+    MeshError
+        When the nearest vertex is farther than `tolerance`.
+    """
     gap = np.hypot(*(vertices - point).T)
     index = int(np.argmin(gap))
     if gap[index] > tolerance:
@@ -532,7 +878,15 @@ def _nearest_vertex(vertices: np.ndarray, point: np.ndarray, tolerance: float) -
 
 @dataclass(frozen=True)
 class Resampled:
-    """The resampled families, and how many fixed edges stayed shorter than the share."""
+    """The resampled families, and how many fixed edges stayed shorter than the share.
+
+    Parameters
+    ----------
+    families : tuple[LineFamily, ...]
+        Resampled line families.
+    short_fixed_edges : int
+        Number of edges between fixed nodes shorter than the shortest segment, kept whole.
+    """
 
     families: tuple[LineFamily, ...]
     short_fixed_edges: int
@@ -554,6 +908,25 @@ def resample_families(
     nodes a line is cut into segments of equal share of the integral of ds / h, none
     shorter than `shortest_segment` of the local size, except a whole edge between two
     fixed nodes that is shorter: it is kept whole and counted.
+
+    Parameters
+    ----------
+    families : Sequence[LineFamily]
+        Line families to resample.
+    domain : shapely.geometry.Polygon
+        Area to mesh, whose outline fixes nodes. From `MeshPlan.domain` or set in `mesh.plan.plan`.
+    size_field : SizeField
+        Target cell size on the DEM grid.
+    fixed_points : np.ndarray | None, optional
+        Other fixed nodes (k, 2) in m, None for none. From `BarrierSplit.fixed_points` or set in
+        `mesh.triangle.embedded_lines`.
+    numbers : LineNumbers, optional
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    Resampled
+        Resampled families with the count of short edges.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -579,6 +952,18 @@ def resample_families(
     step = finest / numbers.samples_per_cell
 
     def size_at(xy: np.ndarray) -> np.ndarray:
+        """Sample the size field at points.
+
+        Parameters
+        ----------
+        xy : np.ndarray
+            Points (n, 2) of x and y in m.
+
+        Returns
+        -------
+        np.ndarray
+            Size at each point, in m.
+        """
         return sample(size_field, xy)
 
     short = 0
@@ -596,7 +981,20 @@ def resample_families(
 
 
 def _fixed_nodes(lines: list, domain) -> np.ndarray:
-    """Coordinates (k, 2) of the ends of the noded union of the lines and the outline."""
+    """Coordinates (k, 2) of the ends of the noded union of the lines and the outline.
+
+    Parameters
+    ----------
+    lines : list
+        Lines of all families. Set in `mesh.linework.resample_families`.
+    domain : shapely.geometry.Polygon
+        Area to mesh. From `MeshPlan.domain` or set in `mesh.plan.plan`.
+
+    Returns
+    -------
+    np.ndarray
+        Coordinates (k, 2).
+    """
     import shapely
 
     rings = polygon_rings(domain)
@@ -611,8 +1009,25 @@ def _fixed_nodes(lines: list, domain) -> np.ndarray:
 
 
 def _kinks(line, shortest: float, corner_angle: float) -> np.ndarray:
-    """The inner vertices (k, 2) of `line` that turn more than `corner_angle` and whose
-    two adjacent segments are both at least `shortest` long."""
+    """Find the inner corners of a line between long enough segments.
+
+    A kept vertex turns by more than `corner_angle` and both adjacent segments are at least
+    `shortest` long.
+
+    Parameters
+    ----------
+    line : shapely.geometry.LineString
+        Line to read. Set in `mesh.linework.resample_families`.
+    shortest : float
+        Least length of the two segments, in m. Set in `mesh.linework.resample_families`.
+    corner_angle : float
+        Least turn of a corner, in degrees. From `LineNumbers.corner_angle`.
+
+    Returns
+    -------
+    np.ndarray
+        Vertices (k, 2).
+    """
     import shapely
 
     coords = shapely.get_coordinates(line)
@@ -623,7 +1038,20 @@ def _kinks(line, shortest: float, corner_angle: float) -> np.ndarray:
 
 
 def kink_pieces(line, corner_angle: float = LineNumbers().corner_angle) -> list:
-    """`line` cut at the vertices where it turns by more than `corner_angle` degrees."""
+    """`line` cut at the vertices where it turns by more than `corner_angle` degrees.
+
+    Parameters
+    ----------
+    line : shapely.geometry.LineString
+        Line to cut. Set in `mesh.sizing.barrier_corner_terms` or `mesh.triangle.embedded_lines`.
+    corner_angle : float, optional
+        Turn above which the line is cut, in degrees. From `LineNumbers.corner_angle`.
+
+    Returns
+    -------
+    list
+        LineStrings.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -633,6 +1061,20 @@ def kink_pieces(line, corner_angle: float = LineNumbers().corner_angle) -> list:
 
 
 def _kink_indices(coords: np.ndarray, corner_angle: float) -> np.ndarray:
+    """Find the inner vertices where a line turns sharply.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Vertices (n, 2) of the line. Set in `mesh.linework._kinks` or `mesh.linework.kink_pieces`.
+    corner_angle : float
+        Turn above which a vertex is a corner, in degrees. From `LineNumbers.corner_angle`.
+
+    Returns
+    -------
+    np.ndarray
+        Indices among the inner vertices, 0 for the second vertex.
+    """
     if len(coords) < 3:
         return np.empty(0, dtype=np.int64)
     step = np.diff(coords, axis=0)
@@ -642,7 +1084,33 @@ def _kink_indices(coords: np.ndarray, corner_angle: float) -> np.ndarray:
 
 
 def _resample_line(line, nodes, tree, tol, step, size_at, cover, numbers: LineNumbers) -> tuple:
-    """One line cut at its fixed nodes, each piece resampled; returns the short piece count."""
+    """One line cut at its fixed nodes, each piece resampled; returns the short piece count.
+
+    Parameters
+    ----------
+    line : shapely.geometry.LineString
+        Line to resample. Set in `mesh.linework.resample_families`.
+    nodes : numpy.ndarray
+        Fixed nodes (k, 2), in m. Set in `mesh.linework.resample_families`.
+    tree : shapely.STRtree
+        Index of the fixed nodes. Set in `mesh.linework.resample_families`.
+    tol : float
+        Distance within which a node lies on the line, in m. From `mesh.linework.node_tolerance`.
+    step : float
+        Spacing of the size samples along the line, in m. Set in `mesh.linework.resample_families`.
+    size_at : callable
+        Target size in m at points (n, 2).
+    cover : shapely geometry
+        Domain buffered by `tol`, which the chords must stay in. Set in
+        `mesh.linework.resample_families`.
+    numbers : LineNumbers
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    tuple
+        Resampled LineString and number of pieces shorter than the shortest segment.
+    """
     from shapely.geometry import LineString
     from shapely.ops import substring
 
@@ -671,6 +1139,25 @@ def _keep_inside(line, distances: np.ndarray, xy: np.ndarray, cover, tol: float)
     the original vertex farthest from the chord is re-inserted at its arc position. Each
     pass re-inserts at least one original vertex and there are only `len(original)` of
     them, which bounds the loop.
+
+    Parameters
+    ----------
+    line : shapely.geometry.LineString
+        Original line. Set in `mesh.linework.resample_families`.
+    distances : np.ndarray
+        Distance of each new vertex along the line, in m. Set in `mesh.linework._resample_line`.
+    xy : np.ndarray
+        New vertices (n, 2), in m. Set in `mesh.linework._resample_line`.
+    cover : shapely geometry
+        Area the chords must stay in. Set in `mesh.linework.resample_families`.
+    tol : float
+        Distance along the line under which two positions are one, in m. From
+        `mesh.linework.node_tolerance`.
+
+    Returns
+    -------
+    np.ndarray
+        New vertices with the restored original ones.
     """
     import shapely
 
@@ -697,7 +1184,24 @@ def _keep_inside(line, distances: np.ndarray, xy: np.ndarray, cover, tol: float)
 
 
 def _stops(line, nodes: np.ndarray, tree, tol: float) -> list[tuple[float, np.ndarray]]:
-    """Fixed nodes on `line` as (distance along, xy), both ends included, in line order."""
+    """Fixed nodes on `line` as (distance along, xy), both ends included, in line order.
+
+    Parameters
+    ----------
+    line : shapely.geometry.LineString
+        Line to cut. Set in `mesh.linework.resample_families`.
+    nodes : np.ndarray
+        Fixed nodes (k, 2), in m. Set in `mesh.linework.resample_families`.
+    tree : shapely.STRtree
+        Index of the fixed nodes. Set in `mesh.linework.resample_families`.
+    tol : float
+        Distance within which a node lies on the line, in m. From `mesh.linework.node_tolerance`.
+
+    Returns
+    -------
+    list[tuple[float, np.ndarray]]
+        Pairs of distance along the line and point.
+    """
     import shapely
 
     length = line.length
@@ -738,7 +1242,33 @@ def positions_at_local_size(
     ring: bool,
     numbers: LineNumbers = LineNumbers(),
 ) -> tuple[list, np.ndarray, int]:
-    """New vertices strictly inside `piece`, their distances along it, and the short flag."""
+    """New vertices strictly inside `piece`, their distances along it, and the short flag.
+
+    Parameters
+    ----------
+    piece : shapely.geometry.LineString
+        Part of a line between two fixed nodes. From `mesh.voronoi_constraints._ring_piece` or set
+        in `mesh.linework._resample_line`.
+    step : float
+        Spacing of the size samples, in m. Set in `mesh.linework.resample_families` or
+        `mesh.voronoi_constraints.place_constraints`.
+    size_at : Callable[[np.ndarray], np.ndarray]
+        Target size in m at points (n, 2).
+    ring : bool
+        Whether the piece is a closed line, which keeps at least `ring_segments` segments. Set in
+        `mesh.linework._resample_line` or `mesh.voronoi_constraints._ring_seeds`.
+    numbers : LineNumbers, optional
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    points : list
+        New vertices.
+    positions : np.ndarray
+        Their distances along the piece, in m.
+    short : int
+        1 when a segment is shorter than the shortest share of the local size, else 0.
+    """
     import shapely
 
     length = piece.length
@@ -765,10 +1295,35 @@ def positions_at_local_size(
 
 
 def drop_small_holes(inputs: MeshInputs, size_at: Callable[[np.ndarray], np.ndarray]) -> MeshInputs:
-    """The inputs without the holes whose area is under the squared local size."""
+    """The inputs without the holes whose area is under the squared local size.
+
+    Parameters
+    ----------
+    inputs : MeshInputs
+        Mesh inputs. Set in `mesh.plan.plan`.
+    size_at : Callable[[np.ndarray], np.ndarray]
+        Target size in m at points (n, 2).
+
+    Returns
+    -------
+    MeshInputs
+        Inputs without the small holes, the same object when none is dropped.
+    """
     from shapely.geometry import Polygon
 
     def cleaned(polygon):
+        """Drop the small holes of one polygon.
+
+        Parameters
+        ----------
+        polygon : shapely geometry or None
+            Polygon to clean.
+
+        Returns
+        -------
+        shapely geometry or None
+            Polygon without the small holes.
+        """
         if polygon is None or polygon.geom_type != "Polygon" or not polygon.interiors:
             return polygon
         kept = []
@@ -800,6 +1355,21 @@ def clean_lines(inputs: MeshInputs, options: MeshOptions, tol: float) -> MeshInp
     line (river, contact) that runs along the other line has its stub cut back, and the end
     is snapped onto the other line, so the noded union gets one shared vertex instead of a
     gap or a sliver between the two.
+
+    Parameters
+    ----------
+    inputs : MeshInputs
+        Mesh inputs. Set in `mesh.plan.plan`.
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    tol : float
+        Cleanup tolerance in m, `cleanup` of `[mesh.lines]` times the DEM pixel size. Set in
+        `mesh.plan.plan`.
+
+    Returns
+    -------
+    MeshInputs
+        Inputs with cleaned geometries, the same object when nothing changes.
     """
     families = options.families
     lakes_on = families.lakes == "face"
@@ -838,6 +1408,20 @@ def clean_lines(inputs: MeshInputs, options: MeshOptions, tol: float) -> MeshInp
     contacts = open_lines[len(rivers) + len(barriers) :]
 
     def changed(new, old):
+        """Tell whether cleaning replaced any geometry.
+
+        Parameters
+        ----------
+        new : sequence
+            Cleaned geometries. Set in `mesh.linework.clean_lines`.
+        old : sequence
+            Geometries before cleaning.
+
+        Returns
+        -------
+        bool
+            True when one object differs.
+        """
         return any(a is not b for a, b in zip(new, old, strict=True))
 
     changes: dict[str, object] = {}
@@ -857,6 +1441,18 @@ def clean_lines(inputs: MeshInputs, options: MeshOptions, tol: float) -> MeshInp
 
 
 def _shared_vertices(geometries: Iterable) -> frozenset[tuple[float, float]]:
+    """Find the vertices that two geometries or more share.
+
+    Parameters
+    ----------
+    geometries : Iterable
+        Shapely geometries. Set in `mesh.linework.clean_lines`.
+
+    Returns
+    -------
+    frozenset[tuple[float, float]]
+        Points (x, y).
+    """
     import shapely
 
     seen: set[tuple[float, float]] = set()
@@ -869,10 +1465,37 @@ def _shared_vertices(geometries: Iterable) -> frozenset[tuple[float, float]]:
 
 
 def _merged(geometry, tol: float, pinned):
-    """`geometry` with vertices closer than `tol` m merged; ends and `pinned` points stay."""
+    """`geometry` with vertices closer than `tol` m merged; ends and `pinned` points stay.
+
+    Parameters
+    ----------
+    geometry : shapely.geometry.Polygon or LineString
+        Geometry to merge.
+    tol : float
+        Distance under which two vertices merge, in m. Set in `mesh.plan.plan`.
+    pinned : set of tuple
+        Points (x, y) that stay, from `mesh.linework._shared_vertices`.
+
+    Returns
+    -------
+    shapely geometry
+        Merged geometry, the same object when nothing changes.
+    """
     from shapely.geometry import LineString, Polygon
 
     def drop_close(coords: np.ndarray) -> np.ndarray:
+        """Drop the vertices closer than the tolerance to the last kept one.
+
+        Parameters
+        ----------
+        coords : np.ndarray
+            Vertices (n, 2), in m.
+
+        Returns
+        -------
+        np.ndarray
+            Kept vertices.
+        """
         last = len(coords) - 1
         fixed = [
             i in (0, last) or (float(x), float(y)) in pinned for i, (x, y) in enumerate(coords)
@@ -914,6 +1537,26 @@ def _ends_cleaned(
 
     An end closer than `touch` m is already connected and stays. A stub is cut when it runs over
     more than `stub_length` times `tol`.
+
+    Parameters
+    ----------
+    lines : list
+        Open lines to clean. Set in `mesh.linework.clean_lines`.
+    cuttable : list[bool]
+        Whether the stub of each line may be cut. Set in `mesh.linework.clean_lines`.
+    rings : list
+        Rings a loose end may snap on. From `grid.polygon_rings`.
+    tol : float
+        Distance under which a loose end is snapped, in m. Set in `mesh.plan.plan`.
+    touch : float
+        Distance under which an end is already connected, in m. From `mesh.linework.node_tolerance`.
+    stub_length : float
+        Least length of a cut stub, as a multiple of `tol`, from `[mesh.lines]`.
+
+    Returns
+    -------
+    list
+        Lines in the same order.
     """
     import shapely
     from shapely.geometry import LineString, Point
@@ -980,7 +1623,24 @@ def _ends_cleaned(
 def smooth_catchment(
     inputs: MeshInputs, options: MeshOptions, pixel: float, outlet=None
 ) -> MeshInputs:
-    """The inputs with the staircase of the catchment outline smoothed where the mesh follows it."""
+    """The inputs with the staircase of the catchment outline smoothed where the mesh follows it.
+
+    Parameters
+    ----------
+    inputs : MeshInputs
+        Mesh inputs, prepared by `mesh.plan.prepare_inputs`. Set in `mesh.plan.plan`.
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    pixel : float
+        DEM pixel size in m, from `mesh.inputs.pixel_size`.
+    outlet : shapely.geometry.Point, optional
+        Declared outlet, where the outline stays, from `pipeline.mesh.mesh_inputs`.
+
+    Returns
+    -------
+    MeshInputs
+        Inputs with the smoothed catchment and domain.
+    """
     import shapely
 
     catchment = inputs.catchment
@@ -1034,6 +1694,25 @@ def smooth_polygon(
     """`polygon` with the staircase of its rings smoothed, or None when that leaves it invalid.
 
     A corner within `cleanup` pixels of one of the `touching` lines stays.
+
+    Parameters
+    ----------
+    polygon : shapely.geometry.Polygon
+        Outline on the DEM staircase. From `MeshInputs.catchment` or set in
+        `mesh.linework.smooth_catchment`.
+    pixel : float
+        DEM pixel size in m. From `mesh.inputs.pixel_size`.
+    touching : Sequence, optional
+        Geometries whose contact with the outline stays. Set in `mesh.linework.smooth_catchment`.
+    cleanup : float, optional
+        Distance within which a corner touches them, in DEM pixels. From `LineNumbers.cleanup`.
+    outline : OutlineNumbers, optional
+        Smoothing numbers, from `[mesh.outline]`.
+
+    Returns
+    -------
+    shapely.geometry.Polygon or None
+        Smoothed polygon, the input when nothing changes, None when invalid.
     """
     import shapely
     from shapely.geometry import Polygon
@@ -1059,6 +1738,18 @@ def smooth_polygon(
 
 
 def _lines_of(geometry) -> list:
+    """List the lines of a geometry, the boundary for a polygon.
+
+    Parameters
+    ----------
+    geometry : shapely geometry
+        Geometry to open. Set in `mesh.linework.smooth_catchment`.
+
+    Returns
+    -------
+    list
+        Non-empty LineStrings.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -1074,6 +1765,27 @@ def _lines_of(geometry) -> list:
 def _smoothed_ring(
     coords: np.ndarray, pixel: float, touching, tol: float, outline: OutlineNumbers
 ) -> np.ndarray | None:
+    """Smooth the staircase corners of one ring.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Vertices (n, 2) of the closed ring, the first repeated at the end. Set in
+        `mesh.linework.smooth_polygon`.
+    pixel : float
+        DEM pixel size in m. From `mesh.inputs.pixel_size`.
+    touching : shapely geometry or None
+        Lines whose contact with the ring stays. Set in `mesh.linework.smooth_polygon`.
+    tol : float
+        Distance within which a corner touches them, in m. Set in `mesh.linework.smooth_polygon`.
+    outline : OutlineNumbers
+        Smoothing numbers, from `[mesh.outline]`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Smoothed vertices, None when nothing is smoothed.
+    """
     points = coords[:-1]
     points = points[np.hypot(*(points - np.roll(points, 1, axis=0)).T) > 0.0]
     if len(points) < 4:
@@ -1088,6 +1800,24 @@ def _smoothed_ring(
 
 
 def _with_contacts(points: np.ndarray, touching, tol: float) -> tuple[np.ndarray, np.ndarray]:
+    """Insert the contact points into a ring and mark the pinned corners.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Ring vertices (n, 2), in m, without a repeated end. Set in `mesh.linework._smoothed_ring`.
+    touching : shapely geometry or None
+        Lines that touch the ring. Set in `mesh.linework.smooth_polygon`.
+    tol : float
+        Distance within which a point touches them, in m. Set in `mesh.linework.smooth_polygon`.
+
+    Returns
+    -------
+    points : np.ndarray
+        Vertices with the inserted contacts.
+    pinned : np.ndarray
+        Boolean per vertex.
+    """
     import shapely
     from shapely.geometry import LineString
 
@@ -1124,7 +1854,20 @@ def _with_contacts(points: np.ndarray, touching, tol: float) -> tuple[np.ndarray
 
 
 def _step_corners(points: np.ndarray, longest: float) -> np.ndarray:
-    """Whether each corner of a ring is beside an edge of at most `longest` m."""
+    """Whether each corner of a ring is beside an edge of at most `longest` m.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Ring vertices (n, 2), in m. Set in `mesh.linework._smoothed_ring`.
+    longest : float
+        Longest edge of a staircase step, in m. Set in `mesh.linework._smoothed_ring`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean per corner.
+    """
     before = np.hypot(*(points - np.roll(points, 1, axis=0)).T)
     after = np.hypot(*(np.roll(points, -1, axis=0) - points).T)
     return np.minimum(before, after) <= longest * (1.0 + 1.0e-9)
@@ -1133,6 +1876,25 @@ def _step_corners(points: np.ndarray, longest: float) -> np.ndarray:
 def _cut_corners(
     points: np.ndarray, free: np.ndarray, distance: float
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Cut each free corner into two points.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Ring vertices (n, 2), in m. Set in `mesh.linework._smoothed_ring`.
+    free : np.ndarray
+        Boolean per vertex, True where the corner is cut. Set in `mesh.linework._smoothed_ring`.
+    distance : float
+        Length cut along each edge, in m, at most half the edge. Set in
+        `mesh.linework._smoothed_ring`.
+
+    Returns
+    -------
+    points : np.ndarray
+        New ring vertices.
+    anchors : np.ndarray
+        Indices of the vertices that were not cut.
+    """
     back = np.roll(points, 1, axis=0) - points
     ahead = np.roll(points, -1, axis=0) - points
     back_len = np.hypot(*back.T)
@@ -1150,9 +1912,37 @@ def _cut_corners(
 
 
 def _simplified(cut: np.ndarray, anchors: np.ndarray, tolerance: float) -> np.ndarray:
+    """Simplify a cut ring between its anchors.
+
+    Parameters
+    ----------
+    cut : np.ndarray
+        Ring vertices (n, 2) after the corner cut, in m. From `mesh.linework._cut_corners`.
+    anchors : np.ndarray
+        Indices of the vertices that stay. From `mesh.linework._cut_corners`.
+    tolerance : float
+        Simplification distance, in m. Set in `mesh.linework._smoothed_ring`.
+
+    Returns
+    -------
+    np.ndarray
+        Closed ring, its first vertex repeated.
+    """
     import shapely
 
     def one(line: np.ndarray) -> np.ndarray:
+        """Simplify one open stretch of the ring.
+
+        Parameters
+        ----------
+        line : np.ndarray
+            Vertices (n, 2), in m. Set in `mesh.linework._simplified`.
+
+        Returns
+        -------
+        np.ndarray
+            Simplified vertices without repeats.
+        """
         if len(line) > 2:
             line = shapely.get_coordinates(
                 shapely.simplify(shapely.linestrings(line), tolerance, preserve_topology=True)

@@ -37,7 +37,18 @@ MIN_UNIX_MS = 1e11
 
 
 def naive_utc(series):
-    """Parse dates, convert a zone-aware stamp to UTC, drop the zone."""
+    """Parse dates, convert a zone-aware stamp to UTC, drop the zone.
+
+    Parameters
+    ----------
+    series : pandas.Series
+        Dates to parse, a value that is no date becomes NaT.
+
+    Returns
+    -------
+    pandas.Series
+        Naive datetimes in UTC.
+    """
     import pandas as pd
 
     return pd.to_datetime(series, errors="coerce", utc=True).dt.tz_localize(None)
@@ -47,6 +58,21 @@ def parse_datetime_column(series):
     """Parse a column of ISO strings, days written YYYYMMDD, or Unix milliseconds.
 
     Another number (a year, seconds, a spreadsheet day) has no certain reading: refused.
+
+    Parameters
+    ----------
+    series : pandas.Series
+        Date column of a table. A number of at least `MIN_UNIX_MS` is in ms since 1970.
+
+    Returns
+    -------
+    pandas.Series
+        Naive datetimes in UTC.
+
+    Raises
+    ------
+    DataError
+        When a number is neither a YYYYMMDD day nor Unix milliseconds.
     """
     import pandas as pd
 
@@ -69,7 +95,18 @@ def parse_datetime_column(series):
 
 
 def mask_wgs84(request: Request):
-    """The mask of the request as a WGS84 polygon, or None."""
+    """The mask of the request as a WGS84 polygon, or None.
+
+    Parameters
+    ----------
+    request : Request
+        Request of the source, whose mask is in its CRS.
+
+    Returns
+    -------
+    shapely geometry
+        Mask in WGS 84, or None.
+    """
     if request.mask is None:
         return None
     if request.crs in (None, WGS84):
@@ -83,7 +120,21 @@ def mask_wgs84(request: Request):
 
 
 def _inside(records: list[Record], geometry) -> set[str]:
-    """The ids of the stations whose location touches the polygon."""
+    """The ids of the stations whose location touches the polygon.
+
+    Parameters
+    ----------
+    records : list[Record]
+        Series of the stations. One without location is not counted. Set in
+        `data.chronicles.read_chronicles` or `data.stations._stations`.
+    geometry : shapely geometry
+        Mask in WGS 84, from `data.chronicles.mask_wgs84`.
+
+    Returns
+    -------
+    set[str]
+        Ids of the stations inside the mask or on its boundary.
+    """
     from pyproj import Transformer
     from shapely.geometry import Point
 
@@ -120,6 +171,40 @@ def apply_mask(
     holds for the files of an observation variable, which the user listed. A search over
     an extent (Hub'Eau) only finds candidates, so it warns and answers empty, as does an
     optional file source (the sea level, refused later if a boundary needs it).
+
+    Parameters
+    ----------
+    records : list[Record]
+        Series of the stations, one without location is kept. Set in
+        `data.chronicles.read_chronicles` or `data.stations._stations`.
+    geometry : shapely geometry
+        Mask in WGS 84, None for no mask, from `data.chronicles.mask_wgs84`.
+    keep_all : bool
+        Keep every station, for named or nearest ones. Set in `data.chronicles.read_chronicles` or
+        `data.stations._stations`.
+    refuse_empty : bool
+        Refuse when no station is left.
+    variable : str
+        Variable being read, for the messages.
+    name : str
+        Name of the source, for the messages.
+    mask : str
+        Name of the mask, for the messages. Set in `data.chronicles.read_chronicles` or
+        `data.stations._stations`.
+
+    Returns
+    -------
+    kept : list[Record]
+        Series of the stations kept.
+    dropped : list[str]
+        One line per station left out.
+    warnings : list[str]
+        Messages about the stations left out.
+
+    Raises
+    ------
+    DataError
+        When no station is left and `refuse_empty` is set.
     """
     if geometry is None or keep_all:
         return records, [], []
@@ -141,7 +226,21 @@ def apply_mask(
 
 @dataclass(frozen=True)
 class Place:
-    """A station of a location file."""
+    """A station of a location file.
+
+    Parameters
+    ----------
+    id : str
+        Id of the station.
+    x : float
+        First coordinate, in the units of `crs`.
+    y : float
+        Second coordinate, in the units of `crs`.
+    crs : str
+        CRS of the coordinates.
+    meta : dict
+        Other filled columns of the location file.
+    """
 
     id: str
     x: float
@@ -151,12 +250,35 @@ class Place:
 
 
 def parse_chronicle_name(name: str) -> dict[str, str] | None:
-    """Split `<type>_<source>_<id>_<start>_<end>_<step>.<ext>`, or None."""
+    """Split `<type>_<source>_<id>_<start>_<end>_<step>.<ext>`, or None.
+
+    Parameters
+    ----------
+    name : str
+        File name of a chronicle.
+
+    Returns
+    -------
+    dict[str, str] | None
+        Parts `type`, `source`, `id`, `start`, `end`, `freq` and `ext`, or None.
+    """
     found = CHRONICLE_NAME.match(name)
     return found.groupdict() if found else None
 
 
 def _prefixes(variable: str) -> list[str]:
+    """Give the file prefixes of a variable.
+
+    Parameters
+    ----------
+    variable : str
+        Name of the variable.
+
+    Returns
+    -------
+    list[str]
+        The name, then its alias of `data.cache.FILE_PREFIX` if any.
+    """
     alias = cache.FILE_PREFIX.get(variable)
     return [variable, alias] if alias and alias != variable else [variable]
 
@@ -167,6 +289,24 @@ def _location_file(folder: Path, variable: str) -> Path:
     `<variable>_file_LOC.*` or `<variable>_custom_LOC.*`, else the only `*_file_LOC.*` or
     `*_custom_LOC.*` of the folder, else its only `*_LOC.*`. The chronicles then start as
     the location file does, so a folder keeps the prefix its author gave it.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the chronicles. Set in `data.chronicles.read_chronicles` or
+        `data.lock.data_user_files.add`.
+    variable : str
+        Name of the variable.
+
+    Returns
+    -------
+    Path
+        Path of the location file.
+
+    Raises
+    ------
+    NotFoundError
+        When the folder has no location file that can be chosen.
     """
     extensions = ("csv", "shp", "gpkg", "geojson")
     for prefix in _prefixes(variable):
@@ -191,7 +331,18 @@ def _location_file(folder: Path, variable: str) -> Path:
 
 
 def _loc_prefix(loc_file: Path) -> str | None:
-    """The prefix before `_file_LOC` or `_custom_LOC` in a location file name, or None."""
+    """The prefix before `_file_LOC` or `_custom_LOC` in a location file name, or None.
+
+    Parameters
+    ----------
+    loc_file : Path
+        Location file, from `data.chronicles._location_file`.
+
+    Returns
+    -------
+    str | None
+        Prefix, or None.
+    """
     stem = loc_file.stem
     for tail in ("_file_LOC", "_custom_LOC"):
         if stem.endswith(tail):
@@ -200,13 +351,38 @@ def _loc_prefix(loc_file: Path) -> str | None:
 
 
 def _location_parts(loc_file: Path) -> tuple[Path, ...]:
+    """Give the files that make up a location file.
+
+    Parameters
+    ----------
+    loc_file : Path
+        Location file, from `data.chronicles._location_file`.
+
+    Returns
+    -------
+    tuple[Path, ...]
+        The file, or the existing parts of a shapefile.
+    """
     if loc_file.suffix != ".shp":
         return (loc_file,)
     return tuple(p for p in (loc_file.with_suffix(e) for e in SHAPEFILE_PARTS) if p.is_file())
 
 
 def files_beside(path: Path, variable: str) -> tuple[Path, ...]:
-    """The location file a single chronicle is read with, empty for any other file."""
+    """The location file a single chronicle is read with, empty for any other file.
+
+    Parameters
+    ----------
+    path : Path
+        File read alone or as a chronicle. Set in `data.lock.data_user_files.add`.
+    variable : str
+        Name of the variable.
+
+    Returns
+    -------
+    tuple[Path, ...]
+        Files of the location file.
+    """
     if path.suffix.lower() != ".csv":
         return ()
     try:
@@ -216,7 +392,25 @@ def files_beside(path: Path, variable: str) -> tuple[Path, ...]:
 
 
 def read_places(loc_file: Path, spec: FileOptions) -> list[Place]:
-    """The stations of a location file. A vector file gives its geometry and its own CRS."""
+    """The stations of a location file. A vector file gives its geometry and its own CRS.
+
+    Parameters
+    ----------
+    loc_file : Path
+        CSV or vector location file, from `data.chronicles._location_file`.
+    spec : FileOptions
+        Column names and default CRS, from `[data.<variable>]`.
+
+    Returns
+    -------
+    list[Place]
+        One place per row, in WGS 84 when the file gives no CRS.
+
+    Raises
+    ------
+    DataError
+        When a wanted column is missing.
+    """
     import pandas as pd
 
     vector = loc_file.suffix.lower() in (".shp", ".gpkg", ".geojson")
@@ -260,6 +454,18 @@ def check_places(places: list[Place], variable: str) -> None:
 
     A location file without a CRS is read in WGS 84, so metres would pass for degrees and the
     station would leave the mask without the reason.
+
+    Parameters
+    ----------
+    places : list[Place]
+        Stations of the location file, from `data.chronicles.read_places`.
+    variable : str
+        Name of the variable, for the messages.
+
+    Raises
+    ------
+    DataError
+        When a CRS cannot be read, or a geographic CRS gets coordinates that are not degrees.
     """
     from pyproj import CRS
     from pyproj.exceptions import CRSError
@@ -282,6 +488,23 @@ def check_places(places: list[Place], variable: str) -> None:
 
 
 def _chronicle_heads(variable: str, station_id: str, extra_prefix: str | None = None) -> list[str]:
+    """List the starts a chronicle name of a station may have.
+
+    Parameters
+    ----------
+    variable : str
+        Name of the variable.
+    station_id : str
+        Id of the station. Set in `data.chronicles.find_chronicle` or
+        `data.chronicles.read_chronicles`.
+    extra_prefix : str | None, optional
+        Prefix of the location file, from `data.chronicles._loc_prefix`.
+
+    Returns
+    -------
+    list[str]
+        Every `<prefix>_<file or custom>_<id>`.
+    """
     tokens = dict.fromkeys((cache.file_token(station_id), station_id))
     prefixes = list(
         dict.fromkeys((*_prefixes(variable), *([extra_prefix] if extra_prefix else ())))
@@ -295,6 +518,20 @@ def _chronicle_heads(variable: str, station_id: str, extra_prefix: str | None = 
 
 
 def _is_chronicle_of(name: str, heads: list[str]) -> bool:
+    """Tell whether a file name is a chronicle of a station.
+
+    Parameters
+    ----------
+    name : str
+        File name. Set in `data.chronicles.find_chronicle`.
+    heads : list[str]
+        Starts allowed for the station, from `data.chronicles._chronicle_heads`.
+
+    Returns
+    -------
+    bool
+        True when a head is followed by an allowed tail.
+    """
     return any(
         name.startswith(head) and CHRONICLE_TAIL.fullmatch(name[len(head) :]) is not None
         for head in heads
@@ -302,7 +539,22 @@ def _is_chronicle_of(name: str, heads: list[str]) -> bool:
 
 
 def _covers(name: str, period: tuple[datetime, datetime], *, exactly: bool = False) -> bool:
-    """Whether a chronicle named <start>_<end> holds every day of `period`, or just them."""
+    """Whether a chronicle named <start>_<end> holds every day of `period`, or just them.
+
+    Parameters
+    ----------
+    name : str
+        File name of a chronicle. Set in `data.chronicles.find_chronicle`.
+    period : tuple[datetime, datetime]
+        First and last instant of the run. Set in `data.chronicles.read_chronicles`.
+    exactly : bool, optional
+        Ask for the same two days, not only a superset.
+
+    Returns
+    -------
+    bool
+        False when the name carries no dates.
+    """
     parsed = parse_chronicle_name(name)
     if parsed is None:
         return False
@@ -314,7 +566,20 @@ def _covers(name: str, period: tuple[datetime, datetime], *, exactly: bool = Fal
 
 
 def _first_step(chronicle: Path, col_datetime: str):
-    """The spacing of the first dates of a chronicle, None when it has fewer than two."""
+    """The spacing of the first dates of a chronicle, None when it has fewer than two.
+
+    Parameters
+    ----------
+    chronicle : Path
+        CSV file of a chronicle. Set in `data.chronicles._finest`.
+    col_datetime : str
+        Name of its date column. From `FileOptions.date_column`.
+
+    Returns
+    -------
+    pandas.Timedelta
+        Smallest step between its first three dates, or None.
+    """
     import pandas as pd
 
     head = pd.read_csv(chronicle, usecols=[col_datetime], nrows=3)
@@ -323,7 +588,20 @@ def _first_step(chronicle: Path, col_datetime: str):
 
 
 def _finest(chronicles: list[Path], col_datetime: str) -> list[Path]:
-    """The one chronicle with the finest step when all have the same dates, else all of them."""
+    """The one chronicle with the finest step when all have the same dates, else all of them.
+
+    Parameters
+    ----------
+    chronicles : list[Path]
+        Candidate chronicles of one station. Set in `data.chronicles.find_chronicle`.
+    col_datetime : str
+        Name of their date column. From `FileOptions.date_column`.
+
+    Returns
+    -------
+    list[Path]
+        The finest one alone, or all of them.
+    """
     parsed = [parse_chronicle_name(c.name) for c in chronicles]
     if any(p is None for p in parsed) or len({(p["start"], p["end"]) for p in parsed}) != 1:
         return chronicles
@@ -350,6 +628,34 @@ def find_chronicle(
     name says it covers the whole `period` is read, then the one with exactly the dates
     of the period, then the finest step among the same dates. Any other tie is refused
     rather than picked by name order.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the chronicles. Set in `data.chronicles.read_chronicles`.
+    variable : str
+        Name of the variable.
+    station_id : str
+        Id of the station. Set in `data.chronicles.read_chronicles`.
+    known_ids : list[str], optional
+        Ids of all the stations, from `data.chronicles.read_places`.
+    period : tuple[datetime, datetime] | None, optional
+        First and last instant of the run, None when it has no period. Set in
+        `data.chronicles.read_chronicles`.
+    date_column : str, optional
+        Name of the date column of a chronicle. From `FileOptions.date_column`.
+    extra_prefix : str | None, optional
+        Prefix of the location file, from `data.chronicles._loc_prefix`.
+
+    Returns
+    -------
+    Path | None
+        Path of the chronicle, or None.
+
+    Raises
+    ------
+    DataError
+        When several chronicles remain and nothing tells which one to read.
     """
     heads = _chronicle_heads(variable, station_id, extra_prefix)
     token = cache.file_token(station_id)
@@ -386,7 +692,25 @@ def find_chronicle(
 
 
 def _read_chronicle_csv(path: Path, spec: FileOptions):
-    """A chronicle as a frame with `datetime` (naive UTC) and `value` columns."""
+    """A chronicle as a frame with `datetime` (naive UTC) and `value` columns.
+
+    Parameters
+    ----------
+    path : Path
+        CSV file of a chronicle. Set in `data.chronicles.read_chronicles`.
+    spec : FileOptions
+        Names of the date and value columns, from `[data.<variable>]`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Chronicle, a value that is no number becomes NaN.
+
+    Raises
+    ------
+    DataError
+        When a column is missing or a date cannot be read.
+    """
     import pandas as pd
 
     df = pd.read_csv(path)
@@ -414,6 +738,27 @@ def _station_unit(place: Place, written: str | None, default: str | None, notes:
     """The unit of a station: the one of its location file, else the `written` one of the entry.
 
     The two must agree. With neither, `default` with a note, else a refusal.
+
+    Parameters
+    ----------
+    place : Place
+        Station, from `data.chronicles.read_places`.
+    written : str | None
+        Unit of the entry `[data.<variable>]`, None when it gives none. From `FileOptions.unit`.
+    default : str | None
+        Unit assumed when neither gives one, None to refuse.
+    notes : list[str]
+        List that receives a note when `default` is used. Set in `data.chronicles.read_chronicles`.
+
+    Returns
+    -------
+    str
+        Unit of the values of the station.
+
+    Raises
+    ------
+    DataError
+        When the two units differ, or none is known and `default` is None.
     """
     unit = str(place.meta.get("unit") or "").strip()
     if unit and written and unit != written:
@@ -457,6 +802,41 @@ def read_chronicles(
     `refuse_empty` follow `apply_mask`. A station with no unit is read in `unit` of the
     entry, else in `default_unit` (the climate files pass the internal unit), else refused.
     A location file that says another unit than the entry is refused.
+
+    Parameters
+    ----------
+    spec : FileOptions
+        Path, stations, columns, unit and mask of the source, from `[data.<variable>]`.
+    request : Request
+        Mask, CRS and period asked.
+    call : Call
+        Its root resolves a relative path.
+    variable : str
+        Name of the variable, used in the file names.
+    unit : str
+        Unit the values are converted to.
+    record_variable : str | None, optional
+        Variable written in the records, None for `variable`.
+    clamp : tuple[int, int] | None, optional
+        Lower and upper integers of a flow code, which is then not converted.
+    expand_constants : bool, optional
+        Turn a one-row chronicle into a daily series over the period.
+    default_unit : str | None, optional
+        Unit of a station that gives none.
+    refuse_empty : bool, optional
+        Refuse when no station is left inside the mask.
+
+    Returns
+    -------
+    Loaded
+        Series of the stations kept, the files read, the dropped lines and the warnings.
+
+    Raises
+    ------
+    DataError
+        When the path, a station, a column, a unit or a CRS is refused.
+    NotFoundError
+        When the path or the location file is missing.
     """
     import pandas as pd
 
@@ -547,7 +927,27 @@ def read_chronicles(
 
 
 def _station_of_file(chronicle: Path, places: list[Place], variable: str) -> Place:
-    """The one station a named chronicle belongs to."""
+    """The one station a named chronicle belongs to.
+
+    Parameters
+    ----------
+    chronicle : Path
+        CSV file named as the path of the source. Set in `data.chronicles.read_chronicles`.
+    places : list[Place]
+        Stations still selected, from `data.chronicles.read_places`.
+    variable : str
+        Name of the variable, for the messages.
+
+    Returns
+    -------
+    Place
+        The single station.
+
+    Raises
+    ------
+    DataError
+        When several stations are selected, or the file is named for another one.
+    """
     if len(places) != 1:
         ids = ", ".join(p.id for p in places[:10]) or "none"
         raise DataError(

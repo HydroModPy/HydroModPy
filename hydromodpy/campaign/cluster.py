@@ -38,6 +38,33 @@ def script(
 
     `overlay` and `set` are the ones `project` was read with, so each task reads the same project,
     and `data_root` is the data cache of the tasks when it is not the folder of the project.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites], from `config.load.load`.
+    file : str, optional
+        Name of the project file the tasks read.
+    time : str, optional
+        Time limit of a task, as Slurm reads it.
+    partition : str | None, optional
+        Slurm partition, None for the default one.
+    cpus : int, optional
+        CPUs of each task.
+    memory : str, optional
+        Memory of each task, such as "8 GB".
+    data_root : Path | None, optional
+        Data cache of the tasks, None when it is the folder of the project. Set in
+        `api.verbs.campaign`.
+    overlay : Sequence[str], optional
+        Overlay files the project was read with.
+    set : Sequence[str], optional
+        `--set` assignments the project was read with.
+
+    Returns
+    -------
+    str
+        Text of `campaign.slurm`.
     """
     campaign = campaign_of(project, Call.local(project.root))
     asked = {
@@ -65,7 +92,27 @@ def script(
 
 
 def one(project: ProjectBase, index: int, call: Call | None = None) -> dict:
-    """Play the case `index` in this process and give its record: one task of the array."""
+    """Play the case `index` in this process and give its record: one task of the array.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites]. From `api.verbs.project_of`.
+    index : int
+        Index of the case, from 0, the task number of the Slurm array.
+    call : Call | None, optional
+        Call of the run, None to let `config.schema.ProjectBase.call` build one.
+
+    Returns
+    -------
+    dict
+        Record of the case.
+
+    Raises
+    ------
+    UsageError
+        When there is no case of this index.
+    """
     campaign = campaign_of(project, project.call(call))
     last = len(campaign.jobs) - 1
     if not 0 <= index <= last:
@@ -79,6 +126,18 @@ def collect(project: ProjectBase, call: Call | None = None):
     """The result table of what the tasks left.
 
     A case that did not end is `pending`, and so is one played before the project changed.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites]. From `api.verbs.project_of`.
+    call : Call | None, optional
+        Call of the run, None to let `config.schema.ProjectBase.call` build one.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Result table of the campaign, also written in `campaigns/`.
     """
     campaign = campaign_of(project, project.call(call))
     records = {job.name: record_of(job) for job in campaign.jobs}

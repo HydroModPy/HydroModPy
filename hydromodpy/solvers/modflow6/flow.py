@@ -108,7 +108,24 @@ BOUNDARY_TYPES = BOUNDARY_PACKAGES
 
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
-    """Write the simulation of a Model, after the runs its start state needs."""
+    """Write the simulation of a Model, after the runs its start state needs.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+    call : Call
+        Bounds and observers of the run.
+    upstream : tuple, optional
+        Not read, a flow follows no other solve.
+
+    Returns
+    -------
+    Sim
+        Run with its input files written in its folder.
+    """
     with work_folder(call, MODEL_NAME) as folder:
         sim = assemble(model, options, call, folder, MODEL_NAME)
         set_start_state(sim)
@@ -126,6 +143,23 @@ def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None
     (`solvers/forcing.py`); what it set is recorded in `applied_forcing.npz` of the work
     folder and `sim.applied_forcing` gives its path. The runs that find a steady or a cyclic
     start state are played without the function.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run, with its flopy simulation in `native`.
+    on_step : Callable[[StepView], object] | None, optional
+        Function that sees the head of each time step, or with the mf6 program the saved heads after
+        the run.
+    keep : frozenset[str] | None, optional
+        Names of the flows to read, None for all, the heads are always read.
+    forcing : Callable | None, optional
+        Function that sets the forcings of each step, see `solvers/forcing.py`.
+
+    Returns
+    -------
+    Sim
+        Same Sim with the mean flows of each period in `native`.
     """
     native, options, folder = sim.native, sim.options, sim.folder
     if not native["written"]:
@@ -178,7 +212,20 @@ rerun = rerun_file.rerun
 
 
 def shown(steps: Iterator[out.Step], on_step) -> Iterator[out.Step]:
-    """The same steps, each one shown to `on_step` when its head is there."""
+    """The same steps, each one shown to `on_step` when its head is there.
+
+    Parameters
+    ----------
+    steps : Iterator[out.Step]
+        Time steps of the run, as MODFLOW 6 plays them. Set in `solvers.modflow6.flow.run`.
+    on_step : Callable[[StepView], object]
+        Function that sees each step with a head.
+
+    Yields
+    ------
+    out.Step
+        The same steps, unchanged.
+    """
     for number, step in enumerate(steps):
         if step.head is not None:
             head = mask_sentinels(step.head)  # a dry cell reads NaN, as in the store
@@ -202,6 +249,16 @@ def refuse_a_short_run(sim: Sim) -> None:
     The mf6 program marks the end of the simulation when it starts the last step. If the
     adaptive time step then cuts this step, the program stops after the first piece and says
     that all went well. The loop on libmf6 goes to the end.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Raises
+    ------
+    SolverError
+        When the last step ends before the last period (E401).
     """
     reached, asked = sim.native["means"].step_ends[-1], lengths(sim.model.time).sum()
     if reached < asked * (1.0 - out.SAME_TIME):

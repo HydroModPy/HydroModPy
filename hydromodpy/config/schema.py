@@ -34,7 +34,17 @@ from .sites import SitesOptions
 
 @dataclass(frozen=True)
 class Document:
-    """The tables of a project once its files are laid over one another, and who wrote each key."""
+    """The tables of a project once its files are laid over one another, and who wrote each key.
+
+    Parameters
+    ----------
+    root : Path
+        Folder of the project file, every relative path is read from it.
+    values : Mapping[str, Any]
+        Tables of the project, once its files are laid over one another.
+    origins : Mapping[tuple[str, ...], str]
+        File, overlay or `--set` that wrote each key, by the path of the key.
+    """
 
     root: Path  # the folder of the project file, every relative path is read from it
     values: Mapping[str, Any]
@@ -48,7 +58,18 @@ class ProjectBase(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """A [solver] table that names no solver sets the options of the default one."""
+        """A [solver] table that names no solver sets the options of the default one.
+
+        Parameters
+        ----------
+        value : Any
+            Raw value of a project, as written before validation.
+
+        Returns
+        -------
+        Any
+            The value, with `DEFAULT_SOLVER` named in a [solver] table that names no solver.
+        """
         if isinstance(value, dict) and isinstance(value.get("solver"), dict):
             return value | {"solver": {"name": DEFAULT_SOLVER} | value["solver"]}
         return value
@@ -59,7 +80,18 @@ class ProjectBase(Options):
         return self._document
 
     def placed(self, document: Document) -> ProjectBase:
-        """This project, which was read from `document`."""
+        """This project, which was read from `document`.
+
+        Parameters
+        ----------
+        document : Document
+            Tables and folder the project was read from.
+
+        Returns
+        -------
+        ProjectBase
+            This same project, which now holds `document`.
+        """
         self._document = document
         return self
 
@@ -73,6 +105,19 @@ class ProjectBase(Options):
 
         [data] folder is read here and nowhere else. A call that names another data root than the
         project folder keeps it, so `--data-root` wins. `show` adds the display of `screen.py`.
+
+        Parameters
+        ----------
+        given : Call | None, optional
+            Call to start from, None for a local call on `ProjectBase.root`.
+        show : bool, optional
+            Add the terminal display when the call has no listener.
+
+        Returns
+        -------
+        Call
+            The call, whose data root is [data] `folder` when that key is set and no other data root
+            was named.
         """
         call = given or Call.local(self.root)
         if show and not call.listeners:
@@ -104,7 +149,13 @@ SECTIONS = {
 
 @cache
 def project_class() -> type[ProjectBase]:
-    """The class of a whole project."""
+    """The class of a whole project.
+
+    Returns
+    -------
+    type[ProjectBase]
+        Pydantic class with one field per section of a project file.
+    """
     flow = known_solvers()[DEFAULT_SOLVER].Options
     # each section: what it holds, and what makes it when a file leaves it out
     classes = {
@@ -137,11 +188,31 @@ class _ProjectSchema(GenerateJsonSchema):
     """A table that leaves out the key saying its kind may fit several classes, so any of them does."""
 
     def tagged_union_schema(self, schema: Any) -> dict:
+        """Write a tagged union with `anyOf` in place of `oneOf`.
+
+        A table that leaves out the key saying its kind may fit several classes.
+
+        Parameters
+        ----------
+        schema : Any
+            Core schema of the tagged union, from Pydantic.
+
+        Returns
+        -------
+        dict
+            JSON schema of the union.
+        """
         written = super().tagged_union_schema(schema)
         written["anyOf"] = written.pop("oneOf")
         return written
 
 
 def json_schema() -> dict:
-    """The JSON schema of a project file, its short forms and its texts with a unit included."""
+    """The JSON schema of a project file, its short forms and its texts with a unit included.
+
+    Returns
+    -------
+    dict
+        JSON schema of the class of `config.schema.project_class`.
+    """
     return project_class().model_json_schema(schema_generator=_ProjectSchema)

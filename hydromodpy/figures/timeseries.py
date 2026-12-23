@@ -63,7 +63,27 @@ correlation, spread and mean (Gupta et al. 2009), and the error on the total vol
 
 
 def time_bounds_of(run: Run) -> tuple[np.ndarray, np.ndarray, bool]:
-    """The start and end of every saved step in seconds since 1970, and whether the run is dated."""
+    """The start and end of every saved step in seconds since 1970, and whether the run is dated.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `time_bounds` are read.
+
+    Returns
+    -------
+    starts : np.ndarray
+        Start of each saved step, in s since 1970.
+    ends : np.ndarray
+        End of each saved step, in s since 1970.
+    dated : bool
+        True when the run has dates.
+
+    Raises
+    ------
+    DisplayError
+        When the run saved no period.
+    """
     data = run.dataset()
     if "time_bounds" not in data:
         raise DisplayError(f"{run.name} saved no period, it has no time bounds", code="E700")
@@ -75,19 +95,58 @@ def time_bounds_of(run: Run) -> tuple[np.ndarray, np.ndarray, bool]:
 
 
 def on_axis(starts: np.ndarray, ends: np.ndarray, dated: bool) -> tuple[np.ndarray, np.ndarray]:
-    """The time axis of a figure: dates for a dated run, days since its start otherwise."""
+    """The time axis of a figure: dates for a dated run, days since its start otherwise.
+
+    Parameters
+    ----------
+    starts : np.ndarray
+        Start of each step, in s since 1970, from `figures.timeseries.time_bounds_of`.
+    ends : np.ndarray
+        End of each step, in s since 1970, from `figures.timeseries.time_bounds_of`.
+    dated : bool
+        True when the run has dates, from `figures.timeseries.time_bounds_of`.
+
+    Returns
+    -------
+    start : np.ndarray
+        Start of each step, as dates, or as days since the start of a run without dates.
+    end : np.ndarray
+        End of each step, as dates, or as days since the start of a run without dates.
+    """
     if dated:
         return starts.astype("datetime64[s]"), ends.astype("datetime64[s]")
     return (starts - starts[0]) / DAY_S, (ends - starts[0]) / DAY_S
 
 
 def middle_of(table: pd.DataFrame) -> np.ndarray:
-    """The middle of each period of a table, where a point value is drawn."""
+    """The middle of each period of a table, where a point value is drawn.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Table with the columns `start` and `end` of each period.
+
+    Returns
+    -------
+    np.ndarray
+        Middle of each period.
+    """
     return table["start"] + (table["end"] - table["start"]) / 2
 
 
 def value_columns(table: pd.DataFrame) -> list[str]:
-    """The columns of a table that hold a simulated series, one per station."""
+    """The columns of a table that hold a simulated series, one per station.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Table of series, from `figures.timeseries.series_table`.
+
+    Returns
+    -------
+    list[str]
+        Names of the simulated columns, one per station.
+    """
     return [
         name
         for name in table.columns
@@ -99,6 +158,26 @@ def checked_period(run: Run, period: Any) -> Any:
     """The `period` option of a figure, checked: two days, the first not after the second.
 
     A day that is not a date is refused the way `Run.period` refuses one.
+
+    Parameters
+    ----------
+    run : Run
+        Run named in the refusal.
+    period : Any
+        Two days (start, end) of the `period` option, or None. Set in `figures.comparison.pairs_of`
+        or `figures.timeseries.series_table`.
+
+    Returns
+    -------
+    Any
+        The pair of days as given, or None.
+
+    Raises
+    ------
+    ConfigError
+        When a day is not a date or the end is before the start.
+    DisplayError
+        When `period` does not hold two days.
     """
     if period is None:
         return None
@@ -128,7 +207,18 @@ def checked_period(run: Run, period: Any) -> Any:
 
 
 def refuse_one_steady_period(run: Run) -> None:
-    """Refuse a run of one steady period: each of its series is one number, read in `budgets`."""
+    """Refuse a run of one steady period: each of its series is one number, read in `budgets`.
+
+    Parameters
+    ----------
+    run : Run
+        Run to check.
+
+    Raises
+    ------
+    DisplayError
+        When the run has one steady period.
+    """
     data = run.dataset()
     if "period_steady" in data:
         steady = np.asarray(data["period_steady"].values)
@@ -158,6 +248,28 @@ def series_table(
     `area` is the one a field was read over, in m2: of the zone, or of the cell of the station.
     The attribute `at_outlet` names the columns of a gauge the solver gives no series at: their
     values are the ones of the outlet.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose series is read.
+    variable : str
+        Variable of the table `timeseries`, or field of the run.
+    station : Stations, optional
+        Station or stations the series is read at. A field takes one at most.
+    period : tuple | None, optional
+        Two days, both included, that cut the steps, None for all.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `start`, `end`, one per station and `observed:<station>`, in SI, with `dated`,
+        `area` (m2) and `at_outlet` in `attrs`.
+
+    Raises
+    ------
+    DisplayError
+        When the run cannot give the series asked for.
     """
     shown(variable)  # refuses an unknown variable
     refuse_one_steady_period(run)
@@ -209,13 +321,41 @@ def series_table(
 
 
 def simulated_label(table: pd.DataFrame, name: str) -> str:
-    """The legend of a simulated column: a gauge may stand above the outlet it is compared with."""
+    """The legend of a simulated column: a gauge may stand above the outlet it is compared with.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Table of series, from `figures.timeseries.series_table`.
+    name : str
+        Name of the simulated column.
+
+    Returns
+    -------
+    str
+        Legend of the column, which says when its values are the ones of the outlet.
+    """
     return "simulated at the outlet" if name in table.attrs.get("at_outlet", ()) else "simulated"
 
 
 def shown_factor(table: pd.DataFrame, how: Shown) -> float:
-    """SI to the unit of the figure: a flow per cell is a rate over the area it was summed over, as
-    `maps.in_shown_unit` divides the flow of a cell by the area of its cell."""
+    """Compute the factor from SI to the unit of the figure.
+
+    A flow per cell is a rate over the area it was summed over, as `maps.in_shown_unit` divides the
+    flow of a cell by the area of its cell.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Table of series with its `area`, from `figures.timeseries.series_table`.
+    how : Shown
+        How the variable is drawn, from `figures.quantities.shown`.
+
+    Returns
+    -------
+    float
+        Multiplier of the SI values.
+    """
     return how.factor / table.attrs["area"] if how.per_area else how.factor
 
 
@@ -225,6 +365,23 @@ def catchment_series(run: Run, variable: str) -> np.ndarray:
     A flow per cell (m3/s, `reduction="sum"`) is summed over the layers and the cells that drain to
     the outlet, as the table `budgets` does. Any other field is the mean over the same cells,
     weighted by their area, so a mask gives the share of the catchment it covers.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose field is read.
+    variable : str
+        Name of a field that varies in time and has a value per cell.
+
+    Returns
+    -------
+    np.ndarray
+        One value per saved step, in SI.
+
+    Raises
+    ------
+    DisplayError
+        When the field does not vary in time or has no value per cell.
     """
     field = run.field(variable)
     if "time" not in field.dims:
@@ -255,6 +412,24 @@ def hydrograph_table(run: Run, station: str | None = None) -> pd.DataFrame:
     One row per period, with its `start` and its `end` on the axis of the figure (dates, or days
     since the start of a run without dates). `observed` is absent when the run keeps no discharge
     record, has no dates to put a record on, or the record does not overlap the run.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose discharge and recharge are read.
+    station : str | None, optional
+        Gauge whose record is read, None for the single one of the run.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `start`, `end`, `discharge` (m3/s), `recharge` (m/s) and `observed` when a record
+        overlaps the run.
+
+    Raises
+    ------
+    NotFoundError
+        When a station is named and the run keeps no record.
     """
     if station is not None and "records" not in run.tables():
         raise NotFoundError(f"{run.name} keeps no record, so none of {station}", code="E002")
@@ -284,6 +459,16 @@ def network_expansion_table(run: Run) -> pd.DataFrame:
     A cell flows when the release routed down to it reaches the visible flow of
     `runs/network_options.py` (1 L/s), the rule the network score reads. Columns: `start` and `end`
     on the axis of the figure, and `share` in [0, 1].
+
+    Parameters
+    ----------
+    run : Run
+        Run whose flowing cells are read.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `start`, `end` and `share` in [0, 1].
     """
     starts, ends, dated = time_bounds_of(run)
     axis_start, axis_end = on_axis(starts, ends, dated)
@@ -297,7 +482,20 @@ def network_expansion_table(run: Run) -> pd.DataFrame:
 
 
 def _gauges_of(run: Run, variable: str) -> list[str]:
-    """The stations whose record of a variable the run keeps."""
+    """The stations whose record of a variable the run keeps.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `records` is read.
+    variable : str
+        Name of the variable.
+
+    Returns
+    -------
+    list[str]
+        Sorted stations whose record of the variable the run keeps.
+    """
     if "records" not in run.tables():
         return []
     frame = run.table("records")
@@ -306,7 +504,29 @@ def _gauges_of(run: Run, variable: str) -> list[str]:
 
 
 def _stations_of(run: Run, variable: str, station: Stations) -> list[str]:
-    """The stations a series is read at, checked against the table `timeseries`."""
+    """The stations a series is read at, checked against the table `timeseries`.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `timeseries` is read.
+    variable : str
+        Name of the variable.
+    station : Stations
+        Station or stations asked for, None for the only one.
+
+    Returns
+    -------
+    list[str]
+        Names of the stations to read.
+
+    Raises
+    ------
+    DisplayError
+        When `station` is an empty list.
+    NotFoundError
+        When a station is unknown, or none is named and the run has not exactly one.
+    """
     frame = run.table("timeseries") if "timeseries" in run.tables() else None
     known = (
         []
@@ -338,11 +558,31 @@ def _stations_of(run: Run, variable: str, station: Stations) -> list[str]:
 def record_on(
     run: Run, variable: str, station: str | None, starts: np.ndarray, ends: np.ndarray, period
 ) -> np.ndarray | None:
-    """The record of a variable on the steps of a run, None when the run keeps none of the variable,
-    or when the record does not overlap the steps (the simulated curve is then drawn alone).
+    """Read the record of a variable on the steps of a run.
 
     The record of the catchment is the one of its single gauge and the one of a lake the one of its
     single lake, whatever the names they carry, as `Run.score` reads them.
+
+    Parameters
+    ----------
+    run : Run
+        Run that holds the record.
+    variable : str
+        Name of the variable.
+    station : str | None
+        Station of the record, None for the single one.
+    starts : np.ndarray
+        Start of each step as datetime64, from `figures.timeseries.time_bounds_of`.
+    ends : np.ndarray
+        End of each step as datetime64, from `figures.timeseries.time_bounds_of`.
+    period : tuple | None
+        Two days that cut the steps, None for all. Set in `figures.timeseries.series_table`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Record on each step, None when the run keeps none of the variable or it does not overlap the
+        steps.
     """
     name = None if station is None else str(station)
     if name is not None and (name == CATCHMENT or name.startswith("lake:")):
@@ -361,8 +601,34 @@ def record_on(
 def _at_station(
     run: Run, variable: str, station: str, period, starts: np.ndarray, ends: np.ndarray
 ) -> tuple[np.ndarray | None, np.ndarray, int]:
-    """A field at the cell of a station, the one `Run.score` reads there, its record on the steps when
-    the run keeps one that overlaps them, and the cell."""
+    """Read a field at the cell of a station, with its record.
+
+    The cell is the one `Run.score` reads there.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose field is read.
+    variable : str
+        Name of the field.
+    station : str
+        Name of a gauge or of a followed point.
+    period : tuple | None
+        Two days that cut the record, None for all. Set in `figures.timeseries.series_table`.
+    starts : np.ndarray
+        Start of each step as datetime64, from `figures.timeseries.time_bounds_of`.
+    ends : np.ndarray
+        End of each step as datetime64, from `figures.timeseries.time_bounds_of`.
+
+    Returns
+    -------
+    measured : np.ndarray | None
+        Record on the steps, None when the run keeps none that overlaps them.
+    values : np.ndarray
+        Simulated value of each step.
+    cell : int
+        Cell of the station.
+    """
     place = place_of(ground_of_run(run), variable, station, _position_of(run, station))
     values = simulated(outputs_of_run(run), variable, place)
     held = station in _gauges_of(run, variable)
@@ -371,7 +637,27 @@ def _at_station(
 
 
 def _position_of(run: Run, station: str) -> tuple[float, float]:
-    """Where a gauge or a followed point of the run stands, m."""
+    """Where a gauge or a followed point of the run stands, m.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose tables `records` and `stations` are read.
+    station : str
+        Name of a gauge or of a followed point.
+
+    Returns
+    -------
+    x : float
+        x of the station, in m.
+    y : float
+        y of the station, in m.
+
+    Raises
+    ------
+    NotFoundError
+        When no table holds the station.
+    """
     known: list[str] = []
     for name in ("records", "stations"):
         if name not in run.tables():
@@ -406,6 +692,30 @@ def series(
     the zone, in mm/day, the way a map shows it per cell; with a `station` it is read at the cell of
     that station, with its record. Several stations give one panel each, one above the other, on the
     same time axis. The axis is in days when the run has no dates.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose series is drawn.
+    variable : Variable
+        Variable of the table `timeseries`, or field of the run.
+    station : Stations, optional
+        Station or stations of the series, several give one panel each.
+    scale : LineScale, optional
+        Scale of the values.
+    observed : bool, optional
+        True draws the record of the run beside the simulated series.
+    period : Period, optional
+        Two days, both included, that cut the steps.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        One panel per station.
     """
     table = series_table(run, variable, station, period)
     how = shown(variable)
@@ -444,7 +754,26 @@ def hydrograph(
     width: theme.Width = "double",
     style: theme.Look = theme.Style(),
 ) -> Figure:
-    """The recharge of the catchment above its discharge, with the measured discharge and its scores."""
+    """The recharge of the catchment above its discharge, with the measured discharge and its scores.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose discharge is drawn.
+    station : str | None, optional
+        Gauge whose record is drawn, None for the single one of the run.
+    scale : LineScale, optional
+        Scale of the discharge.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Recharge above the discharge.
+    """
     refuse_one_steady_period(run)
     table = hydrograph_table(run, station)
     fig, axes = theme.new_figure(
@@ -490,6 +819,29 @@ def network_expansion(
 
     The top panel shows how the simulated stream network grows and shrinks; the one below the
     discharge that feeds it, with its record when the run keeps one.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose network is drawn.
+    station : str | None, optional
+        Station whose discharge feeds the network, None for the outlet.
+    scale : LineScale, optional
+        Scale of the discharge.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Share of flowing cells above the discharge.
+
+    Raises
+    ------
+    DisplayError
+        When `station` holds several names.
     """
     if station is not None and not isinstance(station, str):
         raise DisplayError(
@@ -524,7 +876,13 @@ def network_expansion(
 
 
 def days_axis(ax: Axes) -> None:
-    """The x axis of a run without dates: plain days since its start, no offset text."""
+    """The x axis of a run without dates: plain days since its start, no offset text.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of a run without dates, from `figures.theme.new_figure`.
+    """
     style = theme.style_of(ax)
     ax.set_xlabel("day of the run", fontsize=style.text_size)
     ax.ticklabel_format(axis="x", style="plain", useOffset=False, scilimits=(-99, 99))
@@ -533,14 +891,42 @@ def days_axis(ax: Axes) -> None:
 def steps(
     ax: Axes, table: pd.DataFrame, values: pd.Series, colour: str, *, fill: bool = False, **line
 ) -> None:
-    """A value per period, held from the start to the end of the period."""
+    """A value per period, held from the start to the end of the period.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes that receive the steps, from `figures.theme.new_figure`.
+    table : pd.DataFrame
+        Table with the columns `start` and `end` of each period.
+    values : pd.Series
+        One value per period, in the unit drawn.
+    colour : str
+        Colour of the steps.
+    fill : bool, optional
+        True fills the steps down to zero.
+    **line : Any
+        Options passed to `Axes.stairs`, such as `label`.
+    """
     style = theme.style_of(ax)
     edges = np.append(table["start"].to_numpy(), table["end"].to_numpy()[-1])
     ax.stairs(values, edges, color=colour, fill=fill, linewidth=style.data_line_width, baseline=0 if fill else None, **line)  # fmt: skip
 
 
 def score_text(found: dict[str, float]) -> str:
-    """The scores of one line of a figure, PBIAS in percent."""
+    """The scores of one line of a figure, PBIAS in percent.
+
+    Parameters
+    ----------
+    found : dict[str, float]
+        Value of each score by name, `pbias` in percent. From `figures.comparison.scores_of` or set
+        in `figures.timeseries.hydrograph`.
+
+    Returns
+    -------
+    str
+        One line of text with the scores.
+    """
     return "   ".join(
         f"{name.upper()} {value:.2f} %" if name == "pbias" else f"{name.upper()} {value:.2f}"
         for name, value in found.items()
@@ -548,7 +934,23 @@ def score_text(found: dict[str, float]) -> str:
 
 
 def catchment_recharge(run: Run) -> np.ndarray:
-    """The recharge the solver reads over the catchment, m/s, one value per period."""
+    """The recharge the solver reads over the catchment, m/s, one value per period.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `budgets` is read.
+
+    Returns
+    -------
+    np.ndarray
+        Net recharge of the catchment on each period, in m/s.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no `budget_recharge` row.
+    """
     rows = catchment_rows(run.table("budgets"))
     rows = rows[rows["term"] == "budget_recharge"].sort_values("timestep")
     if rows.empty:

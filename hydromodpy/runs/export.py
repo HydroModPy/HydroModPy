@@ -227,7 +227,23 @@ class ExportOptions(Options):
 
 
 def options_of(value: ExportOptions | dict[str, Any]) -> ExportOptions:
-    """The request as an `ExportOptions`, refused with E101 when it does not read."""
+    """The request as an `ExportOptions`, refused with E101 when it does not read.
+
+    Parameters
+    ----------
+    value : ExportOptions | dict[str, Any]
+        Request as `ExportOptions` or as a dict with the same words.
+
+    Returns
+    -------
+    ExportOptions
+        The request as an `ExportOptions`.
+
+    Raises
+    ------
+    ConfigError
+        When the request does not read.
+    """
     if isinstance(value, ExportOptions):
         return value
     try:
@@ -241,12 +257,34 @@ def options_of(value: ExportOptions | dict[str, Any]) -> ExportOptions:
 
 
 def variables_of(options: ExportOptions) -> list[str]:
-    """The variables of the request, as a list."""
+    """The variables of the request, as a list.
+
+    Parameters
+    ----------
+    options : ExportOptions
+        Export request. From `runs.export.check` or `runs.export.options_of`.
+
+    Returns
+    -------
+    list[str]
+        Names of the variables.
+    """
     return [options.variable] if isinstance(options.variable, str) else list(options.variable)
 
 
 def variable_names(registry: Changes | None = None) -> list[str]:
-    """Every name a request may ask for, old names included."""
+    """Every name a request may ask for, old names included.
+
+    Parameters
+    ----------
+    registry : Changes | None, optional
+        Conversions of the run, None for the installed ones. Set in `runs.export.check`.
+
+    Returns
+    -------
+    list[str]
+        Sorted names.
+    """
     registry = registry or changes()
     rasters = [f"{RASTER_PREFIX}{name}" for name in STORED_RASTERS]
     names = [*FIELDS, *TABLES, *LAYERS, *SERIES, *rasters, MESH, RUN]
@@ -255,7 +293,21 @@ def variable_names(registry: Changes | None = None) -> list[str]:
 
 
 def kind_of(variable: str, registry: Changes | None = None) -> str:
-    """`field`, `series`, `table`, `layer`, `raster` or `mesh`, '' when unknown."""
+    """`field`, `series`, `table`, `layer`, `raster` or `mesh`, '' when unknown.
+
+    Parameters
+    ----------
+    variable : str
+        Name asked by a request.
+    registry : Changes | None, optional
+        Conversions of the run, None for the installed ones. From `Run.changes` or set in
+        `runs.export.check`.
+
+    Returns
+    -------
+    str
+        Kind of the variable, `run` for the run itself, empty when unknown.
+    """
     registry = registry or changes()
     if variable == MESH:
         return "mesh"
@@ -287,6 +339,18 @@ _REFUSED: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 def _refused(message: str) -> ConfigError:
+    """Build the refusal of an export request.
+
+    Parameters
+    ----------
+    message : str
+        What is wrong and what to do.
+
+    Returns
+    -------
+    ConfigError
+        Error with the code E101.
+    """
     return ConfigError(message, code="E101")
 
 
@@ -302,6 +366,24 @@ def check(
     when not given). `registry` holds the conversions of the run, so an old name is
     accepted. `rasters` are the `terrain/<name>` the run holds (every possible one when
     not given).
+
+    Parameters
+    ----------
+    options : ExportOptions | dict[str, Any]
+        Export request.
+    root : Path | None, optional
+        Project root, where a relative zone `path` is read, the current folder when None. From
+        `Run.path` or set in `config.load.project_of`.
+    registry : Changes | None, optional
+        Conversions of the run, so an old name is accepted. From `Run.changes`.
+    rasters : list[str] | None, optional
+        `terrain/<name>` rasters the run holds, every possible one when None. From
+        `runs.export._rasters_of`.
+
+    Returns
+    -------
+    ExportOptions
+        The request as an `ExportOptions`.
     """
     o = options_of(options)
     registry = registry or changes()
@@ -351,7 +433,23 @@ def check(
 
 
 def _kinds_of(names: list[str], registry: Changes, rasters: list[str] | None) -> dict[str, str]:
-    """The kind of each variable; an unknown one is refused with what was meant."""
+    """The kind of each variable; an unknown one is refused with what was meant.
+
+    Parameters
+    ----------
+    names : list[str]
+        Names of the variables. From `runs.export.variables_of`.
+    registry : Changes
+        Conversions of the run. Set in `runs.export.check`.
+    rasters : list[str] | None
+        `terrain/<name>` rasters the run holds, every possible one when None. From
+        `runs.export._rasters_of`.
+
+    Returns
+    -------
+    dict[str, str]
+        Kind of each variable, by name.
+    """
     if rasters is None:
         rasters = [f"{RASTER_PREFIX}{name}" for name in STORED_RASTERS]
     known = variable_names(registry)
@@ -370,7 +468,19 @@ def _kinds_of(names: list[str], registry: Changes, rasters: list[str] | None) ->
 
 
 def _check_the_format(options: ExportOptions, format_name: str, kind: str, count: int) -> None:
-    """Refuse a format that cannot hold what the request asks of it."""
+    """Refuse a format that cannot hold what the request asks of it.
+
+    Parameters
+    ----------
+    options : ExportOptions
+        Export request. From `runs.export.options_of`.
+    format_name : str
+        Name of the format in `FORMATS`. From `runs.export._format_of`.
+    kind : str
+        Kind of the variables. Set in `runs.export.check`.
+    count : int
+        Number of variables. Set in `runs.export.check`.
+    """
     writer = FORMATS[format_name]
     # a field with `space` reduces to one value per zone or station: a series
     reduced_kind = "series" if kind == "field" and options.space is not None else kind
@@ -400,7 +510,20 @@ def _check_the_format(options: ExportOptions, format_name: str, kind: str, count
 
 
 def _format_of(options: ExportOptions, registry: Changes) -> str:
-    """`format`, else the extension of `file`, else the default of the kind."""
+    """`format`, else the extension of `file`, else the default of the kind.
+
+    Parameters
+    ----------
+    options : ExportOptions
+        Export request. From `runs.export.check` or `runs.export.options_of`.
+    registry : Changes
+        Conversions of the run. From `Run.changes` or set in `runs.export.check`.
+
+    Returns
+    -------
+    str
+        Name of the format.
+    """
     formats = ", ".join(FORMATS)
     if options.format == "rocrate":
         raise _refused("the RO-Crate of a run is written by the publish step, not by an export")
@@ -437,7 +560,15 @@ def _format_of(options: ExportOptions, registry: Changes) -> str:
 
 
 def _check_the_statistic(options: ExportOptions, name: str) -> None:
-    """Refuse a reduction that means nothing for the field `name`, before any solve."""
+    """Refuse a reduction that means nothing for the field `name`, before any solve.
+
+    Parameters
+    ----------
+    options : ExportOptions
+        Export request. From `runs.export.options_of`.
+    name : str
+        Name of the field. From `Changes.current`.
+    """
     spec = FIELDS[name]
     if spec.reduction == "none" and options.space is not None:
         raise _refused(
@@ -456,7 +587,15 @@ def _check_the_statistic(options: ExportOptions, name: str) -> None:
 
 
 def _check_the_sum(name: str, units: str) -> None:
-    """Refuse a sum over time of what is no rate."""
+    """Refuse a sum over time of what is no rate.
+
+    Parameters
+    ----------
+    name : str
+        Name of the variable. From `Changes.current` or set in `runs.export.check`.
+    units : str
+        Unit of the variable.
+    """
     if RATE.match(units) is None:
         raise _refused(
             f"a sum of {name} over time is not a volume: {units} is not a rate per "
@@ -469,13 +608,35 @@ def _check_the_sum(name: str, units: str) -> None:
 
 
 def _rasters_of(run: Run) -> list[str]:
-    """The `terrain/<name>` rasters of the field store of the run."""
+    """The `terrain/<name>` rasters of the field store of the run.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+
+    Returns
+    -------
+    list[str]
+        Sorted `terrain/<name>` rasters of the field store.
+    """
     folder = run.path / "fields.zarr" / "terrain"
     return sorted(f"{RASTER_PREFIX}{p.name}" for p in folder.glob("*") if p.is_dir())
 
 
 def available(run: Run) -> pd.DataFrame:
-    """One row per variable the run gives, for `hmp export <run> --list`."""
+    """One row per variable the run gives, for `hmp export <run> --list`.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read. From `api.verbs.run_of`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table with the columns `name`, `kind`, `units`, `source` and `dimensions`.
+    """
     rows = [
         (row.field, "field", row.units, row.source, row.dimensions)
         for row in run.fields().itertuples()
@@ -499,7 +660,15 @@ def available(run: Run) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class Selection:
-    """The periods a request selects, among those of the run."""
+    """The periods a request selects, among those of the run.
+
+    Parameters
+    ----------
+    indices : np.ndarray
+        Selected periods.
+    bounds : np.ndarray
+        Start and end of every period of the run, shape (periods, 2), in epoch seconds.
+    """
 
     indices: np.ndarray  # the selected periods
     bounds: np.ndarray  # (every period, 2), epoch seconds
@@ -521,6 +690,23 @@ def _statistic_of(values: np.ndarray, weights: np.ndarray, statistic: str, axis:
     The weights are period lengths (s) over time, cell areas times zone shares over space.
     NaN never weighs: `mean` drops it from both sums, `sum` counts it as 0, `min` and
     `max` skip it, a quantile sorts it last.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Values to reduce, NaN never weighs.
+    weights : np.ndarray
+        Weight of each position along `axis`, such as period lengths in s or cell areas times zone
+        shares. From `Selection.lengths` or set in `runs.export.reduce`.
+    statistic : str
+        `mean`, `min`, `max`, `sum`, `median` or a quantile like `p10`.
+    axis : int
+        Axis that is reduced.
+
+    Returns
+    -------
+    np.ndarray
+        One value per slice.
     """
     v = np.asarray(values, dtype=float)
     shape = [1] * v.ndim
@@ -551,19 +737,56 @@ def _statistic_of(values: np.ndarray, weights: np.ndarray, statistic: str, axis:
 
 
 def _unit_of(unit: str, statistic: str) -> str:
-    """The unit of a reduction: a rate summed over time becomes a total, `m3 s-1` -> `m3`."""
+    """The unit of a reduction: a rate summed over time becomes a total, `m3 s-1` -> `m3`.
+
+    Parameters
+    ----------
+    unit : str
+        Unit of the values.
+    statistic : str
+        Statistic of the reduction.
+
+    Returns
+    -------
+    str
+        Unit of the result.
+    """
     rate = RATE.match(unit) if statistic == "sum" else None
     return rate.group(1) if rate else unit
 
 
 def _label_of(end: np.datetime64) -> str:
-    """The date of an instant at midnight, else the full ISO stamp."""
+    """The date of an instant at midnight, else the full ISO stamp.
+
+    Parameters
+    ----------
+    end : np.datetime64
+        End of a period. From `Selection.ends`.
+
+    Returns
+    -------
+    str
+        Label of the period.
+    """
     stamp = pd.Timestamp(end)
     return stamp.date().isoformat() if stamp == stamp.normalize() else stamp.isoformat()
 
 
 def _groups(every: str | None, selection: Selection) -> list[tuple[str, np.ndarray]]:
-    """The output steps: (label, the periods of the run it holds)."""
+    """The output steps: (label, the periods of the run it holds).
+
+    Parameters
+    ----------
+    every : str | None
+        `month`, `year`, `run`, None to keep each period.
+    selection : Selection
+        Selected periods of the run.
+
+    Returns
+    -------
+    list[tuple[str, np.ndarray]]
+        (label, periods) of each output step.
+    """
     if every is None:
         return [(_label_of(selection.ends[i]), np.asarray([i])) for i in selection.indices]
     positions: dict[str, list[int]] = {}
@@ -576,7 +799,20 @@ def _groups(every: str | None, selection: Selection) -> list[tuple[str, np.ndarr
 
 
 def _output_of(groups, selection: Selection) -> dict[str, Any]:
-    """The labels and the end instants of the output steps."""
+    """The labels and the end instants of the output steps.
+
+    Parameters
+    ----------
+    groups : list
+        (label, periods) of each output step, from `runs.export._groups`.
+    selection : Selection
+        Selected periods of the run.
+
+    Returns
+    -------
+    dict[str, Any]
+        `labels` and `times`, the end of the last period of each step.
+    """
     return {
         "labels": tuple(label for label, _ in groups),
         "times": selection.ends[[periods[-1] for _, periods in groups]],
@@ -601,6 +837,36 @@ def reduce(
     `field` has a time axis over every period and is already cut to one layer when the
     request names one. `space` names what was asked: "cells" keeps the mesh, "points"
     reads the cells of `stations`, anything else weighs the cells by each of `shares`.
+
+    Parameters
+    ----------
+    field : xr.DataArray
+        Field with a time axis over every period, already cut to one layer when the request names
+        one.
+    grid : Grid
+        Grid of the run.
+    variable : str
+        Name of the field in `FIELDS`.
+    statistic : str
+        Statistic over time, and over the cells of an intensive field.
+    every : str | None
+        `month`, `year`, `run`, None to keep each period.
+    selection : Selection
+        Selected periods of the run.
+    space : str, optional
+        "cells" keeps the mesh, "points" reads the cells of `stations`, anything else weighs the
+        cells by each of `shares`.
+    shares : dict[str, np.ndarray] | None, optional
+        Share of each cell in each zone, by zone.
+    stations : pd.DataFrame | None, optional
+        Stations with the columns `station_id` and `face`, a negative face for one outside the mesh.
+    geometry : GeoDataFrame, optional
+        Polygons of the zones, None without them.
+
+    Returns
+    -------
+    Reduced
+        Field over the mesh, or series per zone or station.
     """
     import xarray as xr
 
@@ -669,6 +935,23 @@ def export(
     and `exports/index.json` lists the request. `deliver_to` then sends the files, a local
     folder being read from the root of the project, within the bounds of `call`. A delivery that
     fails is raised, or collected in `undelivered` when given, so the caller can go on.
+
+    Parameters
+    ----------
+    run : Run
+        Run to export.
+    options : ExportOptions | dict[str, Any]
+        Export request.
+    call : Call | None, optional
+        Bounds of the delivery. From `Prepared.call` or set in `pipeline.run.run`.
+    undelivered : list[Exception] | None, optional
+        List that collects the failed deliveries, None to raise the first one. Set in
+        `pipeline.run.record_solved` or `pipeline.run.run`.
+
+    Returns
+    -------
+    list[Path]
+        Files written.
     """
     root = run.path.parent.parent
     o = check(options, root, run.changes, _rasters_of(run))
@@ -714,7 +997,22 @@ def export(
 
 
 def reaches(run: Run, time: Any = None, period: Any = None) -> bool:
-    """Whether a time or a period falls in the run, one window of a long one."""
+    """Whether a time or a period falls in the run, one window of a long one.
+
+    Parameters
+    ----------
+    run : Run
+        Run, one window of a long one.
+    time : Any, optional
+        Date of a period, "first" or "last", None for no time.
+    period : Any, optional
+        Two dates, None for no period.
+
+    Returns
+    -------
+    bool
+        True when the time or the period falls in the run.
+    """
     try:
         _selection_of(run, time, period)
     except ConfigError:
@@ -723,7 +1021,22 @@ def reaches(run: Run, time: Any = None, period: Any = None) -> bool:
 
 
 def _selection_of(run: Run, time: Any, period: Any) -> Selection:
-    """The periods `time` or `period` select, every one when neither is given."""
+    """The periods `time` or `period` select, every one when neither is given.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    time : Any
+        Date of a period, "first" or "last", None for no time.
+    period : Any
+        Two dates, a last day without a time taken whole, None for no period.
+
+    Returns
+    -------
+    Selection
+        Selected periods, every one when neither is given.
+    """
     bounds = _epoch(run.dataset()["time_bounds"].values)
     ends = bounds[:, 1].astype("datetime64[s]")
     indices = np.arange(len(ends))
@@ -743,7 +1056,18 @@ def _selection_of(run: Run, time: Any, period: Any) -> Selection:
 
 
 def _epoch(values: np.ndarray) -> np.ndarray:
-    """Epoch seconds of a stored time axis, decoded to datetime64 or kept as int64."""
+    """Epoch seconds of a stored time axis, decoded to datetime64 or kept as int64.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Stored time axis, datetime64 or int64. From `Run.dataset`.
+
+    Returns
+    -------
+    np.ndarray
+        Epoch seconds.
+    """
     array = np.asarray(values)
     if np.issubdtype(array.dtype, np.datetime64):
         array = array.astype("datetime64[s]")
@@ -751,7 +1075,18 @@ def _epoch(values: np.ndarray) -> np.ndarray:
 
 
 def _stamp(value) -> int:
-    """A date of the request as epoch seconds."""
+    """A date of the request as epoch seconds.
+
+    Parameters
+    ----------
+    value : str | date
+        Date of the request. Set in `runs.export._selection_of`.
+
+    Returns
+    -------
+    int
+        Epoch seconds.
+    """
     stamp = pd.Timestamp(value)
     if stamp.tzinfo is not None:
         stamp = stamp.tz_convert("UTC").tz_localize(None)
@@ -767,7 +1102,30 @@ def _reduce_one(
     grid: Grid,
     selection: Selection,
 ) -> Reduced:
-    """Read one variable of the request and reduce it."""
+    """Read one variable of the request and reduce it.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    options : ExportOptions
+        Export request. From `runs.export.check`.
+    kind : str
+        Kind of the variable. From `runs.export.kind_of`.
+    name : str
+        Name of the variable today. From `Changes.current`.
+    format_name : str
+        Name of the format in `FORMATS`. From `runs.export._format_of`.
+    grid : Grid
+        Grid of the run. From `Run.grid`.
+    selection : Selection
+        Selected periods of the run. From `runs.export._selection_of`.
+
+    Returns
+    -------
+    Reduced
+        Variable read and reduced.
+    """
     if kind == "mesh":
         return Reduced("mesh", MESH, units="m")
     if kind == "run":
@@ -784,7 +1142,20 @@ def _reduce_one(
 
 
 def _read_raster(run: Run, name: str) -> Reduced:
-    """One terrain raster on its own pixels, NaN where it holds no data."""
+    """One terrain raster on its own pixels, NaN where it holds no data.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    name : str
+        Name of the raster, with the `terrain/` prefix. From `Changes.current`.
+
+    Returns
+    -------
+    Reduced
+        Raster with its transform and CRS, NaN where it holds no data.
+    """
     name = name.removeprefix(RASTER_PREFIX)
     raster = run.raster(name)
     values = np.array(raster.values, dtype=float)
@@ -794,7 +1165,24 @@ def _read_raster(run: Run, name: str) -> Reduced:
 
 
 def _rows_of(run: Run, options: ExportOptions, name: str, selection: Selection) -> pd.DataFrame:
-    """A table of the run, cut to the selected periods by its `timestep` or its dates."""
+    """A table of the run, cut to the selected periods by its `timestep` or its dates.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    options : ExportOptions
+        Export request. From `runs.export.check`.
+    name : str
+        Name of the table. From `Changes.current`.
+    selection : Selection
+        Selected periods of the run. From `runs.export._selection_of`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Rows of the selected periods, the whole table without time nor period.
+    """
     frame = run.table(name)
     if options.time is None and options.period is None:
         return frame
@@ -813,6 +1201,16 @@ def _pathlines(run: Run) -> gpd.GeoDataFrame:
     """One line per particle of `particle_tracks`, with its travel time [s] and its last status.
 
     A particle that never moved has no line, so it is left out.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+
+    Returns
+    -------
+    gpd.GeoDataFrame
+        One line per particle that moved, with its travel time in s and its last status.
     """
     import geopandas as gpd
     import shapely
@@ -829,12 +1227,40 @@ def _pathlines(run: Run) -> gpd.GeoDataFrame:
 
 
 def _zone_path(zones: ZoneOptions, root: Path) -> Path:
-    """The zone file, a relative path read from the project root."""
+    """The zone file, a relative path read from the project root.
+
+    Parameters
+    ----------
+    zones : ZoneOptions
+        File of zones of the request. From `ExportOptions.space`.
+    root : Path
+        Folder a relative path is read from. From `Run.path` or set in `runs.export.check`.
+
+    Returns
+    -------
+    Path
+        Path of the zone file.
+    """
     return zones.path if zones.path.is_absolute() else root / zones.path
 
 
 def _zone_shares(run: Run, grid: Grid, space: ZoneOptions):
-    """The share of each cell in each zone, and the zones as a GeoDataFrame."""
+    """The share of each cell in each zone, and the zones as a GeoDataFrame.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose project root reads a relative path.
+    grid : Grid
+        Grid of the run. From `Run.grid`.
+    space : ZoneOptions
+        File of zones of the request. From `ExportOptions.space`.
+
+    Returns
+    -------
+    tuple
+        Share of each cell in each zone by zone, and the zones as a GeoDataFrame.
+    """
     import geopandas as gpd
 
     from hydromodpy.grid import cell_polygons
@@ -865,7 +1291,33 @@ def _reduce_field(
     grid: Grid,
     selection: Selection,
 ) -> Reduced:
-    """Read one field of the run and reduce it as the request asks."""
+    """Read one field of the run and reduce it as the request asks.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    options : ExportOptions
+        Export request. From `runs.export.check`.
+    name : str
+        Name of the field today. From `Changes.current`.
+    format_name : str
+        Name of the format in `FORMATS`. From `runs.export._format_of`.
+    grid : Grid
+        Grid of the run. From `Run.grid`.
+    selection : Selection
+        Selected periods of the run. From `runs.export._selection_of`.
+
+    Returns
+    -------
+    Reduced
+        Field or series reduced as the request asks.
+
+    Raises
+    ------
+    NotFoundError
+        When `space` is "points" and the run has no stations table.
+    """
     field = run.field(name, solute=options.solute)
     static = "time" not in field.dims
     if static:
@@ -919,7 +1371,29 @@ def _reduce_field(
 
 
 def _reduce_series(run: Run, options: ExportOptions, name: str, selection: Selection) -> Reduced:
-    """Reduce a series of the table `timeseries` over the selected periods."""
+    """Reduce a series of the table `timeseries` over the selected periods.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    options : ExportOptions
+        Export request. From `runs.export.check`.
+    name : str
+        Name of the series in the table `timeseries`. From `Changes.current`.
+    selection : Selection
+        Selected periods of the run. From `runs.export._selection_of`.
+
+    Returns
+    -------
+    Reduced
+        Series per station.
+
+    Raises
+    ------
+    NotFoundError
+        When the run has no series of this name.
+    """
     frame = run.table("timeseries")
     rows = frame[frame["variable"] == name]
     if rows.empty:
@@ -952,7 +1426,24 @@ def _reduce_series(run: Run, options: ExportOptions, name: str, selection: Selec
 
 
 def _destination(run: Run, options: ExportOptions, writer: Format) -> tuple[Path, Path | None]:
-    """The folder and the exact file of the request, both inside `<run>/exports/`."""
+    """The folder and the exact file of the request, both inside `<run>/exports/`.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `exports/` folder receives the files.
+    options : ExportOptions
+        Export request. From `runs.export.check`.
+    writer : Format
+        Format of the request, from `FORMATS`.
+
+    Returns
+    -------
+    folder : Path
+        Folder of the request.
+    target : Path | None
+        Exact file of the request, None without `file`.
+    """
     for key in ("folder", "file"):
         given = getattr(options, key)
         if given is not None and (given.is_absolute() or ".." in given.parts):
@@ -976,7 +1467,19 @@ def _destination(run: Run, options: ExportOptions, writer: Format) -> tuple[Path
 def _record(
     run: Run, options: ExportOptions, paths: list[Path], conversions: list[dict[str, str]]
 ) -> None:
-    """List the request in `exports/index.json`, with the digest of its files and its date."""
+    """List the request in `exports/index.json`, with the digest of its files and its date.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    options : ExportOptions
+        Export request. From `runs.export.check`.
+    paths : list[Path]
+        Files written. Set in `runs.export.export`.
+    conversions : list[dict[str, str]]
+        Old names of the request with the names of today. Set in `runs.export.export`.
+    """
     index = run.path / EXPORTS_DIR / "index.json"
     entries = read_document(index, INDEX).get("exports", []) if index.is_file() else []
     request = options.model_dump(mode="json")

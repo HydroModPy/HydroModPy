@@ -110,7 +110,18 @@ from hydromodpy.mesh.voronoi_lines import (
 
 
 def _generation_error(message: str) -> MeshError:
-    """The E301 refusal of the generation steps."""
+    """The E301 refusal of the generation steps.
+
+    Parameters
+    ----------
+    message : str
+        Refusal sentence.
+
+    Returns
+    -------
+    MeshError
+        Error with code E301.
+    """
     return MeshError(message, code="E301")
 
 
@@ -131,6 +142,20 @@ def free_seed_count(h: SizeSampler, domain: object, n_constraint: int) -> int:
 
     The h^-2 density of Persson and Strang 2004 integrated on the pixels of the
     size field that lie inside the domain [m^2 / m^2], minus the constraint seeds.
+
+    Parameters
+    ----------
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated`.
+    n_constraint : int
+        Number of constraint seeds. Set in `mesh.voronoi._free_seeds`.
+
+    Returns
+    -------
+    int
+        Number of free seeds.
     """
     import shapely
 
@@ -155,6 +180,28 @@ def sample_free_seeds(
     Rejection sampling: uniform in the bounding box, kept with probability
     ``(h_min / h)^2`` (the h^-2 density), inside the domain, and outside the
     protection disks of the constraint seeds.
+
+    Parameters
+    ----------
+    rng : np.random.Generator
+        Random generator of the draw. Set in `mesh.voronoi._free_seeds`.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated`.
+    constraint_xy : np.ndarray
+        Centres of the protection disks, (k, 2), in m. Set in `mesh.voronoi._free_seeds`.
+    constraint_radius : np.ndarray
+        Radius of each protection disk, (k,), in m. Set in `mesh.voronoi._free_seeds`.
+    n : int
+        Number of seeds to draw, from `mesh.voronoi.free_seed_count`.
+    numbers : VoronoiNumbers, optional
+        Numbers of the generator, from `[mesh.voronoi]`.
+
+    Returns
+    -------
+    np.ndarray
+        Free seeds (n, 2) in the local frame, in m.
     """
     import shapely
 
@@ -193,6 +240,16 @@ class DiskSet:
         """One disk per row of `center` ``(n, 2)`` [m], with its `radius` ``(n,)`` [m].
 
         A point is tested against its `nearest` disks.
+
+        Parameters
+        ----------
+        center : np.ndarray
+            Centre of each disk, (n, 2), in m, local frame.
+        radius : np.ndarray
+            Radius of each disk, (n,), in m.
+        nearest : int, optional
+            Number of nearest disks each point is tested against, from `[mesh.voronoi]`
+            nearest_circles.
         """
         from scipy.spatial import cKDTree
 
@@ -209,7 +266,20 @@ class DiskSet:
         self.padded = np.r_[radius, 0.0]
 
     def _inside(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Per point, the distance to and the index of each of its nearest disk centres."""
+        """Test each point against its nearest disks.
+
+        Parameters
+        ----------
+        points : np.ndarray
+            Points to test, (n, 2), in m, local frame.
+
+        Returns
+        -------
+        inside : np.ndarray
+            Boolean array, True where the point is inside that disk.
+        index : np.ndarray
+            Index of each nearest disk.
+        """
         if self._tree is None or not len(points):
             empty = np.zeros((len(points), max(self._k, 1)), dtype=bool)
             return empty, np.zeros(empty.shape, dtype=np.int64)
@@ -219,11 +289,35 @@ class DiskSet:
         return distance < self.padded[index], index
 
     def contains(self, points: np.ndarray) -> np.ndarray:
-        """Mask of the points ``(n, 2)`` strictly inside a disk."""
+        """Mask of the points ``(n, 2)`` strictly inside a disk.
+
+        Parameters
+        ----------
+        points : np.ndarray
+            Points to test, (n, 2), in m, local frame.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean mask, (n,).
+        """
         return self._inside(points)[0].any(axis=1)
 
     def project_out(self, points: np.ndarray, previous: np.ndarray) -> np.ndarray:
-        """Move each point inside a disk radially onto the circle of the nearest such disk."""
+        """Move each point inside a disk radially onto the circle of the nearest such disk.
+
+        Parameters
+        ----------
+        points : np.ndarray
+            Points to move, (n, 2), in m, local frame.
+        previous : np.ndarray
+            Former position of each point, used when a point sits on a disk centre.
+
+        Returns
+        -------
+        np.ndarray
+            Moved points, (n, 2).
+        """
         inside, index = self._inside(points)
         rows = np.flatnonzero(inside.any(axis=1))
         if not rows.size:
@@ -246,10 +340,22 @@ class DiskSet:
 
 
 def morton_order(xy: np.ndarray, step: float = VoronoiNumbers().numbering_step) -> np.ndarray:
-    """Permutation that sorts local points ``(n, 2)`` [m] by Morton key on `step` cells, then by x and y.
+    """Sort local points by their Morton key, then by x and y.
 
     The order is deterministic and cache-friendly: neighbouring seeds get
     neighbouring ranks.
+
+    Parameters
+    ----------
+    xy : np.ndarray
+        Points to sort, (n, 2), in m, local frame. From `mesh.voronoi.sample_free_seeds`.
+    step : float, optional
+        Side in m of the squares of the Morton key, from `[mesh.voronoi]` numbering_step.
+
+    Returns
+    -------
+    np.ndarray
+        Indices that sort the points.
     """
     points = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
     if not len(points):
@@ -268,7 +374,18 @@ def morton_order(xy: np.ndarray, step: float = VoronoiNumbers().numbering_step) 
 
 
 def _spread(value: np.ndarray) -> np.ndarray:
-    """Interleave the 32 low bits of each integer with zeros, for the Morton key."""
+    """Interleave the 32 low bits of each integer with zeros, for the Morton key.
+
+    Parameters
+    ----------
+    value : np.ndarray
+        Unsigned integers (uint64). Set in `mesh.voronoi.morton_order`.
+
+    Returns
+    -------
+    np.ndarray
+        Integers with their bits spread to the even positions.
+    """
     v = value & np.uint64(0xFFFFFFFF)
     v = (v | (v << np.uint64(16))) & np.uint64(0x0000FFFF0000FFFF)
     v = (v | (v << np.uint64(8))) & np.uint64(0x00FF00FF00FF00FF)
@@ -283,10 +400,26 @@ def _spread(value: np.ndarray) -> np.ndarray:
 def constraint_disks(
     plan: ConstraintPlan, numbers: VoronoiNumbers = VoronoiNumbers()
 ) -> tuple[DiskSet, DiskSet]:
-    """The hard disks (conformal vertices and chain links) and the protection disks, in the local frame.
+    """Build the hard and protection disks, in the local frame.
+
+    The hard disks sit on the conformal vertices and on the chain links.
 
     The hard disks are the empty circles of Berge 2019 and the Gabriel circle of each link,
     a little larger so they stay empty while the free seeds move.
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds, faces and chains, from `mesh.voronoi_constraints.place_constraints`.
+    numbers : VoronoiNumbers, optional
+        Numbers of the generator, from `[mesh.voronoi]`.
+
+    Returns
+    -------
+    hard : DiskSet
+        Disks of the conformal vertices and of the chain links.
+    protect : DiskSet
+        Protection disks of the constraint seeds.
     """
     faces, seeds = plan.faces, plan.seeds
     conformal = np.flatnonzero(faces.vertex_conformal)
@@ -310,7 +443,20 @@ def constraint_disks(
 
 
 def _chain_links(plan: ConstraintPlan) -> tuple[np.ndarray, np.ndarray]:
-    """The end points of every link of the chains, local frame [m]."""
+    """The end points of every link of the chains, local frame [m].
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds and chains, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    starts : np.ndarray
+        Start point of each link, (k, 2).
+    ends : np.ndarray
+        End point of each link, (k, 2).
+    """
     xy = np.asarray(plan.seeds.xy, dtype=np.float64)
     starts, ends = [], []
     for chain in plan.chains:
@@ -329,6 +475,20 @@ def weighted_centroids(cells: np.ndarray, seeds: np.ndarray, h: SizeSampler) -> 
     Each cell is split into the fan of triangles around its seed; the centroid
     is the area-weighted mean of the triangle centroids, with weight
     ``area * (h_min / h)^4`` so the cells end at the local size `h`.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Clipped cell polygons (shapely), from `mesh.voronoi.voronoi_cells`.
+    seeds : np.ndarray
+        Seed of each cell, (n, 2), in m, local frame.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+
+    Returns
+    -------
+    np.ndarray
+        Centroid of each cell, (n, 2), in m, the seed itself for a cell of zero weight.
     """
     import shapely
 
@@ -362,12 +522,38 @@ def relax(
     tolerance: float,
     numbers: VoronoiNumbers = VoronoiNumbers(),
 ) -> np.ndarray:
-    """Relax the free seeds (those after the first `n_fixed`) by weighted Lloyd iteration, local frame [m].
+    """Relax the free seeds by weighted Lloyd iteration.
+
+    The free seeds are those after the first `n_fixed`. The work is in the local frame.
 
     Each iteration tessellates, moves the free seeds to the weighted centroid
     of their cell projected out of the hard and protection disks, and keeps the
     ones that would leave the domain; it stops when the rms move divided by
     the local size drops below `tolerance`, or after `lloyd_steps` iterations.
+
+    Parameters
+    ----------
+    seeds : np.ndarray
+        Constraint seeds followed by the free seeds, (n, 2), in m, local frame.
+    n_fixed : int
+        Number of leading seeds that do not move.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    domain : object
+        Domain to mesh, in the local frame.
+    hard : DiskSet
+        Disks no free seed may enter, from `mesh.voronoi.constraint_disks`.
+    protect : DiskSet
+        Protection disks of the constraint seeds, from `mesh.voronoi.constraint_disks`.
+    tolerance : float
+        Rms move over the local size under which the iteration stops, from `[mesh]` lloyd_tolerance.
+    numbers : VoronoiNumbers, optional
+        Numbers of the generator, from `[mesh.voronoi]`.
+
+    Returns
+    -------
+    np.ndarray
+        Relaxed seeds, (n, 2), in m.
     """
     import shapely
 
@@ -412,7 +598,17 @@ _POLYGON = 3
 
 @dataclass(frozen=True, eq=False)
 class Tessellation:
-    """The clipped cells of the seeds; the boundary seeds added for orphans sit at `n_fixed`."""
+    """The clipped cells of the seeds; the boundary seeds added for orphans sit at `n_fixed`.
+
+    Parameters
+    ----------
+    seeds : np.ndarray
+        Seeds, (n, 2), in m, local frame.
+    n_fixed : int
+        Number of leading seeds that do not move, the added boundary seeds included.
+    cells : np.ndarray
+        Clipped polygon of each seed.
+    """
 
     seeds: np.ndarray
     n_fixed: int
@@ -421,7 +617,15 @@ class Tessellation:
 
 @dataclass(frozen=True, eq=False)
 class CellTopology:
-    """The shared vertices ``(m, 2)`` [m] and one ring of vertex ids per cell, in seed order."""
+    """The shared vertices ``(m, 2)`` [m] and one ring of vertex ids per cell, in seed order.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Shared vertices, (m, 2), in m.
+    rings : tuple[np.ndarray, ...]
+        Vertex ids of each cell, in seed order.
+    """
 
     vertices: np.ndarray
     rings: tuple[np.ndarray, ...]
@@ -433,6 +637,20 @@ def voronoi_envelope(
     """The box around the domain, larger than it by ``max(extent, sizes * h_max)`` on each side.
 
     The outer cells are then cut by the domain, never by the box.
+
+    Parameters
+    ----------
+    domain : object
+        Domain to mesh, in the local frame.
+    h_max : float
+        Largest cell size in m.
+    sizes : float, optional
+        Least margin of the box, as a number of `h_max`, from `[mesh.voronoi]` envelope.
+
+    Returns
+    -------
+    object
+        Box around the domain.
     """
     import shapely
 
@@ -442,7 +660,22 @@ def voronoi_envelope(
 
 
 def voronoi_cells(seeds: np.ndarray, domain: object, envelope: object) -> np.ndarray:
-    """One clipped polygon per seed ``(n, 2)`` [m], in seed order, all in the local frame."""
+    """One clipped polygon per seed ``(n, 2)`` [m], in seed order, all in the local frame.
+
+    Parameters
+    ----------
+    seeds : np.ndarray
+        Seeds, (n, 2), in m, local frame.
+    domain : object
+        Domain to mesh, in the local frame.
+    envelope : object
+        Box of the cells, from `mesh.voronoi.voronoi_envelope`.
+
+    Returns
+    -------
+    np.ndarray
+        Clipped polygon of each seed.
+    """
     cells, _ = _clipped(np.asarray(seeds, dtype=np.float64), domain, envelope)
     return cells
 
@@ -455,11 +688,33 @@ def tessellate(
     *,
     rounds: int = VoronoiNumbers().outline_rounds,
 ) -> Tessellation:
-    """Clip the Voronoi cells of the seeds to the domain; give each orphan piece and each hole inside one cell a boundary seed.
+    """Clip the Voronoi cells of the seeds to the domain.
+
+    Each orphan piece and each hole inside one cell gets a boundary seed.
 
     The added boundary seeds are inserted between the fixed and the free seeds,
     so the first `n_fixed` seeds keep their cells. Up to `rounds` rounds. All in
     the local frame [m]. Returns the seeds, the new `n_fixed` and the cells.
+
+    Parameters
+    ----------
+    seeds : np.ndarray
+        Seeds, (n, 2), in m, local frame. From `LocalFrame.to_local` or
+        `mesh.voronoi._relaxed_seeds`.
+    n_fixed : int
+        Number of leading seeds that do not move. Set in `mesh.voronoi._dual_tessellation` or
+        `mesh.voronoi._grid_of_seeds`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated` or `mesh.voronoi.dual`.
+    envelope : object
+        Box of the cells, from `mesh.voronoi.voronoi_envelope`.
+    rounds : int, optional
+        Largest number of rounds that add boundary seeds, from `[mesh.voronoi]` outline_rounds.
+
+    Returns
+    -------
+    Tessellation
+        Seeds, new `n_fixed` and cells.
     """
     import shapely
 
@@ -487,12 +742,31 @@ def cell_topology(
     seeds: np.ndarray | None = None,
     merge: float = TouchNumbers().vertex_merge,
 ) -> CellTopology:
-    """The shared vertices and the rings of the exterior rings of `cells`, all in the local frame [m].
+    """Build the shared vertices and the rings of the cells.
+
+    The rings are the exterior rings of `cells`, in the local frame, in m.
 
     Vertices closer than `merge` m merge into one. Refuses a cell that
     keeps fewer than 3 corners after the merge, listing the position of its seed
     (world frame) when `seeds` is given, cell `i` being the cell of seed `i`:
     a sliver cannot carry a finite-volume cell.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Clipped cell polygons in the local frame, from `mesh.voronoi.tessellate`.
+    frame : LocalFrame
+        Local frame of the cells, from `mesh.voronoi_lines.local_frame`.
+    seeds : np.ndarray | None, optional
+        Seed of each cell (n, 2) in the local frame, None to locate a refused cell by itself. From
+        `Tessellation.seeds`.
+    merge : float, optional
+        Distance in m under which two vertices merge, from `[mesh.touch]` vertex_merge.
+
+    Returns
+    -------
+    CellTopology
+        Vertices and rings.
     """
     import shapely
 
@@ -523,7 +797,24 @@ def cell_topology(
 def _short_cell_listing(
     cells: np.ndarray, frame: LocalFrame, seeds: np.ndarray | None, short: np.ndarray
 ) -> str:
-    """One position per offending cell, from its seed when `seeds` is given, else from the cell itself."""
+    """List one position per refused cell, from its seed or corner.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Cell polygons in the local frame. From `Tessellation.cells`.
+    frame : LocalFrame
+        Local frame of the cells, from `mesh.voronoi_lines.local_frame`.
+    seeds : np.ndarray | None
+        Seed of each cell in the local frame, or None. From `Tessellation.seeds`.
+    short : np.ndarray
+        Indices of the cells with fewer than 3 corners. Set in `mesh.voronoi.cell_topology`.
+
+    Returns
+    -------
+    str
+        Text giving at most `MAX_LISTED` positions in world coordinates.
+    """
     import shapely
 
     rows = short[:MAX_LISTED]
@@ -548,6 +839,20 @@ def _clipped(seeds: np.ndarray, domain: object, envelope: object):
 
     Returns the cells (one per seed, in seed order) and the orphan pieces: parts
     of a split cell that kept no seed. Refuses coincident seeds.
+
+    Parameters
+    ----------
+    seeds : np.ndarray
+        Seeds, (n, 2), in m, local frame.
+    domain : object
+        Domain to mesh, in the local frame.
+    envelope : object
+        Box of the cells, from `mesh.voronoi.voronoi_envelope`.
+
+    Returns
+    -------
+    tuple
+        Cells in seed order, and the orphan pieces.
     """
     import shapely
     import shapely.errors
@@ -582,7 +887,22 @@ def _clipped(seeds: np.ndarray, domain: object, envelope: object):
 
 
 def _seed_pieces(clipped: np.ndarray, seeds: np.ndarray, ids: np.ndarray):
-    """Keep the piece of each split cell nearest its seed; return the kept pieces and the orphans."""
+    """Keep the piece of each split cell nearest its seed; return the kept pieces and the orphans.
+
+    Parameters
+    ----------
+    clipped : np.ndarray
+        Multi-part geometries of the split cells. Set in `mesh.voronoi._clipped`.
+    seeds : np.ndarray
+        Seed of each split cell, (k, 2), in m.
+    ids : np.ndarray
+        Index of the seed of each split cell. Set in `mesh.voronoi._clipped`.
+
+    Returns
+    -------
+    tuple
+        Kept piece of each cell, and the orphan pieces.
+    """
     import shapely
 
     parts, owner = shapely.get_parts(clipped, return_index=True)
@@ -604,7 +924,20 @@ def _seed_pieces(clipped: np.ndarray, seeds: np.ndarray, ids: np.ndarray):
 
 
 def _orphan_seeds(orphans: np.ndarray, boundary: object) -> np.ndarray:
-    """The boundary point nearest each orphan piece, as seed candidates [m]."""
+    """The boundary point nearest each orphan piece, as seed candidates [m].
+
+    Parameters
+    ----------
+    orphans : np.ndarray
+        Orphan pieces, from `mesh.voronoi._clipped`.
+    boundary : object
+        Boundary of the domain. Set in `mesh.voronoi._generated` or `mesh.voronoi.dual`.
+
+    Returns
+    -------
+    np.ndarray
+        Seed candidates, (k, 2), in m.
+    """
     import shapely
 
     if not len(orphans):
@@ -614,7 +947,20 @@ def _orphan_seeds(orphans: np.ndarray, boundary: object) -> np.ndarray:
 
 
 def _hole_seeds(cells: np.ndarray, seeds: np.ndarray) -> np.ndarray:
-    """A point on each interior ring (hole) of a cell, the one farthest from its seed [m]."""
+    """A point on each interior ring (hole) of a cell, the one farthest from its seed [m].
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Clipped cells, from `mesh.voronoi._clipped`.
+    seeds : np.ndarray
+        Seed of each cell, (n, 2), in m. Set in `mesh.voronoi.tessellate`.
+
+    Returns
+    -------
+    np.ndarray
+        One point per hole, (k, 2), in m.
+    """
     import shapely
 
     holed = np.flatnonzero(shapely.get_num_interior_rings(cells) > 0)
@@ -631,7 +977,22 @@ def _hole_seeds(cells: np.ndarray, seeds: np.ndarray) -> np.ndarray:
 
 
 def _far_from(candidates: np.ndarray, seeds: np.ndarray, gap: float) -> np.ndarray:
-    """The candidates at more than `gap` [m] from every seed and from each other, deduplicated."""
+    """The candidates at more than `gap` [m] from every seed and from each other, deduplicated.
+
+    Parameters
+    ----------
+    candidates : np.ndarray
+        Seed candidates, (k, 2), in m. Set in `mesh.voronoi.tessellate`.
+    seeds : np.ndarray
+        Existing seeds, (n, 2), in m. Set in `mesh.voronoi.tessellate`.
+    gap : float
+        Least distance in m to a seed and between candidates. Set in `mesh.voronoi.tessellate`.
+
+    Returns
+    -------
+    np.ndarray
+        Candidates kept.
+    """
     from scipy.spatial import cKDTree
 
     if not len(candidates):
@@ -646,7 +1007,20 @@ def _far_from(candidates: np.ndarray, seeds: np.ndarray, gap: float) -> np.ndarr
 
 
 def _merged_vertices(coords: np.ndarray, merge: float) -> np.ndarray:
-    """One id per vertex, the vertices closer than `merge` m merged by connected components."""
+    """One id per vertex, the vertices closer than `merge` m merged by connected components.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Corner coordinates of the rings, (n, 2), in m. Set in `mesh.voronoi.cell_topology`.
+    merge : float
+        Distance in m under which two vertices merge, from `[mesh.touch]` vertex_merge.
+
+    Returns
+    -------
+    np.ndarray
+        Vertex id of each corner.
+    """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
@@ -669,7 +1043,20 @@ def _merged_vertices(coords: np.ndarray, merge: float) -> np.ndarray:
 
 
 def _new_corner(vertex_of: np.ndarray, owner: np.ndarray) -> np.ndarray:
-    """Drop the repeated corners of the rings: a vertex kept twice in a row, and the closing repeat."""
+    """Drop the repeated corners of the rings: a vertex kept twice in a row, and the closing repeat.
+
+    Parameters
+    ----------
+    vertex_of : np.ndarray
+        Vertex id of each corner, from `mesh.voronoi._merged_vertices`.
+    owner : np.ndarray
+        Ring index of each corner. Set in `mesh.voronoi.cell_topology`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the corners kept.
+    """
     same_ring = np.r_[False, owner[1:] == owner[:-1]]
     keep = ~(same_ring & (vertex_of == np.r_[-1, vertex_of[:-1]]))
     starts = np.flatnonzero(~same_ring)
@@ -687,7 +1074,20 @@ GEOLOGY_FAMILY = "geology"
 
 
 def face_family_table(plan: ConstraintPlan, local: Grid) -> FaceTable | None:
-    """The faces of the mirror pairs and of the box sides, one row per mesh edge, per family."""
+    """The faces of the mirror pairs and of the box sides, one row per mesh edge, per family.
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds and faces, from `mesh.voronoi_constraints.place_constraints`.
+    local : Grid
+        Voronoi grid in the local frame. Set in `mesh.voronoi._grid_of_seeds`.
+
+    Returns
+    -------
+    FaceTable | None
+        Face table, None when no family has a face.
+    """
     geometry, vertices = geometry_of(local), local.vertices
     families: list[tuple[str, dict[str, np.ndarray]]] = []
     segments, cells, nodes, edges = _mirror_faces(plan, local)
@@ -725,7 +1125,24 @@ def face_family_table(plan: ConstraintPlan, local: Grid) -> FaceTable | None:
 def cell_zones(
     plan: ConstraintPlan, local: Grid, table: FaceTable | None, zones_known: bool
 ) -> np.ndarray | None:
-    """The zone of each cell from the geology pairs, -1 where it is not one zone."""
+    """The zone of each cell from the geology pairs, -1 where it is not one zone.
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds and faces, from `mesh.voronoi_constraints.place_constraints`.
+    local : Grid
+        Voronoi grid in the local frame. Set in `mesh.voronoi._grid_of_seeds`.
+    table : FaceTable | None
+        Faces of the families, from `mesh.voronoi.face_family_table`.
+    zones_known : bool
+        Whether the lines carry zone names. Set in `mesh.voronoi._grid_of_seeds`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Zone index of each cell, None without geology faces or zone names.
+    """
     if table is None or GEOLOGY_FAMILY not in table.names or not zones_known:
         return None
     geometry, vertices = geometry_of(local), local.vertices
@@ -752,7 +1169,23 @@ def cell_zones(
 
 
 def _single_label(owner: np.ndarray, label: np.ndarray, size: int) -> np.ndarray:
-    """The label of each owner when it has exactly one, -1 otherwise."""
+    """The label of each owner when it has exactly one, -1 otherwise.
+
+    Parameters
+    ----------
+    owner : np.ndarray
+        Owner index of each label. From `mesh.cells.components_without` or set in
+        `mesh.voronoi.cell_zones`.
+    label : np.ndarray
+        Labels, 0 or more. Set in `mesh.voronoi.cell_zones`.
+    size : int
+        Number of owners. From `Geometry.n_cells` or set in `mesh.voronoi.cell_zones`.
+
+    Returns
+    -------
+    np.ndarray
+        One label per owner.
+    """
     low = np.full(size, np.iinfo(np.int64).max, dtype=np.int64)
     high = np.full(size, -1, dtype=np.int64)
     np.minimum.at(low, owner, label)
@@ -763,7 +1196,31 @@ def _single_label(owner: np.ndarray, label: np.ndarray, size: int) -> np.ndarray
 def _shared_rows(
     faces, family: int, segments: np.ndarray, edges: np.ndarray, own: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The rows of the shared stretches of `family` that are not already an own row, with their flip."""
+    """Give the shared rows of a family that are not own rows.
+
+    The rows are those of its shared stretches, each with its flip.
+
+    Parameters
+    ----------
+    faces : FaceLineState
+        Face segments of the plan, from `ConstraintPlan.faces`.
+    family : int
+        Index of the family in `ConstraintPlan.family_names`. Set in
+        `mesh.voronoi.face_family_table`.
+    segments : np.ndarray
+        Segments that became mesh edges, from `mesh.voronoi._mirror_faces`.
+    edges : np.ndarray
+        Mesh edge id of each of these segments, from `mesh.voronoi._mirror_faces`.
+    own : np.ndarray
+        Rows of `segments` that the family owns. Set in `mesh.voronoi.face_family_table`.
+
+    Returns
+    -------
+    rows : np.ndarray
+        Rows of `segments` shared with the family.
+    flip : np.ndarray
+        True where a row runs against the family line.
+    """
     picked = faces.shared_family == family
     row_of = {int(segment): k for k, segment in enumerate(segments.tolist())}
     found = [
@@ -786,7 +1243,20 @@ def _shared_rows(
 
 
 def _mirror_faces(plan: ConstraintPlan, local: Grid):
-    """The conformal mirror segments of `plan` that became a mesh edge: segments, cells, nodes, edges."""
+    """Find the conformal mirror segments that became a mesh edge.
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds and faces, from `mesh.voronoi_constraints.place_constraints`.
+    local : Grid
+        Voronoi grid in the local frame. Set in `mesh.voronoi._grid_of_seeds`.
+
+    Returns
+    -------
+    tuple
+        Segment ids, their two cells (k, 2), their two nodes (k, 2) and their mesh edge ids.
+    """
     geometry, vertices = geometry_of(local), local.vertices
     faces = plan.faces
     segments = np.flatnonzero(faces.segment_conformal & (faces.segment_seeds >= 0).all(axis=1))
@@ -803,7 +1273,20 @@ def _mirror_faces(plan: ConstraintPlan, local: Grid):
 
 
 def _side_faces(geometry: Geometry, vertices: np.ndarray):
-    """The ``boundary:<side>`` families: the boundary faces on each side of the vertex box."""
+    """The ``boundary:<side>`` families: the boundary faces on each side of the vertex box.
+
+    Parameters
+    ----------
+    geometry : Geometry
+        Edges and cells of the grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the grid, (m, 2), in m. From `Grid.vertices`.
+
+    Returns
+    -------
+    list
+        One (family name, columns) pair per side that has faces.
+    """
     outer = np.flatnonzero(geometry.edge_cells[:, 1] < 0)
     pairs = geometry.edge_nodes[outer]
     side = box_side_of_edges(vertices, pairs[:, 0], pairs[:, 1])
@@ -833,7 +1316,18 @@ def _side_faces(geometry: Geometry, vertices: np.ndarray):
 
 
 def _loose_segments(plan: ConstraintPlan) -> np.ndarray:
-    """The geology segments that yielded (lost their pair), as linestrings."""
+    """The geology segments that yielded (lost their pair), as linestrings.
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds and faces, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    np.ndarray
+        Geology segments without a mirror pair, as shapely lines.
+    """
     import shapely
 
     faces = plan.faces
@@ -852,7 +1346,26 @@ def _lost_pair_edges(
     vertices: np.ndarray,
     mixed: np.ndarray,
 ) -> np.ndarray:
-    """The interior edges that touch a mixed cell or a loose segment."""
+    """The interior edges that touch a mixed cell or a loose segment.
+
+    Parameters
+    ----------
+    loose : np.ndarray
+        Geology segments without a mirror pair, from `mesh.voronoi._loose_segments`.
+    plan : ConstraintPlan
+        Constraint seeds and faces, from `mesh.voronoi_constraints.place_constraints`.
+    geometry : Geometry
+        Edges and cells of the grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the grid, (m, 2), in m. From `Grid.vertices`.
+    mixed : np.ndarray
+        Ids of the mixed cells, from `mesh.voronoi._mixed_cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Ids of the interior edges.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -866,7 +1379,24 @@ def _lost_pair_edges(
 
 
 def _mixed_cells(loose: np.ndarray, geometry: Geometry, vertices: np.ndarray, touch: TouchNumbers):
-    """The cells crossed by a loose segment, within a relative face tolerance."""
+    """The cells crossed by a loose segment, within a relative face tolerance.
+
+    Parameters
+    ----------
+    loose : np.ndarray
+        Geology segments without a mirror pair, from `mesh.voronoi._loose_segments`.
+    geometry : Geometry
+        Edges and cells of the grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the grid, (m, 2), in m. From `Grid.vertices`.
+    touch : TouchNumbers
+        Touch tolerances, from `[mesh.touch]`.
+
+    Returns
+    -------
+    np.ndarray
+        Ids of the cells crossed.
+    """
     import shapely
 
     if not loose.size:
@@ -881,7 +1411,18 @@ def _mixed_cells(loose: np.ndarray, geometry: Geometry, vertices: np.ndarray, to
 
 
 def padded(rings: Sequence[np.ndarray]) -> np.ndarray:
-    """One int32 row of vertex ids per cell, padded with -1."""
+    """One int32 row of vertex ids per cell, padded with -1.
+
+    Parameters
+    ----------
+    rings : Sequence[np.ndarray]
+        Vertex ids of each cell, from `CellTopology.rings`.
+
+    Returns
+    -------
+    np.ndarray
+        Int32 array (cells, largest node count).
+    """
     width = max(len(ring) for ring in rings)
     rows = np.full((len(rings), width), -1, dtype=np.int32)
     for k, ring in enumerate(rings):
@@ -890,11 +1431,30 @@ def padded(rings: Sequence[np.ndarray]) -> np.ndarray:
 
 
 def _prepared(plan: MeshPlan, outline: float, numbers: LineNumbers) -> tuple[SizeField, tuple]:
-    """The size field of the plan (a constant one at `nominal_size` when it has none) and the resampled lines.
+    """Give the size field of the plan and the resampled lines.
+
+    A plan without a size field gets a constant one at `nominal_size`.
 
     The lines are clipped to the domain once here, in the world frame, within
     `outline` times the domain extent: a line within that tolerance outside the
     domain is kept whole.
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+    outline : float
+        Tolerance to the domain outline, as a share of the domain extent, from `[mesh.voronoi]`
+        outline.
+    numbers : LineNumbers
+        Line numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    size_field : SizeField
+        Target cell sizes on the DEM grid.
+    lines : tuple
+        Line families clipped and resampled, in the world frame.
     """
     size_field = plan.size_field
     if size_field is None:
@@ -910,7 +1470,20 @@ def _prepared(plan: MeshPlan, outline: float, numbers: LineNumbers) -> tuple[Siz
 
 
 def _generated(options: MeshOptions, plan: MeshPlan) -> Grid:
-    """The generated mesh: the steps 1 to 6 of the module docstring."""
+    """The generated mesh: the steps 1 to 6 of the module docstring.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    Grid
+        Voronoi grid in world coordinates.
+    """
     import shapely
 
     size_field, lines = _prepared(plan, options.voronoi.outline, options.lines)
@@ -939,7 +1512,26 @@ def _free_seeds(
     h: SizeSampler,
     numbers: VoronoiNumbers,
 ) -> np.ndarray:
-    """Step 2: the free seeds at the h^-2 density, in Morton order, local frame [m]."""
+    """Step 2: the free seeds at the h^-2 density, in Morton order, local frame [m].
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Plan whose seed starts the draw, from `mesh.plan.plan`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated`.
+    constraints : ConstraintPlan
+        Constraint seeds, from `mesh.voronoi_constraints.place_constraints`.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    numbers : VoronoiNumbers
+        Numbers of the generator, from `[mesh.voronoi]`.
+
+    Returns
+    -------
+    np.ndarray
+        Free seeds (n, 2) in m.
+    """
     n_constraint = len(constraints.seeds.xy)
     hard, _ = constraint_disks(constraints, numbers)
     if len(hard.center):
@@ -968,7 +1560,26 @@ def _relaxed_seeds(
     h: SizeSampler,
     domain: object,
 ) -> np.ndarray:
-    """Step 3: the constraint seeds followed by the relaxed free seeds, local frame [m]."""
+    """Step 3: the constraint seeds followed by the relaxed free seeds, local frame [m].
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    constraints : ConstraintPlan
+        Constraint seeds, from `mesh.voronoi_constraints.place_constraints`.
+    free : np.ndarray
+        Free seeds (n, 2) in m, from `mesh.voronoi._free_seeds`.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated`.
+
+    Returns
+    -------
+    np.ndarray
+        All seeds (k, 2) in m.
+    """
     n_constraint = len(constraints.seeds.xy)
     tolerance = options.lloyd_tolerance
     return relax(
@@ -992,6 +1603,16 @@ def imposed_face_lines(plan: ConstraintPlan) -> dict[str, tuple[object, ...]]:
     of the commitment. For the lake family every segment counts, because an open shore
     only warns. A line crossed by a river is checked like any other: its crossing segment
     keeps its pair.
+
+    Parameters
+    ----------
+    plan : ConstraintPlan
+        Constraint seeds and faces, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    dict[str, tuple[object, ...]]
+        Line stretches of each family name.
     """
     import shapely
 
@@ -1061,7 +1682,27 @@ def _check_voronoi_build(
     seeds: np.ndarray,
     face_lines: Mapping[str, tuple],
 ) -> None:
-    """Cheap build checks: cell validity and coverage, generator containment, chains, imposed faces."""
+    """Cheap build checks: cell validity and coverage, generator containment, chains, imposed faces.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : ConstraintPlan
+        Constraint seeds and chains, from `mesh.voronoi_constraints.place_constraints`.
+    local : Grid
+        Voronoi grid in the local frame. Set in `mesh.voronoi._grid_of_seeds`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated`.
+    frame : LocalFrame
+        Local frame, from `mesh.voronoi_lines.local_frame`.
+    cells : np.ndarray
+        Clipped cell polygons, from `Tessellation.cells`.
+    seeds : np.ndarray
+        Seeds in the local frame, from `Tessellation.seeds`.
+    face_lines : Mapping[str, tuple]
+        Face lines of each family name, in the local frame. Set in `mesh.voronoi._generated`.
+    """
     import shapely
 
     check_domain_coverage(local, domain, origin=frame.origin)
@@ -1106,7 +1747,34 @@ def _grid_of_seeds(
     zones: tuple[str, ...],
     face_lines: Mapping[str, tuple],
 ) -> Grid:
-    """Steps 4 to 6: the tessellation, the topology, the families, the `Grid` in world coordinates."""
+    """Steps 4 to 6: the tessellation, the topology, the families, the `Grid` in world coordinates.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+    constraints : ConstraintPlan
+        Constraint seeds, faces and chains, from `mesh.voronoi_constraints.place_constraints`.
+    seeds : np.ndarray
+        Constraint then free seeds, (n, 2), in m, from `mesh.voronoi._relaxed_seeds`.
+    frame : LocalFrame
+        Local frame, from `mesh.voronoi_lines.local_frame`.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi._generated`.
+    zones : tuple[str, ...]
+        Zone names of the lines, from `mesh.families.zone_names`.
+    face_lines : Mapping[str, tuple]
+        Face lines of each family name, in the local frame. Set in `mesh.voronoi._generated`.
+
+    Returns
+    -------
+    Grid
+        Voronoi grid in world coordinates.
+    """
     n_constraint = len(constraints.seeds.xy)
     numbers, touch = options.voronoi, options.touch
     tess = tessellate(
@@ -1159,7 +1827,22 @@ _SIDE_STATEMENT = (
 
 
 def voronoi(options: MeshOptions, plan: MeshPlan) -> Grid:
-    """The Voronoi mesh of the plan: around generated generators, or around the vertices of a read triangulation."""
+    """Build the Voronoi mesh of the plan.
+
+    The generators are generated, or are the vertices of a read triangulation.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Domain, lines and cell sizes to mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    Grid
+        Voronoi grid.
+    """
     if plan.triangulation is not None:
         return annotate_side_cells(dual(plan, options), _SIDE_STATEMENT)
     grid = _generated(options, plan)
@@ -1174,7 +1857,22 @@ NO_STAIRCASE_FAMILIES = ("lakes",)
 
 
 def _bridged(cells: np.ndarray, grid: Grid, centers: np.ndarray) -> np.ndarray:
-    """The chain with a bridge cell inserted where two consecutive cells are not neighbours."""
+    """The chain with a bridge cell inserted where two consecutive cells are not neighbours.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Cell ids of a chain, in order. Set in `mesh.voronoi.dual_chains`.
+    grid : Grid
+        Voronoi grid. From `mesh.voronoi._dual_tessellation`.
+    centers : np.ndarray
+        Centre of each cell, (n, 2), in m. From `mesh.voronoi._dual_tessellation`.
+
+    Returns
+    -------
+    np.ndarray
+        Cell ids of the chain.
+    """
     out = [int(cells[0])]
     for nxt in cells[1:].tolist():
         last = out[-1]
@@ -1190,7 +1888,22 @@ def _bridged(cells: np.ndarray, grid: Grid, centers: np.ndarray) -> np.ndarray:
 
 
 def dual_chains(tri: ReadTriangulation, grid: Grid, centers: np.ndarray) -> tuple[Chain, ...]:
-    """One chain per line of each cell family: the dual cells of its vertices, in order."""
+    """One chain per line of each cell family: the dual cells of its vertices, in order.
+
+    Parameters
+    ----------
+    tri : ReadTriangulation
+        Read triangulation, from `mesh.voronoi.read_triangulation`.
+    grid : Grid
+        Dual Voronoi grid. From `mesh.voronoi._dual_tessellation`.
+    centers : np.ndarray
+        Centre of each cell, (n, 2), in m. From `mesh.voronoi._dual_tessellation`.
+
+    Returns
+    -------
+    tuple[Chain, ...]
+        Chains.
+    """
     chains: list[Chain] = []
     for name in tri.cell_families:
         family = tri.get(name)
@@ -1208,7 +1921,22 @@ def dual_chains(tri: ReadTriangulation, grid: Grid, centers: np.ndarray) -> tupl
 
 
 def _vertex_votes(tri: ReadTriangulation, triangle_label: np.ndarray, n_labels: int):
-    """The label each triangulation vertex votes for, by the area of its known triangles."""
+    """The label each triangulation vertex votes for, by the area of its known triangles.
+
+    Parameters
+    ----------
+    tri : ReadTriangulation
+        Read triangulation, from `mesh.voronoi.read_triangulation`.
+    triangle_label : np.ndarray
+        Label of each triangle, -1 when unknown. From `mesh.cells.components_without`.
+    n_labels : int
+        Number of labels. Set in `mesh.voronoi._staircase`.
+
+    Returns
+    -------
+    np.ndarray
+        Label of each vertex, -1 when no triangle around it has one.
+    """
     triangles = tri.grid.cells
     weights = np.zeros((len(tri.grid.vertices), n_labels))
     known = triangle_label >= 0
@@ -1224,7 +1952,26 @@ def _vertex_votes(tri: ReadTriangulation, triangle_label: np.ndarray, n_labels: 
 def _staircase(
     family: FamilyEdges, tri: ReadTriangulation, geometry: Geometry, vertices: np.ndarray
 ) -> FamilyEdges | None:
-    """The staircase of dual faces between the two sides of `family`: the faces whose cells differ in side."""
+    """Build the dual faces between the two sides of a family.
+
+    The staircase is made of the faces whose two cells differ in side.
+
+    Parameters
+    ----------
+    family : FamilyEdges
+        Face rows of one family on the triangulation. Set in `mesh.voronoi.dual_face_families`.
+    tri : ReadTriangulation
+        Read triangulation, from `mesh.voronoi.read_triangulation`.
+    geometry : Geometry
+        Edges and cells of the dual grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the dual grid, (m, 2), in m. From `mesh.voronoi._dual_tessellation`.
+
+    Returns
+    -------
+    FamilyEdges | None
+        Rows of the dual faces, None when no face separates the sides.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -1275,7 +2022,22 @@ def _staircase(
 def dual_face_families(
     tri: ReadTriangulation, geometry: Geometry, vertices: np.ndarray
 ) -> tuple[FamilyEdges, ...]:
-    """The staircase of every face family of the triangulation but sides, cell and lake shores."""
+    """The staircase of every face family of the triangulation but sides, cell and lake shores.
+
+    Parameters
+    ----------
+    tri : ReadTriangulation
+        Read triangulation, from `mesh.voronoi.read_triangulation`.
+    geometry : Geometry
+        Edges and cells of the dual grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the dual grid, (m, 2), in m. From `mesh.voronoi._dual_tessellation`.
+
+    Returns
+    -------
+    tuple[FamilyEdges, ...]
+        Face rows of each family.
+    """
     out = []
     for family in tri.families:
         if (
@@ -1291,7 +2053,22 @@ def dual_face_families(
 
 
 def _plain_rows(name: str, edges: np.ndarray, geometry: Geometry) -> FamilyEdges:
-    """The family `name` on the mesh edges `edges`, zones and line unknown."""
+    """The family `name` on the mesh edges `edges`, zones and line unknown.
+
+    Parameters
+    ----------
+    name : str
+        Name of the family.
+    edges : np.ndarray
+        Ids of the mesh edges. Set in `mesh.voronoi.river_faces` or `mesh.voronoi.side_faces`.
+    geometry : Geometry
+        Edges and cells of the grid, from `grid.geometry`.
+
+    Returns
+    -------
+    FamilyEdges
+        Face rows.
+    """
     unknown = np.full(edges.size, -1, dtype=np.int32)
     return FamilyEdges(
         name=name,
@@ -1309,7 +2086,22 @@ def _plain_rows(name: str, edges: np.ndarray, geometry: Geometry) -> FamilyEdges
 def river_faces(
     tri: ReadTriangulation, geometry: Geometry, vertices: np.ndarray
 ) -> FamilyEdges | None:
-    """The dual faces a river edge of the triangulation crosses, so the river cells touch them."""
+    """The dual faces a river edge of the triangulation crosses, so the river cells touch them.
+
+    Parameters
+    ----------
+    tri : ReadTriangulation
+        Read triangulation, from `mesh.voronoi.read_triangulation`.
+    geometry : Geometry
+        Edges and cells of the dual grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the dual grid, (m, 2), in m. From `mesh.voronoi._dual_tessellation`.
+
+    Returns
+    -------
+    FamilyEdges | None
+        River face rows, None without a river or a crossed face.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -1333,7 +2125,25 @@ def side_faces(
     centers: np.ndarray,
     side_centre: float = TouchNumbers().side_centre,
 ) -> tuple[FamilyEdges, ...]:
-    """The families ``boundary:<side>``: the boundary faces on a side of the vertex box."""
+    """The families ``boundary:<side>``: the boundary faces on a side of the vertex box.
+
+    Parameters
+    ----------
+    geometry : Geometry
+        Edges and cells of the grid, from `grid.geometry`.
+    vertices : np.ndarray
+        Vertex coordinates of the grid, (m, 2), in m. From `mesh.voronoi._dual_tessellation`.
+    centers : np.ndarray
+        Centre of each cell, (n, 2), in m. From `mesh.voronoi._dual_tessellation`.
+    side_centre : float, optional
+        Distance of a centre to a side under which it lies on it, as a share of the cell size, from
+        `[mesh.touch]` side_centre.
+
+    Returns
+    -------
+    tuple[FamilyEdges, ...]
+        Face rows of each side that has faces.
+    """
     outer = np.flatnonzero(geometry.edge_cells[:, 1] < 0)
     pairs = geometry.edge_nodes[outer]
     side_of_face = box_side_of_edges(vertices, pairs[:, 0], pairs[:, 1])
@@ -1365,7 +2175,23 @@ _NOTE_TRIANGLES = "the triangulation was read, its family lines were not embedde
 
 @dataclass(frozen=True, eq=False)
 class ReadTriangulation:
-    """A read triangulation as a triangle grid, with its families and the zone names they index."""
+    """A read triangulation as a triangle grid, with its families and the zone names they index.
+
+    Parameters
+    ----------
+    grid : Grid
+        Triangle grid of the read triangulation.
+    lookup : EdgeLookup
+        Edge lookup of the triangles.
+    families : tuple[FamilyEdges, ...]
+        Face rows of each family, box sides included.
+    zone_names : tuple[str, ...]
+        Names that the zone indices point to.
+    cell_families : tuple[str, ...]
+        Names of the families meshed as cells.
+    notes : tuple[str, ...]
+        Notes of the reading.
+    """
 
     grid: Grid
     lookup: EdgeLookup
@@ -1375,14 +2201,38 @@ class ReadTriangulation:
     notes: tuple[str, ...]
 
     def get(self, name: str) -> FamilyEdges | None:
-        """The family named `name`, or None."""
+        """The family named `name`, or None.
+
+        Parameters
+        ----------
+        name : str
+            Name of the family.
+
+        Returns
+        -------
+        FamilyEdges | None
+            Face rows of that family, or None.
+        """
         return next((family for family in self.families if family.name == name), None)
 
 
 def read_triangulation(
     plan: MeshPlan, edge_on_line: float = LineNumbers().edge_on_line
 ) -> ReadTriangulation:
-    """The families of the triangulation of `plan`: physical line groups first, else the lines."""
+    """The families of the triangulation of `plan`: physical line groups first, else the lines.
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Plan holding the read triangulation, from `mesh.plan.plan`.
+    edge_on_line : float, optional
+        Distance in m within which an edge lies on a line, from `[mesh.lines]`.
+
+    Returns
+    -------
+    ReadTriangulation
+        Triangulation with its families.
+    """
     triangulation = plan.triangulation
     vertices = np.asarray(triangulation.vertices, dtype=np.float64)
     triangles = np.asarray(triangulation.triangles, dtype=np.int64)
@@ -1419,7 +2269,26 @@ def _dual_tessellation(
     frame: LocalFrame,
     domain: object,
 ):
-    """Step 4 on the triangulation vertices: the local and world Grids of the tessellation."""
+    """Step 4 on the triangulation vertices: the local and world Grids of the tessellation.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    tri : ReadTriangulation
+        Read triangulation, from `mesh.voronoi.read_triangulation`.
+    plan : MeshPlan
+        Plan of the mesh, from `mesh.plan.plan`.
+    frame : LocalFrame
+        Local frame, from `mesh.voronoi_lines.local_frame`.
+    domain : object
+        Domain to mesh, in the local frame. Set in `mesh.voronoi.dual`.
+
+    Returns
+    -------
+    tuple
+        Voronoi grid in world coordinates, and its centres.
+    """
     generators = tri.grid.vertices
     seeds = frame.to_local(generators)
     numbers, touch = options.voronoi, options.touch
@@ -1450,7 +2319,22 @@ def _dual_tessellation(
 
 
 def dual(plan: MeshPlan, options: MeshOptions | None = None) -> Grid:
-    """The dual of the triangulation of `plan`: steps 4 and 5 on its vertices, with the family staircases."""
+    """Build the dual of the triangulation of the plan.
+
+    Steps 4 and 5 run on its vertices, with the family staircases.
+
+    Parameters
+    ----------
+    plan : MeshPlan
+        Plan holding the read triangulation, from `mesh.plan.plan`.
+    options : MeshOptions | None, optional
+        Mesh options, from `[mesh]`, the defaults when None.
+
+    Returns
+    -------
+    Grid
+        Voronoi grid.
+    """
     import shapely
 
     options = options or MeshOptions()

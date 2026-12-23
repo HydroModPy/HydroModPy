@@ -43,6 +43,23 @@ def record(
     """Write the results of the solved flow. Return the store, open for the transports.
 
     `fitted` has the keys of the project whose values a calibration found.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder to write in. Set in `pipeline.run._play`.
+    prepared : Prepared
+        Project with its site, data and Model. Set in `pipeline.run._fill`.
+    sim : Sim
+        Solved simulation of the flow. Set in `pipeline.run._solve_and_record`.
+    fitted : Collection[str], optional
+        Keys of the project whose values a calibration found. Set in
+        `pipeline.run._solve_and_record`.
+
+    Returns
+    -------
+    FolderStore
+        Store of the run, open for the transports.
     """
     refuse_a_sealed_run(folder.path)
     project, model = prepared.project, prepared.model
@@ -78,7 +95,25 @@ def record(
 
 
 def kept_fields(asked: list[str] | None, sim: Sim) -> frozenset[str] | None:
-    """The fields the solver stores: all of them unless `[run] fields` names some."""
+    """The fields the solver stores: all of them unless `[run] fields` names some.
+
+    Parameters
+    ----------
+    asked : list[str] | None
+        Field names of `[run] fields`, None when it is not written. From `Prepared.project`.
+    sim : Sim
+        Solved simulation of the flow. Set in `pipeline.run._solve_and_record`.
+
+    Returns
+    -------
+    frozenset[str] | None
+        Fields to store, None for all of them.
+
+    Raises
+    ------
+    ConfigError
+        When a name is not written by the solver.
+    """
     if asked is None:
         return None
     writes = [name for name in module_of(sim.solver).WRITES if name in FIELDS]
@@ -97,10 +132,37 @@ def parameters(model: Model, options: ModelOptions, fitted: Collection[str] = ()
     """The parameters of the run in SI, one row per zone of each property.
 
     A value is calibrated when a key of `fitted` writes it: alone, for its zone, or by its factor.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run. From `Prepared.model`.
+    options : ModelOptions
+        Section `[model]`. From `Prepared.project`.
+    fitted : Collection[str], optional
+        Keys of the project whose values a calibration found. Set in
+        `pipeline.run._solve_and_record`.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per zone of each property, in SI.
     """
     declared = properties_of(options, transient=True)
 
     def form(name: str) -> str:
+        """Tell how a property is declared.
+
+        Parameters
+        ----------
+        name : str
+            Name of the property. Set in `pipeline.record.parameters`.
+
+        Returns
+        -------
+        str
+            "map", "zones" or "value".
+        """
         field = declared[name]
         return "map" if field.map is not None else "zones" if field.zones is not None else "value"
 
@@ -127,7 +189,15 @@ def parameters(model: Model, options: ModelOptions, fitted: Collection[str] = ()
 
 
 def write_layers(folder: RunFolder, prepared: Prepared) -> None:
-    """The catchment and the river networks, traced and observed, as GeoParquet tables."""
+    """The catchment and the river networks, traced and observed, as GeoParquet tables.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder to write in. Set in `pipeline.run._play`.
+    prepared : Prepared
+        Project with its site and data. Set in `pipeline.run._fill`.
+    """
     site = prepared.site
     layers = geographic_tables(site)
     layers[table_name("generated")] = network_table(site)
@@ -140,7 +210,26 @@ def write_layers(folder: RunFolder, prepared: Prepared) -> None:
 
 
 def series_rows(station: str, variable: str, stamps: np.ndarray, values) -> pd.DataFrame:
-    """The rows of a simulated series in the table `timeseries`, one per saved step."""
+    """The rows of a simulated series in the table `timeseries`, one per saved step.
+
+    Parameters
+    ----------
+    station : str
+        Station identifier.
+    variable : str
+        Name of the series.
+    stamps : np.ndarray
+        End of each saved step, in s since 1970. From `MemoryStore.time` or
+        `pipeline.record.saved_stamps`.
+    values : array-like
+        Simulated values, one per saved step. Set in `pipeline.record.catchment_rows` or
+        `pipeline.record.write_points`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Rows of the table `timeseries`.
+    """
     return pd.DataFrame(
         {
             "station_id": station,
@@ -155,12 +244,33 @@ def series_rows(station: str, variable: str, stamps: np.ndarray, values) -> pd.D
 
 
 def saved_stamps(store: FolderStore) -> np.ndarray:
-    """The end of each saved step, s since 1970. A run saved by step has more than its periods."""
+    """The end of each saved step, s since 1970. A run saved by step has more than its periods.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to read. Set in `pipeline.record.record`.
+
+    Returns
+    -------
+    np.ndarray
+        End of each saved step, in s since 1970.
+    """
     return np.asarray(store.root()["time"][:])
 
 
 def write_catchment_series(folder: RunFolder, store: FolderStore, model: Model) -> None:
-    """The discharge of the catchment and the net flow of its wells, from the budgets."""
+    """The discharge of the catchment and the net flow of its wells, from the budgets.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder that holds the tables. Set in `pipeline.run._play`.
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    model : Model
+        Model of the run. From `Prepared.model`.
+    """
     tables = {
         name: pd.read_parquet(file)
         for name in ("budgets", "timeseries")
@@ -171,7 +281,24 @@ def write_catchment_series(folder: RunFolder, store: FolderStore, model: Model) 
 
 
 def catchment_rows(tables: dict, stamps: np.ndarray, model: Model) -> list[pd.DataFrame]:
-    """The rows of the series of the whole catchment, from the tables the solver gave."""
+    """The rows of the series of the whole catchment, from the tables the solver gave.
+
+    Parameters
+    ----------
+    tables : dict
+        Tables `budgets` and `timeseries` that the solver gave, by name. From `MemoryStore.tables`
+        or set in `pipeline.record.write_catchment_series`.
+    stamps : np.ndarray
+        End of each saved step, in s since 1970. From `MemoryStore.time` or
+        `pipeline.record.saved_stamps`.
+    model : Model
+        Model of the run. From `Prepared.model`.
+
+    Returns
+    -------
+    list[pd.DataFrame]
+        Rows of each catchment series, empty without budgets or when the solver gave them.
+    """
     series = tables.get("timeseries")
     if "budgets" not in tables or (
         # the lumped reservoir gives its own discharge, it has no cell to sum
@@ -190,7 +317,32 @@ def catchment_rows(tables: dict, stamps: np.ndarray, model: Model) -> list[pd.Da
 
 
 def _layer_of(name: str, point: PointOptions, model: Model, face: int, first: int) -> int:
-    """The layer of a point: its number, the one at its depth, else the first active one."""
+    """The layer of a point: its number, the one at its depth, else the first active one.
+
+    Parameters
+    ----------
+    name : str
+        Name of the point in `[run.points]`. Set in `pipeline.record.write_points`.
+    point : PointOptions
+        Layer or depth of the point, from `[run.points.<name>]`.
+    model : Model
+        Model of the run. From `Sim.model`.
+    face : int
+        Flat cell index of the point. Set in `pipeline.record.write_points`.
+    first : int
+        Layer taken when the point gives neither layer nor depth. Set in
+        `pipeline.record.write_points`.
+
+    Returns
+    -------
+    int
+        Layer of the point, from 0.
+
+    Raises
+    ------
+    ConfigError
+        When the layer does not exist or the depth is under the aquifer.
+    """
     botm = np.asarray(model.column.botm).reshape(len(model.column.botm), -1)[:, face]
     if point.depth is None:
         layer = first if point.layer is None else point.layer
@@ -211,7 +363,22 @@ def _layer_of(name: str, point: PointOptions, model: Model, face: int, first: in
 
 
 def write_points(store: FolderStore, prepared: Prepared, sim: Sim) -> None:
-    """The head at each point of `[run.points]`, unrounded, and the cell it was read in."""
+    """The head at each point of `[run.points]`, unrounded, and the cell it was read in.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    prepared : Prepared
+        Project of the run. Set in `pipeline.run._fill`.
+    sim : Sim
+        Solved simulation of the flow. Set in `pipeline.run._solve_and_record`.
+
+    Raises
+    ------
+    ConfigError
+        When a point is outside the mesh.
+    """
     points = prepared.project.run.points
     if not points:
         return
@@ -235,9 +402,29 @@ def write_points(store: FolderStore, prepared: Prepared, sim: Sim) -> None:
 def keep_solver(
     folder: RunFolder, work: Path | None, *, keep: bool, label: str = ""
 ) -> Path | None:
-    """Move the work folder of a solver to `solver/<name>` of the run, or delete it. Give where it is.
+    """Move or delete the work folder of a solver.
+
+    It moves to `solver/<name>` of the run.
 
     The `label` of a transport is added to the name, because two solutes share it.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder. Set in `pipeline.run._play`.
+    work : Path | None
+        Work folder of the solver, None for none. Set in `pipeline.run._fill` or
+        `pipeline.run._solve_and_record`.
+    keep : bool
+        True to keep the folder, False to delete it.
+    label : str, optional
+        Label of a transport, added to the folder name. Set in `pipeline.run._fill` or
+        `pipeline.run._solve_and_record`.
+
+    Returns
+    -------
+    Path | None
+        New folder, None when nothing is kept.
     """
     if work is None or not Path(work).exists():
         return None
@@ -255,7 +442,18 @@ LAST_LINES = 8
 
 
 def last_lines(folder: Path | None) -> str:
-    """The end of what a solver printed, else of its newest listing: it says why it stopped."""
+    """The end of what a solver printed, else of its newest listing: it says why it stopped.
+
+    Parameters
+    ----------
+    folder : Path | None
+        Folder of the solver files, None for none. From `pipeline.record.keep_solver`.
+
+    Returns
+    -------
+    str
+        Last lines of its newest output, "" when there is none.
+    """
     if folder is None:
         return ""
     listings = sorted(folder.glob("*.l*st"), key=lambda path: path.stat().st_mtime)
@@ -268,5 +466,13 @@ def last_lines(folder: Path | None) -> str:
 
 
 def write_profile(folder: RunFolder, clock: Clock) -> None:
-    """profile.parquet: the time each step took."""
+    """profile.parquet: the time each step took.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Run folder. Set in `pipeline.run._play`.
+    clock : Clock
+        Clock that timed the steps, from `Call.clock`.
+    """
     profile_table(clock).to_parquet(folder.path / "profile.parquet")

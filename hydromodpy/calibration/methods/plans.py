@@ -44,7 +44,25 @@ class GridOptions(Options):
 
 
 def _grid_shape(space: Space, options: GridOptions) -> list[int] | None:
-    """The points along each parameter, None when nothing says it."""
+    """The points along each parameter, None when nothing says it.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : GridOptions
+        Options of the method.
+
+    Returns
+    -------
+    list[int] | None
+        Points along each parameter, None when `points` is unset.
+
+    Raises
+    ------
+    CalibrationError
+        When `points` does not name the parameters or one has under two points.
+    """
     if options.points is None:
         return None
     if isinstance(options.points, int):
@@ -63,7 +81,29 @@ def _grid_shape(space: Space, options: GridOptions) -> list[int] | None:
 
 
 def grid(space: Space, options: GridOptions, rng: np.random.Generator, budget: int) -> Proposals:
-    """Every combination of evenly spaced values, on the scale of the search."""
+    """Every combination of evenly spaced values, on the scale of the search.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : GridOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator of the method interface, not used here.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator that yields every point at once.
+
+    Raises
+    ------
+    CalibrationError
+        When the grid has more points than `budget`.
+    """
     shape = _grid_shape(space, options)
     if shape is None:
         # the largest n with n^size <= budget, corrected for the rounding of the root
@@ -83,7 +123,24 @@ def grid(space: Space, options: GridOptions, rng: np.random.Generator, budget: i
 def random_search(
     space: Space, options: Options, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Independent draws from the prior."""
+    """Independent draws from the prior.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : Options
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator that yields every point at once.
+    """
     yield space.draw(budget, rng)
 
 
@@ -99,6 +156,25 @@ class LhsOptions(Options):
 
 
 def _hypercube(n: int, size: int, spread: str | None, rng: np.random.Generator) -> np.ndarray:
+    """Draw a Latin hypercube in the unit cube.
+
+    Parameters
+    ----------
+    n : int
+        Number of points.
+    size : int
+        Number of dimensions.
+    spread : str | None
+        Value of the `optimization` argument of the scipy sampler, None to leave the draw as is.
+        From `LhsOptions.spread` or `ZoomOptions.spread`.
+    rng : np.random.Generator
+        Random generator that gives the seed.
+
+    Returns
+    -------
+    np.ndarray
+        Points, (n, size), in [0, 1].
+    """
     from scipy.stats import qmc
 
     seed = int(rng.integers(2**32))  # the name of this argument changed between two scipy
@@ -106,7 +182,29 @@ def _hypercube(n: int, size: int, spread: str | None, rng: np.random.Generator) 
 
 
 def lhs(space: Space, options: LhsOptions, rng: np.random.Generator, budget: int) -> Proposals:
-    """One Latin hypercube over the prior."""
+    """One Latin hypercube over the prior.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : LhsOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator that yields every point at once.
+
+    Raises
+    ------
+    CalibrationError
+        When `spread` is lloyd with one parameter.
+    """
     if options.spread == "lloyd" and space.size == 1:
         raise CalibrationError(
             'spread = "lloyd" pushes points apart in two dimensions or more, and there is one '
@@ -142,7 +240,29 @@ class ZoomOptions(Options):
 def lhs_zoom(
     space: Space, options: ZoomOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Latin hypercubes that close on the zone of the low costs, for one parameter."""
+    """Latin hypercubes that close on the zone of the low costs, for one parameter.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : ZoomOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator that yields one level at a time and returns an `Answer`.
+
+    Raises
+    ------
+    CalibrationError
+        When a level has under two points or their sum exceeds `budget`.
+    """
     if min(options.levels) < 2 or sum(options.levels) > budget:
         raise CalibrationError(
             f"the levels {options.levels} play {sum(options.levels)} trials, two at least per "
@@ -168,6 +288,27 @@ def low_cost_zone(
     It goes out to the next scored trial on each side, because the cost crosses the threshold
     somewhere before it, and by one `stratum` of the last hypercube at least. Without a scored trial
     it stays `within`.
+
+    Parameters
+    ----------
+    trials : list[Trial]
+        Played trials of one parameter. Set in `calibration.methods.plans.lhs_zoom`.
+    margin : str
+        Distance from the best cost, a share such as `5%` or a length such as `25 m`. From
+        `ZoomOptions.margin`.
+    within : tuple[float, float]
+        Interval kept when no trial has a score, on the scale of the search. Set in
+        `calibration.methods.plans.lhs_zoom`.
+    stratum : float
+        Least distance taken beyond the outer points of the zone, on the scale of the search. Set in
+        `calibration.methods.plans.lhs_zoom`.
+
+    Returns
+    -------
+    low : float
+        Lower end of the zone, on the scale of the search.
+    high : float
+        Upper end of the zone, on the scale of the search.
     """
     scored = sorted((t for t in trials if not t.failed), key=lambda t: t.point[0])
     if not scored:

@@ -94,7 +94,27 @@ class MetricNumbers(Numbers):
 
 
 def align(sim, obs) -> tuple[np.ndarray, np.ndarray]:
-    """Drop the entries where ``sim`` or ``obs`` is NaN, and return flat float arrays."""
+    """Drop the entries where ``sim`` or ``obs`` is NaN, and return flat float arrays.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values, of the same size.
+
+    Returns
+    -------
+    s : np.ndarray
+        Simulated values of the pairs without NaN, flat.
+    o : np.ndarray
+        Observed values of these pairs, flat.
+
+    Raises
+    ------
+    ValueError
+        When the sizes differ.
+    """
     s = np.asarray(sim, dtype=float).ravel()
     o = np.asarray(obs, dtype=float).ravel()
     if s.shape != o.shape:
@@ -104,7 +124,22 @@ def align(sim, obs) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _no_spread(sum_of_squares: float, n: int, observed) -> bool:
-    """Whether ``n`` deviations of ``observed`` summing to ``sum_of_squares`` are rounding."""
+    """Whether ``n`` deviations of ``observed`` summing to ``sum_of_squares`` are rounding.
+
+    Parameters
+    ----------
+    sum_of_squares : float
+        Sum of squared deviations.
+    n : int
+        Number of deviations.
+    observed : array_like
+        Series whose largest magnitude sets the rounding level.
+
+    Returns
+    -------
+    bool
+        True when the spread is only rounding.
+    """
     values = np.asarray(observed, dtype=float).ravel()
     values = values[np.isfinite(values)]
     magnitude = float(np.max(np.abs(values))) if values.size else 0.0
@@ -117,6 +152,18 @@ def nse(sim, obs) -> float:
     ``NSE = 1 - sum((sim - obs)^2) / sum((obs - mean(obs))^2)``, so 1 is a perfect
     simulation and 0 the observed mean. NaN when the observations have no spread beyond
     rounding (``SPREAD_FLOOR``).
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Efficiency, NaN without pairs or spread of the observations.
     """
     s, o = align(sim, obs)
     if s.size == 0:
@@ -131,6 +178,18 @@ def log_floor(observed, share: float = MetricNumbers().log_floor_share) -> float
     """Offset added before the logarithm: ``max(1e-9, share * median(obs > 0))``.
 
     With no positive observation the median counts as 1.
+
+    Parameters
+    ----------
+    observed : array_like
+        Observed values.
+    share : float, optional
+        Share of the median positive observation.
+
+    Returns
+    -------
+    float
+        Offset, at least 1e-9.
     """
     values = np.asarray(observed, dtype=float).ravel()
     positives = values[np.isfinite(values) & (values > 0.0)]
@@ -144,6 +203,22 @@ def clip_negatives(sim, obs) -> tuple[np.ndarray, np.ndarray, int]:
     A discharge rebuilt below a dam can hold a few negative values that a logarithm
     cannot take. The count lets a caller report them, because a clipping that passes
     unnoticed hides a sign error. NaN entries are not counted.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values. Set in `scoring.nse_log`.
+    obs : array_like
+        Observed values. Set in `scoring.nse_log`.
+
+    Returns
+    -------
+    sim : np.ndarray
+        Simulated values with negatives set to zero.
+    obs : np.ndarray
+        Observed values with negatives set to zero.
+    n_clipped : int
+        Number of values clipped.
     """
     s = np.asarray(sim, dtype=float)
     o = np.asarray(obs, dtype=float)
@@ -164,6 +239,22 @@ def nse_log(
 
     Negatives are clipped to zero first, so low flows weigh like peaks. Without
     ``eps`` the offset is ``log_floor`` of the clipped observations, with ``log_floor_share``.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    eps : float | None, optional
+        Offset added before the logarithm, None for `log_floor` of the observations.
+    log_floor_share : float, optional
+        Share of the median positive observation used by that offset.
+
+    Returns
+    -------
+    float
+        Efficiency on the logarithms, NaN without pairs.
     """
     s, o = align(sim, obs)
     if s.size == 0:
@@ -181,6 +272,18 @@ def kge(sim, obs) -> dict[str, float]:
     correlation of the pair, ``alpha = std(sim) / std(obs)`` the variability ratio and
     ``beta = sum(sim) / sum(obs)`` the bias ratio. NaN with a warning when a division
     is undefined.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    dict[str, float]
+        Score `kge` and its parts `r`, `alpha` and `beta`, all NaN when undefined.
     """
     s, o = align(sim, obs)
     nan = float("nan")
@@ -209,27 +312,92 @@ def kge(sim, obs) -> dict[str, float]:
 
 
 def kge_score(sim, obs) -> float:
-    """The KGE alone."""
+    """The KGE alone.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        KGE.
+    """
     return float(kge(sim, obs)["kge"])
 
 
 def kge_r(sim, obs) -> float:
-    """Correlation term of the KGE: tells timing."""
+    """Correlation term of the KGE: tells timing.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Correlation term.
+    """
     return float(kge(sim, obs)["r"])
 
 
 def kge_alpha(sim, obs) -> float:
-    """Variability term of the KGE, the ratio of standard deviations: tells amplitude."""
+    """Variability term of the KGE, the ratio of standard deviations: tells amplitude.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Variability ratio.
+    """
     return float(kge(sim, obs)["alpha"])
 
 
 def kge_beta(sim, obs) -> float:
-    """Bias term of the KGE, the ratio of sums: tells volume."""
+    """Bias term of the KGE, the ratio of sums: tells volume.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Bias ratio.
+    """
     return float(kge(sim, obs)["beta"])
 
 
 def rmse(sim, obs) -> float:
-    """Root-mean-square error, ``RMSE = sqrt(mean((sim - obs)^2))``."""
+    """Root-mean-square error, ``RMSE = sqrt(mean((sim - obs)^2))``.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Error in the unit of the series, NaN without pairs.
+    """
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -237,7 +405,20 @@ def rmse(sim, obs) -> float:
 
 
 def mae(sim, obs) -> float:
-    """Mean absolute error, ``MAE = mean(|sim - obs|)``."""
+    """Mean absolute error, ``MAE = mean(|sim - obs|)``.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Error in the unit of the series, NaN without pairs.
+    """
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -245,7 +426,20 @@ def mae(sim, obs) -> float:
 
 
 def bias(sim, obs) -> float:
-    """Mean signed error, ``bias = mean(sim - obs)``, positive when sim overestimates."""
+    """Mean signed error, ``bias = mean(sim - obs)``, positive when sim overestimates.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Mean of sim minus obs, in the unit of the series, NaN without pairs.
+    """
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -253,7 +447,20 @@ def bias(sim, obs) -> float:
 
 
 def pbias(sim, obs) -> float:
-    """Percent bias, ``PBIAS = 100 * sum(sim - obs) / sum(obs)``, signed like ``bias``."""
+    """Percent bias, ``PBIAS = 100 * sum(sim - obs) / sum(obs)``, signed like ``bias``.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Bias in percent, NaN without pairs or when the observations sum to zero.
+    """
     s, o = align(sim, obs)
     if s.size == 0:
         return float("nan")
@@ -264,7 +471,20 @@ def pbias(sim, obs) -> float:
 
 
 def correlation(sim, obs) -> float:
-    """Pearson correlation ``r`` of the pair, NaN for fewer than two pairs or a constant series."""
+    """Pearson correlation ``r`` of the pair, NaN for fewer than two pairs or a constant series.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+
+    Returns
+    -------
+    float
+        Coefficient r.
+    """
     s, o = align(sim, obs)
     if s.size < 2:
         return float("nan")
@@ -280,6 +500,30 @@ def _align_on_time(sim, obs, times) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
     ``times`` None reads the vector as a regular series, so a NaN left in place
     stays a gap.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values. Set in `scoring._increments` or `scoring.nse_seasonal_samples`.
+    obs : array_like
+        Observed values. Set in `scoring._increments` or `scoring.nse_seasonal_samples`.
+    times : array_like | None
+        Position of each sample in samples, None for a regular series. From
+        `scoring.sample_positions`.
+
+    Returns
+    -------
+    s : np.ndarray
+        Simulated values of the finite pairs.
+    o : np.ndarray
+        Observed values of the finite pairs.
+    t : np.ndarray
+        Their positions.
+
+    Raises
+    ------
+    ValueError
+        When the sizes differ.
     """
     s = np.asarray(sim, dtype=float).ravel()
     o = np.asarray(obs, dtype=float).ravel()
@@ -299,6 +543,28 @@ def _increments(sim, obs, step: int, times, gap_samples: float) -> tuple[np.ndar
     phase shift of two or three days even when the model fills and empties correctly.
     Each run of contiguous samples is differenced on its own, a run being cut where two
     samples lie more than ``gap_samples`` apart.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    step : int
+        Number of samples between the two values of an increment, at least 1. From
+        `scoring._increment_samples`.
+    times : array_like | None
+        Position of each sample in samples, None for a regular series. From
+        `scoring.sample_positions`.
+    gap_samples : float
+        Spacing in samples above which a run of samples is cut.
+
+    Returns
+    -------
+    d_sim : np.ndarray
+        Simulated increments, empty with fewer than two.
+    d_obs : np.ndarray
+        Observed increments.
     """
     sim, obs, t = _align_on_time(sim, obs, times)
     step = max(1, int(step))
@@ -327,6 +593,25 @@ def nse_delta_samples(
 
     A level is an integral and hides compensating flux errors, which its increments
     show. Use it beside a level metric: it is blind to the absolute stage.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    step : int, optional
+        Number of samples spanned by an increment. From `scoring._increment_samples`.
+    times : array_like | None, optional
+        Position of each sample in samples, None for a regular series. From
+        `scoring.sample_positions`.
+    gap_samples : float, optional
+        Spacing in samples above which no increment is taken.
+
+    Returns
+    -------
+    float
+        Efficiency on the increments, NaN when undefined.
     """
     d_sim, d_obs = _increments(sim, obs, step, times, gap_samples)
     if d_sim.size == 0:
@@ -343,6 +628,23 @@ def nse_seasonal_samples(sim, obs, *, period: float = 365, times=None) -> float:
     The cycle is a least-squares fit of the annual and semi-annual harmonics, so cutting
     a warm-up that is not a whole number of years leaves the benchmark in phase.
     ``period`` is the cycle length in samples. Two cycles are needed, else NaN.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    period : float, optional
+        Length of the cycle, in samples. From `scoring._cycle_samples`.
+    times : array_like | None, optional
+        Position of each sample in samples, None for a regular series. From
+        `scoring.sample_positions`.
+
+    Returns
+    -------
+    float
+        Efficiency against the cycle, NaN when undefined or with less than two cycles.
     """
     sim, obs, t = _align_on_time(sim, obs, times)
     if sim.size == 0:
@@ -375,6 +677,18 @@ def sample_positions(times_days, sample_days: float | None) -> np.ndarray | None
     """The date of each sample counted in steps of the series, or None.
 
     ``sample_days`` unset is the median positive spacing of the dates.
+
+    Parameters
+    ----------
+    times_days : array_like | None
+        Date of each sample, in days.
+    sample_days : float | None
+        Sample spacing in days, None for the median positive spacing of the dates.
+
+    Returns
+    -------
+    np.ndarray | None
+        Position of each sample in samples from the first date, None without dates or spacing.
     """
     if times_days is None:
         return None
@@ -389,19 +703,60 @@ def sample_positions(times_days, sample_days: float | None) -> np.ndarray | None
 
 
 def _cycle_samples(sample_days: float | None) -> float:
-    """Samples in one seasonal cycle. Without dates, the series is taken as daily."""
+    """Samples in one seasonal cycle. Without dates, the series is taken as daily.
+
+    Parameters
+    ----------
+    sample_days : float | None
+        Sample spacing in days, None for a daily series.
+
+    Returns
+    -------
+    float
+        Number of samples in one year.
+    """
     return 365.0 if sample_days is None else CYCLE_DAYS / float(sample_days)
 
 
 def _increment_samples(sample_days: float | None, increment_days: float) -> int:
-    """Samples in the increment window of the reservoir score."""
+    """Samples in the increment window of the reservoir score.
+
+    Parameters
+    ----------
+    sample_days : float | None
+        Sample spacing in days, None for a daily series.
+    increment_days : float
+        Length of the increment window, in days.
+
+    Returns
+    -------
+    int
+        Number of samples in the window, at least 1 when the spacing is known.
+    """
     if sample_days is None:
         return int(increment_days)
     return max(1, round(increment_days / float(sample_days)))
 
 
 def nse_seasonal(sim, obs, *, sample_days: float | None = None, times_days: Any = None) -> float:
-    """``nse_seasonal_samples`` with a cycle of one year of the series' own samples."""
+    """``nse_seasonal_samples`` with a cycle of one year of the series' own samples.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    sample_days : float | None, optional
+        Sample spacing in days, None for a daily series.
+    times_days : Any, optional
+        Date of each sample in days, None for a regular series.
+
+    Returns
+    -------
+    float
+        Efficiency against the seasonal cycle.
+    """
     return nse_seasonal_samples(
         sim,
         obs,
@@ -418,7 +773,26 @@ def nse_delta(
     times_days: Any = None,
     gap_samples: float = MetricNumbers().gap_samples,
 ) -> float:
-    """``nse_delta_samples`` from one sample to the next, never across a gap of the dates."""
+    """``nse_delta_samples`` from one sample to the next, never across a gap of the dates.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    sample_days : float | None, optional
+        Sample spacing in days, None for the median spacing of the dates.
+    times_days : Any, optional
+        Date of each sample in days, None for a regular series.
+    gap_samples : float, optional
+        Spacing in samples above which no increment is taken.
+
+    Returns
+    -------
+    float
+        Efficiency on the increments.
+    """
     positions = sample_positions(times_days, sample_days)
     return nse_delta_samples(sim, obs, times=positions, gap_samples=gap_samples)
 
@@ -438,6 +812,28 @@ def reservoir(
     Built for an impounded level, where the plain NSE is beaten by the seasonal cycle
     and compensating flux errors cancel in the level. ``seasonal_share`` weighs the first.
     The increments span ``increment_days``, or one sample on a coarser series.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated values.
+    obs : array_like
+        Observed values.
+    sample_days : float | None, optional
+        Sample spacing in days, None for a daily series.
+    times_days : Any, optional
+        Date of each sample in days, None for a regular series.
+    increment_days : float, optional
+        Days spanned by an increment.
+    gap_samples : float, optional
+        Spacing in samples above which no increment is taken.
+    seasonal_share : float, optional
+        Weight of the seasonal score in [0, 1], the rest going to the increments.
+
+    Returns
+    -------
+    float
+        Score, NaN when one of its two parts is.
     """
     positions = sample_positions(times_days, sample_days)
     seasonal = nse_seasonal_samples(sim, obs, period=_cycle_samples(sample_days), times=positions)
@@ -460,6 +856,16 @@ def wallingford(discharge) -> np.ndarray:
     of the blocks on each side (Gustard et al. 1992). The baseflow is the straight line
     between turning points, never above the discharge, and NaN outside the first and
     the last one.
+
+    Parameters
+    ----------
+    discharge : array_like
+        Daily discharge series.
+
+    Returns
+    -------
+    np.ndarray
+        Baseflow of each value, NaN outside the first and last turning points.
     """
     q = np.asarray(discharge, dtype=np.float64)
     n_blocks = q.size // BFI_BLOCK_DAYS
@@ -484,7 +890,22 @@ def wallingford(discharge) -> np.ndarray:
 
 
 def _pieces(times_days: np.ndarray, shortest: int, longest_step: float) -> list[slice]:
-    """Stretches of consecutive days, cut where a day is missing."""
+    """Stretches of consecutive days, cut where a day is missing.
+
+    Parameters
+    ----------
+    times_days : np.ndarray
+        Date of each sample, in days. Set in `scoring.baseflow_indices`.
+    shortest : int
+        Smallest number of samples a stretch must hold.
+    longest_step : float
+        Spacing in days above which a stretch is cut.
+
+    Returns
+    -------
+    list[slice]
+        One slice per kept stretch.
+    """
     cuts = np.flatnonzero(np.diff(times_days) > longest_step) + 1
     bounds = np.concatenate([[0], cuts, [times_days.size]])
     return [slice(a, b) for a, b in zip(bounds[:-1], bounds[1:], strict=True) if b - a >= shortest]
@@ -504,6 +925,28 @@ def baseflow_indices(
     The index is ``sum(baseflow) / sum(discharge)`` over the days where both baselines
     exist. Both series are filtered on the same days, cut at the gaps, and each index
     sums only those days. ``times_days`` unset means consecutive days.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated discharge.
+    obs : array_like
+        Observed discharge.
+    times_days : array_like | None, optional
+        Date of each sample in days, None for consecutive days. From `scoring._days_of`.
+    shortest_piece : int, optional
+        Shortest stretch kept, in days.
+    shortest_daily_step : float, optional
+        Smallest median spacing read as daily, in days.
+    longest_daily_step : float, optional
+        Largest spacing read as consecutive days, in days.
+
+    Returns
+    -------
+    sim : float
+        Baseflow index of the simulation, NaN unless daily.
+    obs : float
+        Baseflow index of the observations, NaN unless daily.
     """
     s = np.asarray(sim, dtype=np.float64).ravel()
     o = np.asarray(obs, dtype=np.float64).ravel()
@@ -535,7 +978,22 @@ def baseflow_indices(
 
 
 def _days_of(sim, sample_days: float | None, times_days: Any) -> Any:
-    """The dates of the samples, evenly spaced by ``sample_days`` when only that is known."""
+    """The dates of the samples, evenly spaced by ``sample_days`` when only that is known.
+
+    Parameters
+    ----------
+    sim : array_like
+        Series whose size is taken.
+    sample_days : float | None
+        Sample spacing in days, None when unknown.
+    times_days : Any
+        Date of each sample in days, None when unknown.
+
+    Returns
+    -------
+    Any
+        `times_days`, or dates spaced by `sample_days` when only that is known.
+    """
     if times_days is None and sample_days is not None:
         return np.arange(np.asarray(sim).size, dtype=float) * float(sample_days)
     return times_days
@@ -555,6 +1013,28 @@ def bfi_gap(
 
     Blind to volume and timing, so it qualifies a fit and never replaces one. NaN unless
     the series is daily.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated discharge.
+    obs : array_like
+        Observed discharge.
+    sample_days : float | None, optional
+        Sample spacing in days, used when `times_days` is None.
+    times_days : Any, optional
+        Date of each sample in days.
+    shortest_piece : int, optional
+        Shortest stretch kept, in days.
+    shortest_daily_step : float, optional
+        Smallest median spacing read as daily, in days.
+    longest_daily_step : float, optional
+        Largest spacing read as consecutive days, in days.
+
+    Returns
+    -------
+    float
+        Simulated minus observed index.
     """
     simulated, observed = baseflow_indices(
         sim,
@@ -568,12 +1048,43 @@ def bfi_gap(
 
 
 def bfi_error(sim, obs, **keywords: Any) -> float:
-    """The absolute value of ``bfi_gap``, a cost a calibration can minimize, same keywords."""
+    """The absolute value of ``bfi_gap``, a cost a calibration can minimize, same keywords.
+
+    Parameters
+    ----------
+    sim : array_like
+        Simulated discharge.
+    obs : array_like
+        Observed discharge.
+    **keywords : Any
+        Keyword arguments of `scoring.bfi_gap`.
+
+    Returns
+    -------
+    float
+        Absolute value of the gap.
+    """
     return float(abs(bfi_gap(sim, obs, **keywords)))
 
 
 def distance_pairs(values) -> list[tuple[float, float]]:
-    """The ``(D_so, D_os)`` pairs of a network output, one per bound, in order."""
+    """The ``(D_so, D_os)`` pairs of a network output, one per bound, in order.
+
+    Parameters
+    ----------
+    values : array_like
+        Distances D_so and D_os, two per bound.
+
+    Returns
+    -------
+    list[tuple[float, float]]
+        One (D_so, D_os) pair per bound.
+
+    Raises
+    ------
+    ValueError
+        When the number of values is zero or odd.
+    """
     flat = np.asarray(values, dtype=float).ravel()
     if flat.size == 0 or flat.size % 2:
         raise ValueError(
@@ -588,6 +1099,18 @@ def distance_gap(values, obs=None) -> float:
 
     It takes no observations: both distances are simulated. With two bounds the pairs
     are already weighted, so the sum is the weighted cost.
+
+    Parameters
+    ----------
+    values : array_like
+        Distances D_so and D_os, two per bound.
+    obs : object, optional
+        Ignored.
+
+    Returns
+    -------
+    float
+        Sum of the absolute differences.
     """
     del obs
     return float(sum(abs(d_so - d_os) for d_so, d_os in distance_pairs(values)))
@@ -598,6 +1121,18 @@ def distance_mean(values, obs=None) -> float:
 
     A bound with no simulated network has a negative ``D_so``, which no measured
     distance is. Summed, it would rank the empty network below every real one.
+
+    Parameters
+    ----------
+    values : array_like
+        Distances D_so and D_os, two per bound.
+    obs : object, optional
+        Ignored.
+
+    Returns
+    -------
+    float
+        Sum of the pair means, NaN when a D_so is negative.
     """
     del obs
     pairs = distance_pairs(values)
@@ -614,7 +1149,15 @@ NEEDS_A_UNIT = "write '5%' or '25 m', a share of the best cost or a length"
 
 @dataclass(frozen=True)
 class CostMargin:
-    """A margin a cost may sit from the best: a fraction of it, or a length in meters."""
+    """A margin a cost may sit from the best: a fraction of it, or a length in meters.
+
+    Parameters
+    ----------
+    kind : Literal['relative', 'absolute']
+        "relative" for a fraction of the best cost, "absolute" for a length.
+    value : float
+        Fraction, or length in m.
+    """
 
     kind: Literal["relative", "absolute"]
     value: float
@@ -624,6 +1167,23 @@ def parse_cost_margin(value: object, *, label: str = "cost_margin") -> CostMargi
     """Read ``"5%"`` as a fraction 0.05 of the best cost, and ``"75 m"`` as meters.
 
     A bare number is refused: it does not say which of the two it is.
+
+    Parameters
+    ----------
+    value : object
+        Text such as "5%" or "75 m". From `ZoomOptions.margin`.
+    label : str, optional
+        Name of the key, quoted in errors.
+
+    Returns
+    -------
+    CostMargin
+        Margin read.
+
+    Raises
+    ------
+    ValueError
+        When the value has no unit, is not a share or a length, or is not positive.
     """
     if not isinstance(value, str):
         raise ValueError(f"{label} = {value!r} has no unit: {NEEDS_A_UNIT}.")
@@ -646,6 +1206,27 @@ def parse_cost_margin(value: object, *, label: str = "cost_margin") -> CostMargi
 
 
 def _positive(number: float, text: str, label: str) -> float:
+    """Refuse a margin that is not strictly positive.
+
+    Parameters
+    ----------
+    number : float
+        Margin read from the text. From `units.to_si` or set in `scoring.parse_cost_margin`.
+    text : str
+        Text as written. Set in `scoring.parse_cost_margin`.
+    label : str
+        Name of the key, quoted in errors.
+
+    Returns
+    -------
+    float
+        The number itself.
+
+    Raises
+    ------
+    ValueError
+        When the number is not finite and positive.
+    """
     if not math.isfinite(number) or number <= 0.0:
         raise ValueError(f"{label} = {text!r} must be strictly positive: {NEEDS_A_UNIT}.")
     return number
@@ -659,10 +1240,34 @@ ANY_SERIES = ("discharge", "head", "stage")  # the series kinds a metric on a pl
 class Metric:
     """One metric row. ``fn(sim, obs)`` scores a pair.
 
-    A ``dated`` metric also takes ``sample_days`` and ``times_days``. A ``network`` metric
-    takes the distances ``(D_so, D_os, ...)`` and no observations. ``reads`` names the keys
-    of `MetricNumbers` that ``fn`` takes as keyword arguments. ``run_rank`` orders the run
-    metrics of a sealed run, headline first.
+    Parameters
+    ----------
+    fn : Callable[..., float]
+        Function that scores a pair.
+    best : Best
+        Direction of the metric: "max", "min", "zero" or "one".
+    series : tuple[str, ...]
+        Kinds of series it reads.
+    doc : str
+        Description in words.
+    trial : bool, optional
+        Whether a calibration trial is scored with it.
+    run : bool, optional
+        Whether a sealed run is scored with it.
+    run_rank : int, optional
+        Order among the run metrics, headline first.
+    network : bool, optional
+        Whether it takes the distances (D_so, D_os, ...) and no observations.
+    dated : bool, optional
+        Whether it also takes `sample_days` and `times_days`.
+    clips_negatives : bool, optional
+        Whether it clips negative values.
+    dimensionless : bool, optional
+        Whether the score has no unit.
+    consecutive : bool, optional
+        Whether it needs consecutive days.
+    reads : tuple[str, ...], optional
+        Keys of `MetricNumbers` that `fn` takes as keyword arguments.
     """
 
     fn: Callable[..., float]
@@ -681,11 +1286,45 @@ class Metric:
 
 
 def _metric(fn, best, doc, **options) -> Metric:
+    """Build one row of `METRICS`.
+
+    Parameters
+    ----------
+    fn : Callable
+        Function that scores a pair.
+    best : Best
+        Direction of the metric.
+    doc : str
+        Description in words.
+    **options : object
+        Other fields of `Metric`. `series` defaults to `ANY_SERIES`.
+
+    Returns
+    -------
+    Metric
+        Metric row.
+    """
     return Metric(fn, best, options.pop("series", ANY_SERIES), doc, **options)
 
 
 def metric_best(name: str) -> Best:
-    """The direction of a metric, refusing a name that has none with the list."""
+    """The direction of a metric, refusing a name that has none with the list.
+
+    Parameters
+    ----------
+    name : str
+        Name of a metric.
+
+    Returns
+    -------
+    Best
+        Its direction.
+
+    Raises
+    ------
+    ValueError
+        When the name is unknown.
+    """
     key = str(name).strip().lower()
     metric = METRICS.get(key)
     if metric is None:
@@ -700,12 +1339,40 @@ def cost_of(name: str, score: float) -> float:
     """The cost a search minimizes: one minus the score of a ``max`` metric, else the score.
 
     A metric best at a target (``zero`` or ``one``) has no cost as it stands.
+
+    Parameters
+    ----------
+    name : str
+        Name of a metric best at "max" or "min".
+    score : float
+        Score of the metric.
+
+    Returns
+    -------
+    float
+        Cost a search minimizes.
     """
     return 1.0 - score if _flips(name) else score
 
 
 def outside_metric(name: str) -> Callable[[np.ndarray, np.ndarray], float]:
-    """The function of a metric written ``module:function``: it gives the cost of (sim, obs)."""
+    """The function of a metric written ``module:function``: it gives the cost of (sim, obs).
+
+    Parameters
+    ----------
+    name : str
+        Metric written as `module:function`.
+
+    Returns
+    -------
+    Callable[[np.ndarray, np.ndarray], float]
+        That function, which gives the cost of (sim, obs).
+
+    Raises
+    ------
+    ValueError
+        When it cannot be imported or is no function.
+    """
     module, _, function = name.partition(":")
     try:
         found = getattr(importlib.import_module(module), function)
@@ -723,6 +1390,16 @@ def source_of_metric(name: str) -> str | None:
     """The SHA-256 of the file of a metric written ``module:function``, None for one of METRICS.
 
     Its name stays when its body changes, and a score depends on the body.
+
+    Parameters
+    ----------
+    name : str
+        Name of a metric. Set in `pipeline.calibrate._asked` or `pipeline.trial.prepare_case`.
+
+    Returns
+    -------
+    str | None
+        SHA-256 of the file of an outside metric, None for a metric of `METRICS`.
     """
     if ":" not in name:
         return None
@@ -731,6 +1408,23 @@ def source_of_metric(name: str) -> str | None:
 
 
 def _flips(name: str) -> bool:
+    """Tell whether the cost of a metric is one minus its score.
+
+    Parameters
+    ----------
+    name : str
+        Name of a metric.
+
+    Returns
+    -------
+    bool
+        True for a "max" metric.
+
+    Raises
+    ------
+    ValueError
+        When the metric is best at 0 or 1.
+    """
     best = metric_best(name)
     if best in ("zero", "one"):
         raise ValueError(
@@ -749,8 +1443,32 @@ def compute(
     times_days: Any = None,
     numbers: MetricNumbers = MetricNumbers(),
 ) -> float:
-    """The raw score of metric ``name``; the dates and the ``numbers`` reach only the metrics
-    that read them."""
+    """Compute the raw score of a metric.
+
+    The dates and the numbers reach only the metrics that read them.
+
+    Parameters
+    ----------
+    name : str
+        Name in `METRICS`.
+    sim : array_like
+        Simulated values, or distances for a network metric. From `Pairs.simulated` or set in
+        `calibration.uncertainty._total_cost`.
+    obs : array_like | None, optional
+        Observed values, None for a network metric. From `Pairs.observed` or set in
+        `calibration.uncertainty._total_cost`.
+    sample_days : float | None, optional
+        Sample spacing in days, None when unknown.
+    times_days : Any, optional
+        Date of each sample in days, None when unknown.
+    numbers : MetricNumbers, optional
+        Numbers the metrics read beside the two series.
+
+    Returns
+    -------
+    float
+        Score.
+    """
     metric = METRICS[name]
     keywords = {key: getattr(numbers, key) for key in metric.reads}
     if metric.dated:

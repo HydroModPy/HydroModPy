@@ -18,7 +18,22 @@ PREFIX = "HMPY."
 
 
 def _restore(cls: type, args: tuple[Any, ...], state: dict[str, Any]) -> Any:
-    """Rebuild an error in another process, with its code and its context."""
+    """Rebuild an error in another process, with its code and its context.
+
+    Parameters
+    ----------
+    cls : type
+        Class of the error to rebuild.
+    args : tuple[Any, ...]
+        Value of `args` of the original error, from `errors.HmpError.__reduce__`.
+    state : dict[str, Any]
+        Attributes of the original error, its `__dict__`, from `errors.HmpError.__reduce__`.
+
+    Returns
+    -------
+    Any
+        Copy of the error, built without a call to `__init__`.
+    """
     error = cls.__new__(cls)
     error.args = args
     error.__dict__.update(state)
@@ -26,7 +41,23 @@ def _restore(cls: type, args: tuple[Any, ...], state: dict[str, Any]) -> Any:
 
 
 def nearest(name: str, known: Iterable[str]) -> str:
-    """The end of a refusal of an unknown name: `, did you mean a or b?`, or a short list of the known."""
+    """Build the end of the refusal of an unknown name.
+
+    The end reads `, did you mean a or b?`, or gives a short list of the known names.
+
+    Parameters
+    ----------
+    name : str
+        Unknown name that is refused.
+    known : Iterable[str]
+        Names that are accepted, in any order.
+
+    Returns
+    -------
+    str
+        Suggestion of up to three close names, else the list of the known ones when there are 1 to
+        20, else an empty string.
+    """
     known = sorted(known)
     close = difflib.get_close_matches(name, known, n=3)
     if close:
@@ -41,6 +72,21 @@ class HmpError(Exception):
     exit: ClassVar[int] = 1
 
     def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        """Build an error from its message and its code.
+
+        Parameters
+        ----------
+        message : str, optional
+            Description of the refusal, printed on one line.
+        code : str | None, optional
+            Refusal code, a key of `errors.CODES` whose category is the class or one of its parents.
+            None takes `default_code` of the class.
+
+        Raises
+        ------
+        ValueError
+            When the code is not in `errors.CODES` or belongs to another category.
+        """
         code = code or self.default_code
         entry = CODES.get(code)
         if entry is None:
@@ -55,10 +101,24 @@ class HmpError(Exception):
         self.code = code
 
     def __str__(self) -> str:
+        """Format the error as one line, `HMPY.Exxx: message`.
+
+        Returns
+        -------
+        str
+            The code with its prefix, followed by the message when there is one.
+        """
         line = " ".join(self.message.split())
         return f"{PREFIX}{self.code}: {line}" if line else f"{PREFIX}{self.code}"
 
     def __reduce__(self) -> tuple[Any, ...]:
+        """Tell pickle how to rebuild the error in another process.
+
+        Returns
+        -------
+        tuple[Any, ...]
+            The function `errors._restore` and its arguments (class, `args`, `__dict__`).
+        """
         return (_restore, (type(self), self.args, self.__dict__))
 
     @property
@@ -156,6 +216,15 @@ class UnknownFieldError(ResultsError):
         name: str,
         available: Iterable[str],
     ) -> None:
+        """Build the refusal of a field name that is not registered.
+
+        Parameters
+        ----------
+        name : str
+            Field name that was asked for.
+        available : Iterable[str]
+            Registered field names, such as the keys of `fields.FIELDS`.
+        """
         names = tuple(sorted(available))
         text = f"Field {name!r} is not registered."
         if names:
@@ -166,7 +235,18 @@ class UnknownFieldError(ResultsError):
 
 
 def exit_code_for(exc: BaseException) -> int:
-    """The exit code of the command line for any exception."""
+    """The exit code of the command line for any exception.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Any exception, of HydroModPy or not.
+
+    Returns
+    -------
+    int
+        Exit code of the command line.
+    """
     if isinstance(exc, KeyboardInterrupt):
         return EXIT_CODES["interrupted"]
     if isinstance(exc, HmpError):
@@ -179,7 +259,18 @@ def exit_code_for(exc: BaseException) -> int:
 
 
 def error_code(exc: BaseException) -> str:
-    """The code a failure prints, `HMPY.Exxx`. A bug that is not ours is `HMPY.E000`."""
+    """The code a failure prints, `HMPY.Exxx`. A bug that is not ours is `HMPY.E000`.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Any exception, of HydroModPy or not.
+
+    Returns
+    -------
+    str
+        Code with its prefix, such as `HMPY.E000`.
+    """
     if isinstance(exc, HmpError):
         return f"{PREFIX}{exc.code}"
     if isinstance(exc, FileNotFoundError):

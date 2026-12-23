@@ -138,6 +138,67 @@ class Model:
 
     To try another hypothesis, make a new one: `dataclasses.replace(model, K=...)`.
     n is the number of cells of a layer, nlay the number of layers, nper of periods.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    column : Column
+        Top and bottom of each layer in m, and the active cells.
+    ground : np.ndarray
+        Ground altitude of each cell in m, (n,).
+    K : np.ndarray | None
+        Hydraulic conductivity in m/s, (nlay, n).
+    K33 : np.ndarray | None
+        Vertical conductivity in m/s, (nlay, n), None uses `K / K_over_Kv`.
+    Sy : np.ndarray | None
+        Specific yield, dimensionless, (nlay, n).
+    Ss : np.ndarray | None
+        Specific storage in 1/m, (nlay, n).
+    K22 : np.ndarray | None, optional
+        Second horizontal conductivity in m/s, (nlay, n).
+    angles : dict[str, np.ndarray] | None, optional
+        Rotations `angle1` to `angle3` of the K tensor in degrees, by name.
+    time : TimeAxis | None, optional
+        Stress periods of the run.
+    recharge : np.ndarray | None, optional
+        Recharge rate in m/s, (nper, n).
+    recharge_deficit : np.ndarray | None, optional
+        Recharge deficit in m/s, (nper, n).
+    evaporation : Evaporation | None, optional
+        What the aquifer can lose by evaporation.
+    recharge_native : Native | None, optional
+        Recharge on the dates of its record.
+    etp : np.ndarray | None, optional
+        Potential evapotranspiration in m/s, (nper, n).
+    runoff : np.ndarray | None, optional
+        Land runoff in m3/s, (nper,), None with a lake or a stream.
+    catchment_runoff : np.ndarray | None, optional
+        Land runoff in m3/s, (nper,), whatever routes it.
+    initial : object, optional
+        Start state, one of those of `model.initial`.
+    boundaries : tuple, optional
+        Fixed head boundaries then the drain.
+    wells : tuple[Well, ...], optional
+        Pumping and injection wells.
+    barriers : tuple[Barrier, ...], optional
+        Lake cutoff walls then flow barriers.
+    lakes : tuple[Lake, ...], optional
+        Lakes of the model, in table order.
+    lake_bed : dict[str, LakeBed], optional
+        Carved bed of each lake, by id.
+    rivers : tuple[ReachNetwork, ...], optional
+        Stream networks.
+    transfers : tuple[Transfer, ...], optional
+        Water that one feature hands to another.
+    descent : Descent | None, optional
+        Paths of the water on the ground.
+    K_over_Kv : float, optional
+        Ratio of horizontal to vertical conductivity.
+    thickness : float | None, optional
+        Uniform aquifer thickness in m, None when a bottom is given.
+    params : dict[str, dict[str, float]], optional
+        Declared values before the vertical profile, as {property: {zone: SI value}}.
     """
 
     # the ground
@@ -180,7 +241,25 @@ class Model:
 
 @dataclass(frozen=True)
 class Given:
-    """What `build` receives and each of its steps reads."""
+    """What `build` receives and each of its steps reads.
+
+    Parameters
+    ----------
+    options : ModelOptions
+        Section `[model]`.
+    time : TimeAxis
+        Stress periods of the run.
+    grid : Grid
+        Mesh of the model.
+    site : Site
+        Terrain of the site.
+    loaded : dict[str, Loaded]
+        Data by the name of its section of `[data]`.
+    folder : Path
+        Folder where the relative paths of the options start.
+    policy : str
+        The `outside_record` of `[run]`, for a period a record does not cover.
+    """
 
     options: ModelOptions
     time: TimeAxis
@@ -191,7 +270,18 @@ class Given:
     policy: str  # `outside_record` of [run]: what to do with a period a record does not cover
 
     def data(self, name: str) -> list[Loaded]:
-        """The data of one section of `[data]` as a list, empty when it is not declared."""
+        """The data of one section of `[data]` as a list, empty when it is not declared.
+
+        Parameters
+        ----------
+        name : str
+            Section of `[data]`, such as `maps`.
+
+        Returns
+        -------
+        list[Loaded]
+            Loaded item in a list, empty when the section is not declared.
+        """
         return [self.loaded[name]] if name in self.loaded else []
 
     @property
@@ -228,6 +318,45 @@ def build(
     `surfaces` holds the maps the column reads, on the DEM grid of the site. `before` is a Model of
     the same site: the paths of the water on the ground are its own when the ground is the same.
     `soil` is the daily balance of `[model.soil]` when the caller has computed it already.
+
+    Parameters
+    ----------
+    options : ModelOptions
+        Section `[model]`.
+    time : TimeAxis
+        Stress periods of the run.
+    grid : Grid
+        Mesh of the model.
+    site : Site
+        Terrain of the site.
+    column_rule : Callable
+        Function that cuts the column in layers, the `COLUMN` of the solver or
+        `model.column.layered_column`.
+    loaded : dict[str, Loaded] | None, optional
+        Data by the name of its section of `[data]`.
+    surfaces : dict[str, np.ndarray] | None, optional
+        Maps the column reads, on the DEM grid of the site.
+    folder : Path, optional
+        Folder where the relative paths of the options start.
+    prior : PriorState | None, optional
+        State of the run to start from.
+    coverage_policy : str, optional
+        `refuse`, `warn` or `ignore` for an uncovered period, the `outside_record` of `[run]`.
+    extent : str, optional
+        Extent of the site, from `[site]`.
+    traces : dict | None, optional
+        Lines of the stream reaches by network, read on the DEM when None.
+    before : Model | None, optional
+        Model of the same site, whose water paths are reused when the ground is the same.
+    soil : SoilProduct | None, optional
+        Daily soil balance of `[model.soil]` when already computed, from `model.soil.soil_of`.
+    descent_numbers : DescentNumbers, optional
+        Numbers of the water paths, from `[site.descent]`.
+
+    Returns
+    -------
+    Model
+        Model with read-only arrays.
     """
     given = Given(options, time, grid, site, loaded or {}, Path(folder), coverage_policy)
     heads = with_sea_level(options.boundaries, given.loaded.get("sea_level"), time, coverage_policy)
@@ -330,7 +459,20 @@ def build(
 
 
 def _mask(grid: Grid, cells: Iterable[int]) -> np.ndarray:
-    """True on `cells`, (n,)."""
+    """True on `cells`, (n,).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    cells : Iterable[int]
+        Cell ids. Set in `model.model.build` or `model.model.dig_the_lakes`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array (n,), True on `cells`.
+    """
     mask = np.zeros(grid.n_cells, dtype=bool)
     mask[np.asarray(list(cells), dtype=np.int64)] = True
     return mask
@@ -345,6 +487,20 @@ def hydraulic_properties(given: Given, column: Column) -> tuple[dict, dict[str, 
     A property is a number, a map or a value per zone. The zones are the ones of
     `[model.zones]` and the geology. Both are empty when `[model]` declares no property. A
     transient run needs a storage above zero on each active cell.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+
+    Returns
+    -------
+    declared : dict
+        Properties as the user declared them.
+    values : dict[str, np.ndarray]
+        Values of each property on the cells in SI, (nlay, n).
     """
     options = given.options
     transient = not np.all(given.time.steady)
@@ -387,6 +543,23 @@ class LakesOnMesh:
     A lake has a fixed shore, or a moving one with `bed.dynamic_area`. Under a fixed shore the
     first layers are closed. Behind a moving shore the cells stay in the aquifer, because the
     bed dries when the lake falls.
+
+    Parameters
+    ----------
+    cells : dict[str, list[int]]
+        Cell ids of each lake, by name.
+    lake_of : np.ndarray
+        Lake index of each cell, (n,), -1 off the lakes.
+    on_lake : np.ndarray
+        True where a lake can stand, (n,).
+    covered : np.ndarray
+        Ids of the cells under the lakes with a fixed shore.
+    no_ground : np.ndarray
+        True where no layer is active or a fixed-shore lake covers the ground, (n,).
+    beds : dict[str, LakeBed]
+        Carved bed of each lake, by id.
+    lines : LakeMeshLines
+        Outlines and walls the mesh follows.
     """
 
     cells: dict[str, list[int]]  # the cells of each lake, by its name
@@ -409,7 +582,22 @@ class LakesOnMesh:
 
 
 def dig_the_lakes(given: Given, column: Column) -> tuple[Column, LakesOnMesh]:
-    """Find the cells of each lake, dig its bed, and close the layers a fixed lake fills."""
+    """Find the cells of each lake, dig its bed, and close the layers a fixed lake fills.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    column : Column
+        Layers of the model before the lakes. Set in `model.model.build`.
+
+    Returns
+    -------
+    column : Column
+        Column with the beds carved and the fixed-shore lake layers closed.
+    lakes : LakesOnMesh
+        Where the lakes stand on the mesh.
+    """
     grid, site, options = given.grid, given.site, given.options.lakes
     names = list(options)
     outlines = lake_polygons(given.data("lake_geometry"), names)
@@ -466,6 +654,23 @@ def with_sea_level(bc: dict, oceanic: Loaded | None, time: TimeAxis, policy: str
 
     `level = "mean"` holds the mean of the record over the whole run. `level = "record"` takes its
     mean on each period. A steady period stands for no date, so it takes the mean of the record.
+
+    Parameters
+    ----------
+    bc : dict
+        Table `[model.boundaries]`, by name. From `ModelOptions.boundaries`.
+    oceanic : Loaded | None
+        Loaded `[data.sea_level]`, None without it. Set in `model.model.build`.
+    time : TimeAxis
+        Stress periods of the run. From `pipeline.prepare.time_of`.
+    policy : str
+        `refuse`, `warn` or `ignore` for a period the record does not cover. From `Prepared.project`
+        or `config.load.project_of`.
+
+    Returns
+    -------
+    dict
+        Same table where the `ocean` boundary holds the sea level in m.
     """
     ocean = bc.get("ocean")
     if oceanic is None or ocean is None or ocean.level is None:
@@ -495,7 +700,30 @@ def boundaries_of(
     rivers: Iterable[ReachNetwork] = (),
     drain=None,
 ) -> tuple:
-    """The fixed heads of `heads`, then the drains of `drain` where no lake nor reach is."""
+    """The fixed heads of `heads`, then the drains of `drain` where no lake nor reach is.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    heads : dict
+        Boundaries of `[model.boundaries]`, from `model.model.with_sea_level`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+    K : np.ndarray
+        Hydraulic conductivity in m/s, (nlay, n). Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    rivers : Iterable[ReachNetwork], optional
+        Stream networks, whose cells get no drain. Set in `model.model.build`.
+    drain : DrainOptions | None, optional
+        Table of the drain of `[model]`, None for no drain. From `ModelOptions.drain`.
+
+    Returns
+    -------
+    tuple
+        Fixed heads then drains.
+    """
     on_reach = np.zeros(given.grid.n_cells, dtype=bool)
     for network in rivers:
         on_reach[drain_cells_of(network)] = True
@@ -519,7 +747,18 @@ def boundaries_of(
 
 
 def held_cells(boundaries: Iterable[object]) -> set[tuple[int, int]]:
-    """The (layer, cell) a fixed head holds."""
+    """The (layer, cell) a fixed head holds.
+
+    Parameters
+    ----------
+    boundaries : Iterable[object]
+        Boundaries of the model, from `model.model.boundaries_of`.
+
+    Returns
+    -------
+    set[tuple[int, int]]
+        (layer, cell) pairs held by a fixed head.
+    """
     return {
         (int(layer), int(cell))
         for boundary in boundaries
@@ -532,8 +771,27 @@ def held_cells(boundaries: Iterable[object]) -> set[tuple[int, int]]:
 
 
 def _same_ground(before: Model, grid: Grid, column: Column, held: set) -> bool:
-    """Whether the water runs on the ground of `before` as on this one: the same cells, tops and
-    fixed heads, and no lake in `before`. The caller has checked that this one has none."""
+    """Check whether the water runs on the ground of `before` as on this one.
+
+    The cells, tops and fixed heads must match and `before` must hold no lake. The caller has
+    checked that this one has none.
+
+    Parameters
+    ----------
+    before : Model
+        Model of the same site built before. From `Prepared.model`.
+    grid : Grid
+        Mesh of the model. From `Prepared.grid` or set in `pipeline.trial._of_trial`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+    held : set
+        (layer, cell) pairs held by a fixed head, from `model.model.held_cells`.
+
+    Returns
+    -------
+    bool
+        True when the water paths of `before` can be reused.
+    """
     return (
         before.descent is not None
         and before.grid is grid
@@ -559,6 +817,26 @@ def streams_on_the_mesh(
 
     `traces` are the lines of the reaches by network, read on the DEM when they are not given.
     `spillways` is the cell under the dam of each lake, where a reach must start.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    descent : Descent
+        Paths of the water on the ground, from `model.descent.descent_of`.
+    spillways : dict[str, int]
+        Cell under the dam of each lake, from `model.lakes.spillway_seeds`.
+    traces : dict | None, optional
+        Lines of the reaches by network, read on the DEM when None.
+
+    Returns
+    -------
+    list[ReachNetwork]
+        One reach network per table of `[model.streams]`.
     """
     if traces is None:
         traces = traces_on_the_dem(given, lakes)
@@ -590,6 +868,18 @@ def traces_on_the_dem(given: Given, lakes: LakesOnMesh) -> dict:
     """The line of each reach of the networks that are read on the DEM, empty without a routed DEM.
 
     A network with its own `reaches` is written by the user, so nothing is traced for it.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+
+    Returns
+    -------
+    dict
+        Reach lines by network name, empty without a routed DEM or a traced network.
     """
     rasters, site = given.site.rasters, given.site
     if any(k not in rasters for k in ("dem_stream_link_id_full", "dem_acc_cells")):
@@ -622,7 +912,21 @@ def traces_on_the_dem(given: Given, lakes: LakesOnMesh) -> dict:
 
 @dataclass(frozen=True)
 class Climate:
-    """What the climate gives to the aquifer and takes from it, and what runs off the land."""
+    """What the climate gives to the aquifer and takes from it, and what runs off the land.
+
+    Parameters
+    ----------
+    rates : Rates
+        Recharge and deficit in m/s, (nper, n).
+    native : Native | None
+        Recharge on the dates of its record.
+    etp : np.ndarray | None
+        Potential rate of evapotranspiration in m/s, (nper, n).
+    evaporation : Evaporation | None
+        What the aquifer can lose.
+    runoff_rate : np.ndarray | None
+        Runoff on the land of the catchment in m/s, (nper,).
+    """
 
     rates: Rates  # recharge and deficit, (nper, n) m/s
     native: Native | None  # the recharge on the dates of its record
@@ -643,6 +947,29 @@ def climate_on_the_aquifer(
     With `[model.soil]` the three come from the daily balance of the soil: its drainage is the
     recharge, the demand it did not meet goes to the aquifer, and its runoff replaces the loaded
     one. Without it, each comes from its own section.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    boundaries : tuple
+        Boundaries of the model, from `model.model.boundaries_of`.
+    soil : SoilProduct | None, optional
+        Daily soil balance when already computed. Set in `pipeline.prepare.model_step`.
+
+    Returns
+    -------
+    Climate
+        Recharge, evaporation and runoff of each period.
+
+    Raises
+    ------
+    ConfigError
+        When `[model.evapotranspiration]` has no rate and takes no water (E102).
     """
     options, time, n = given.options, given.time, given.grid.n_cells
     rule = options.recharge or RechargeOptions()
@@ -704,6 +1031,21 @@ def _records_or_cells(given: Given, variable: str, options) -> tuple:
     `spread` of the section decides. `uniform` gives every cell the catchment mean of the grids.
     `distributed` gives each cell the value of its place. A mesh of one cell takes the area mean
     over the catchment, as records that keep the steps of the grids.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    variable : str
+        Section of `[data]` of the variable, `recharge` or `pet`.
+    options : RechargeOptions | EtpOptions
+        Section of `[model]` of the variable, whose `spread` and `interpolation` are read. From
+        `Given.options` or set in `model.model.climate_on_the_aquifer`.
+
+    Returns
+    -------
+    tuple
+        Station records and None, or None and the rates on the cells.
     """
     time, grid, outline, policy = given.time, given.grid, given.watershed, given.policy
     item = given.loaded.get(variable)
@@ -737,12 +1079,56 @@ def _records_or_cells(given: Given, variable: str, options) -> tuple:
 def _soil_on_cells(
     given: Given, balance: SoilProduct, rule: RechargeOptions
 ) -> tuple[np.ndarray, np.ndarray, Gridded]:
-    """The recharge and the unmet ETP of the soil balance on the cells, and its gridded runoff."""
+    """The recharge and the unmet ETP of the soil balance on the cells, and its gridded runoff.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    balance : SoilProduct
+        Daily soil balance on its grid. Set in `model.model.climate_on_the_aquifer`.
+    rule : RechargeOptions
+        Section `[model.recharge]`. Set in `model.model.climate_on_the_aquifer`.
+
+    Returns
+    -------
+    recharge : np.ndarray
+        Recharge of the balance on the cells, per period.
+    unmet : np.ndarray
+        Unmet ETP on the cells, per period.
+    runoff : Gridded
+        Gridded runoff of the balance.
+    """
 
     def gridded(values: np.ndarray) -> Gridded:
+        """Wrap one daily array of the balance as a grid.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Daily values on the grid of the balance.
+
+        Returns
+        -------
+        Gridded
+            Grid with its days, pixel centres and the CRS of the site.
+        """
         return Gridded(balance.days, balance.x, balance.y, values, given.site.crs)
 
     def on_cells(values: np.ndarray) -> np.ndarray:
+        """Average one daily array of the balance onto the cells and periods.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Daily values on the grid of the balance. From `SoilProduct.recharge` or
+            `SoilProduct.residual_etp`.
+
+        Returns
+        -------
+        np.ndarray
+            Rate of each cell and period.
+        """
         rates = grids_on_cells(
             [gridded(values)],
             given.time,
@@ -764,6 +1150,18 @@ def land_area_of(site: Site, lake_area: float) -> float:
 
     The rain on a lake is counted as its own rainfall, so counting the lakes here would count
     that water twice. The bed a falling lake uncovers gives runoff with `exposed_band_runoff` only.
+
+    Parameters
+    ----------
+    site : Site
+        Terrain of the site, whose `catch_area` is in km2. From `pipeline.prepare.model_site_of`.
+    lake_area : float
+        Area of the cells under the lakes in m2. Set in `model.model.build`.
+
+    Returns
+    -------
+    float
+        Area in m2, 0 at least.
     """
     return max(float(site.metadata["catch_area"]) * 1.0e6 - lake_area, 0.0)
 
@@ -771,7 +1169,26 @@ def land_area_of(site: Site, lake_area: float) -> float:
 def water_of_the_lakes(
     given: Given, lakes: LakesOnMesh, climate: Climate, land_area: float, *, routed: bool
 ) -> dict[str, dict]:
-    """The series of each lake, per period, SI. A record of the lake wins over the climate."""
+    """The series of each lake, per period, SI. A record of the lake wins over the climate.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    climate : Climate
+        Climate on the aquifer, from `model.model.climate_on_the_aquifer`.
+    land_area : float
+        Land area that gives runoff in m2, from `model.model.land_area_of`.
+    routed : bool
+        True when a stream network takes the catchment runoff. Set in `model.model.build`.
+
+    Returns
+    -------
+    dict[str, dict]
+        Series of each lake by name, per period, in SI.
+    """
     options, time = given.options.lakes, given.time
     records = lake_series_of(given.loaded, time, options, given.policy)
     from_climate = lake_climate_of(
@@ -794,6 +1211,27 @@ def lake_series_of(
     """Period-averaged SI discharge series (m3/s) for loaded `lake_inflow` and `lake_withdrawal`.
 
     A blank day is no sample. A period the record does not cover follows `policy`.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Data by the name of its section of `[data]`. From `Given.loaded`.
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    lakes : dict[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+    policy : str
+        `refuse`, `warn` or `ignore` for a period a record does not cover. From `Given.policy`.
+
+    Returns
+    -------
+    dict[str, dict[str, list[float]]]
+        Discharge series in m3/s of each lake, by id and forcing name.
+
+    Raises
+    ------
+    ConfigError
+        When a record station names no lake (E101).
     """
     out: dict[str, dict[str, list[float]]] = {}
     for variable, keyword in LAKE_RECORDS.items():
@@ -832,6 +1270,33 @@ def lake_climate_of(
 
     `routed` says a stream network takes the catchment runoff: the lakes then get no
     direct runoff, the same water reaches them through the reaches.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Data by the name of its section of `[data]`. From `Given.loaded`.
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    lake_ids : list[str]
+        Names of the lakes. From `ModelOptions.lakes`.
+    site : Site
+        Terrain of the site. From `Given.site`.
+    polygons : dict
+        Footprint of each lake by id. From `LakeMeshLines.polygons`.
+    runoff_rate : np.ndarray | None
+        Runoff on the land of the catchment in m/s, (nper,). From `Climate.runoff_rate`.
+    land_area : float
+        Land area that gives runoff in m2, from `model.model.land_area_of`.
+    routed : bool
+        True when a stream network takes the catchment runoff, so the lakes get no direct runoff.
+        Set in `model.model.build`.
+    policy : str
+        `refuse`, `warn` or `ignore` for a period a record does not cover. From `Given.policy`.
+
+    Returns
+    -------
+    dict[str, dict[str, np.ndarray]]
+        Rain, potential evaporation and runoff of each lake, per period, in SI.
     """
     if not lake_ids:
         return {}
@@ -869,6 +1334,28 @@ def lakes_and_walls(
 
     A cutoff wall stands on the shore of its lake, so the bank it seals exchanges no water. The
     last check refuses a wall that a lake or a gap goes around.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+    on_mesh : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    series : dict[str, dict]
+        Series of each lake, from `model.model.water_of_the_lakes`.
+    held : set[tuple[int, int]]
+        (layer, cell) pairs held by a fixed head, from `model.model.held_cells`.
+    climate : Climate
+        Climate on the aquifer, from `model.model.climate_on_the_aquifer`.
+
+    Returns
+    -------
+    lakes : tuple[Lake, ...]
+        Lake records.
+    barriers : tuple[Barrier, ...]
+        Cutoff walls then flow barriers.
     """
     options, grid, site, folder = given.options, given.grid, given.site, given.folder
     walls = on_mesh.lines.walls
@@ -917,6 +1404,26 @@ def drains_to_streams_and_lakes(
 
     Nothing is routed without a network that asks for it (`route_drainage`): the drains then
     take the water out of the model.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    column : Column
+        Layers of the model. Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    drain : Drain | None
+        Drain of the model, None without one. Set in `model.model.build`.
+    rivers : Iterable[ReachNetwork]
+        Stream networks. Set in `model.model.build`.
+    descent : Descent
+        Paths of the water on the ground. Set in `model.model.build`.
+
+    Returns
+    -------
+    list[Transfer]
+        Transfers of the drain seepage, empty when no network routes drainage.
     """
     grid, streams = given.grid, given.options.streams
     if drain is None or not any(streams[network.name].route_drainage for network in rivers):
@@ -945,6 +1452,20 @@ def lakes_to_streams_and_lakes(
     """What each lake outlet releases, to the reach or the lake it names.
 
     An outlet with `downstream_reach` names no reach. It feeds the reach under its dam.
+
+    Parameters
+    ----------
+    lakes : Iterable[Lake]
+        Lake records. From `model.model.lakes_and_walls`.
+    spillways : dict[str, int]
+        Cell under the dam of each lake, from `model.lakes.spillway_seeds`.
+    rivers : Iterable[ReachNetwork]
+        Stream networks. Set in `model.model.build`.
+
+    Returns
+    -------
+    list[Transfer]
+        One transfer per mover outlet.
     """
     transfers: list[Transfer] = []
     for index, lake in enumerate(lakes):
@@ -971,7 +1492,22 @@ def lakes_to_streams_and_lakes(
 def streams_to_lakes(
     given: Given, lakes: LakesOnMesh, rivers: Iterable[ReachNetwork]
 ) -> list[Transfer]:
-    """The outflow of the last reaches of each network, to the lake they end in."""
+    """The outflow of the last reaches of each network, to the lake they end in.
+
+    Parameters
+    ----------
+    given : Given
+        Inputs of `build`. Set in `model.model.build`.
+    lakes : LakesOnMesh
+        Where the lakes stand, from `model.model.dig_the_lakes`.
+    rivers : Iterable[ReachNetwork]
+        Stream networks. Set in `model.model.build`.
+
+    Returns
+    -------
+    list[Transfer]
+        Transfers from the last reaches to the lake they end in.
+    """
     index_of = {name: index for index, name in enumerate(given.options.lakes)}
     transfers: list[Transfer] = []
     for network in rivers:
@@ -999,7 +1535,18 @@ def streams_to_lakes(
 
 
 def frozen(obj):
-    """Mark every NumPy array inside a dataclass/container tree read-only and return `obj`."""
+    """Mark every NumPy array inside a dataclass/container tree read-only and return `obj`.
+
+    Parameters
+    ----------
+    obj : object
+        Array, dataclass or container to walk. Set in `model.model.build`.
+
+    Returns
+    -------
+    object
+        Same object.
+    """
     if isinstance(obj, np.ndarray):
         obj.setflags(write=False)
     elif is_dataclass(obj) and not isinstance(obj, type):
@@ -1015,7 +1562,20 @@ def frozen(obj):
 
 
 def changed(before: Model, after: Model) -> set[str]:
-    """Field names that differ between two `Model` instances (arrays compared by value)."""
+    """Field names that differ between two `Model` instances (arrays compared by value).
+
+    Parameters
+    ----------
+    before : Model
+        First Model.
+    after : Model
+        Second Model.
+
+    Returns
+    -------
+    set[str]
+        Names of the fields that differ.
+    """
     out = set()
     for f in fields(Model):
         a, b = getattr(before, f.name), getattr(after, f.name)
@@ -1027,7 +1587,20 @@ def changed(before: Model, after: Model) -> set[str]:
 
 
 def _same(a, b) -> bool:
-    """Whether two values are equal, arrays inside dataclasses, dicts and tuples included."""
+    """Whether two values are equal, arrays inside dataclasses, dicts and tuples included.
+
+    Parameters
+    ----------
+    a : object
+        First value. Set in `model.model.changed`.
+    b : object
+        Second value. Set in `model.model.changed`.
+
+    Returns
+    -------
+    bool
+        True when both are equal.
+    """
     if a is b:
         return True
     if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):

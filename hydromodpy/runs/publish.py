@@ -49,9 +49,38 @@ def publish(
     study: Study | Mapping | None = None,
     force: bool = False,
 ) -> Path:
-    """Publish runs as a folder (or an archive) that stands alone and can go to Zenodo.
-    `target` is the folder to write, or the archive file when `archive` is `"tar"` or `"zip"`;
-    a broken seal is refused with its problems, a run that never completed unless `force`."""
+    """Publish runs as a folder or an archive that stands alone and can go to Zenodo.
+
+    A broken seal is refused with its problems.
+
+    Parameters
+    ----------
+    run_or_runs : Run | Path | str | Iterable[Run | Path | str]
+        Run or run folder, or several of them.
+    target : Path | str
+        Folder to write, or the archive file when `archive` is "tar" or "zip".
+    inputs : bool, optional
+        Whether to copy the redistributable inputs under `inputs/`.
+    archive : str | None, optional
+        "tar", "zip", or None for a folder.
+    study : Study | Mapping | None, optional
+        Description of the study, None to take the first `[study]` of the runs.
+    force : bool, optional
+        Whether to publish a run that never completed. A running one is always refused.
+
+    Returns
+    -------
+    Path
+        Path of the folder or of the archive written.
+
+    Raises
+    ------
+    StoreError
+        When a run cannot be published, the target already exists, or the copy still names the
+        machine.
+    UsageError
+        When there is no run or `archive` is unknown.
+    """
     items = [run_or_runs] if isinstance(run_or_runs, Run | Path | str) else list(run_or_runs)
     if not items:
         raise UsageError("no run to publish", code="E001")
@@ -117,6 +146,24 @@ def publish(
 def _build(
     root: Path, runs: list[Run], *, inputs: bool, study: Study | Mapping | None
 ) -> Study | None:
+    """Write the content of a published folder.
+
+    Parameters
+    ----------
+    root : Path
+        Folder to fill. Set in `runs.publish.publish`.
+    runs : list[Run]
+        Runs to copy under `runs/`. Set in `runs.publish.publish`.
+    inputs : bool
+        Whether to copy the redistributable inputs under `inputs/`.
+    study : Study | Mapping | None
+        Description of the study, None to take the first `[study]` of the runs.
+
+    Returns
+    -------
+    Study | None
+        Study used, None when there is none.
+    """
     root.mkdir(parents=True, exist_ok=True)
     if not isinstance(study, Study):
         if study is not None:
@@ -181,6 +228,29 @@ def _build(
 def _input_row(
     root: Path, run: Run, row: dict, *, copy: bool, seen: dict
 ) -> tuple[dict, str | None]:
+    """Copy one input file when its licence allows and rewrite its provenance row.
+
+    Parameters
+    ----------
+    root : Path
+        Published folder. Set in `runs.publish.publish`.
+    run : Run
+        Run the input belongs to. Set in `runs.publish._build`.
+    row : dict
+        One entry of the `inputs` list of the run provenance. Set in `runs.publish._build`.
+    copy : bool
+        Whether inputs are copied at all.
+    seen : dict
+        Destination by SHA-256 of the files already copied, updated in place. Set in
+        `runs.publish._build`.
+
+    Returns
+    -------
+    row : dict
+        Row with its published path, or with a `get` hint when the file is left out.
+    dest : str | None
+        Path inside the published folder, None when the file is left out.
+    """
     from hydromodpy.data.lock import UNDETERMINED_LICENSE, USER_FILE_SOURCE
 
     path = row["path"]
@@ -216,6 +286,19 @@ def _input_row(
 
 
 def _write_crate(root: Path, runs: list[Run], study: Study | None, withheld: list[dict]) -> None:
+    """Write the RO-Crate metadata of a published folder.
+
+    Parameters
+    ----------
+    root : Path
+        Published folder. Set in `runs.publish.publish`.
+    runs : list[Run]
+        Published runs. Set in `runs.publish.publish`.
+    study : Study | None
+        Description of the study, None when there is none. Set in `runs.publish._build`.
+    withheld : list[dict]
+        Inputs left out, each with `name`, `license` and `get`. Set in `runs.publish._build`.
+    """
     persons, authors = [], []
     if study is not None:
         for index, name in enumerate(study.creators):
@@ -273,6 +356,22 @@ def _write_crate(root: Path, runs: list[Run], study: Study | None, withheld: lis
 
 
 def _file_entity(rel: str, path: Path, info: dict | None = None) -> dict:
+    """Build the RO-Crate entity of one file.
+
+    Parameters
+    ----------
+    rel : str
+        Path relative to the published folder. Set in `runs.publish._write_crate`.
+    path : Path
+        File on disk. Set in `runs.publish._write_crate`.
+    info : dict | None, optional
+        Its `sha256` and `bytes`, None to compute them. Set in `runs.publish._write_crate`.
+
+    Returns
+    -------
+    dict
+        Entity of type `File`.
+    """
     info = info or {"sha256": sha256_file(path), "bytes": path.stat().st_size}
     entity = {"@id": rel, "@type": "File", "name": PurePosixPath(rel).name}
     entity |= {"encodingFormat": "application/octet-stream" if ".zarr" in rel else media_type(rel)}
@@ -280,15 +379,48 @@ def _file_entity(rel: str, path: Path, info: dict | None = None) -> dict:
 
 
 def _in_zarr(rel: str) -> bool:
+    """Tell whether a path lies in a Zarr store.
+
+    Parameters
+    ----------
+    rel : str
+        Relative path with `/`. Set in `runs.publish._write_crate`.
+
+    Returns
+    -------
+    bool
+        True when a part ends with `.zarr`.
+    """
     return any(part.endswith(".zarr") for part in PurePosixPath(rel).parts)
 
 
 def media_type(name: str) -> str:
+    """Give the media type of a file from its suffix.
+
+    Parameters
+    ----------
+    name : str
+        File name or path. Set in `runs.publish._write_crate`.
+
+    Returns
+    -------
+    str
+        Media type, `application/octet-stream` when unknown.
+    """
     suffix = PurePosixPath(name).suffix.lower()
     return MEDIA_TYPES.get(suffix) or mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
 def _write_citation(root: Path, study: Study) -> None:
+    """Write `CITATION.cff` from the study.
+
+    Parameters
+    ----------
+    root : Path
+        Published folder. Set in `runs.publish.publish`.
+    study : Study
+        Study with its creators. Set in `runs.publish._build`.
+    """
     lines = [
         "cff-version: 1.2.0",
         f"title: {json.dumps(study.title or 'A HydroModPy study')}",
@@ -306,6 +438,19 @@ def _write_citation(root: Path, study: Study) -> None:
 
 
 def _write_readme(root: Path, runs: list[Run], study: Study | None, withheld: list[dict]) -> None:
+    """Write the README of a published folder.
+
+    Parameters
+    ----------
+    root : Path
+        Published folder. Set in `runs.publish.publish`.
+    runs : list[Run]
+        Published runs. Set in `runs.publish.publish`.
+    study : Study | None
+        Description of the study, None when there is none. Set in `runs.publish._build`.
+    withheld : list[dict]
+        Inputs left out, each with `name`, `license` and `get`. Set in `runs.publish._build`.
+    """
     base = ""
     if len(runs) == 1 and (page := runs[0].path / "README.md").is_file():
         base = page.read_text(encoding="utf-8").rstrip() + "\n\n"
@@ -341,7 +486,18 @@ RO-Crate `{CRATE}` that describes all of it.
 
 
 def verify(folder: Path | str) -> list[str]:
-    """The problems of a published folder, empty when it is whole and offline."""
+    """The problems of a published folder, empty when it is whole and offline.
+
+    Parameters
+    ----------
+    folder : Path | str
+        Published folder.
+
+    Returns
+    -------
+    list[str]
+        Problems in words, empty when the folder is whole and offline.
+    """
     root = Path(folder)
     crate_path = root / CRATE
     if not crate_path.is_file():
@@ -380,6 +536,18 @@ def verify(folder: Path | str) -> list[str]:
 
 
 def _strings_of(value) -> Iterable[str]:
+    """Walk a value and yield every string it holds.
+
+    Parameters
+    ----------
+    value : object
+        String, mapping, list, tuple or other value. Set in `runs.publish.verify`.
+
+    Yields
+    ------
+    str
+        Each string, at any depth.
+    """
     if isinstance(value, str):
         yield value
     elif isinstance(value, Mapping):
@@ -391,6 +559,20 @@ def _strings_of(value) -> Iterable[str]:
 
 
 def _leaks(root: Path, study: Study | None) -> list[str]:
+    """List what a published copy still says of the machine.
+
+    Parameters
+    ----------
+    root : Path
+        Published folder. Set in `runs.publish.publish`.
+    study : Study | None
+        Study whose contact e-mail is allowed, None when there is none. From `runs.publish._build`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per leak, empty when there is none.
+    """
     root = Path(root).resolve()
     host, user = host_name(), getpass.getuser()
     allowed = {study.contact} if study is not None and study.contact else set()

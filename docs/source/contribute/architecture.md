@@ -35,7 +35,8 @@ inside functions, and its failure names the import to move.
 
 ## The rules
 
-1. A file holds one concept and reads from top to bottom. No file goes over 1 500 lines.
+1. A file holds one concept and reads from top to bottom. No file goes over 1 500
+   lines of code. Docstrings, comments and blank lines do not count.
 2. An entry reads only the entries above it in the tree.
 3. A concept has one definition, in the file that computes it: the function, its Pydantic
    options class with units and bounds in `Field`, and its line in the dict at the end of the

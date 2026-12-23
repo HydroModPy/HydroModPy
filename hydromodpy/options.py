@@ -48,7 +48,25 @@ DEVICES = frozenset(
 
 
 def folder_name(value: str) -> str:
-    """A name a folder may have on every system: letters, digits, `_ . -`, none of them at a bad end."""
+    """Check that a name can be a folder on every system.
+
+    It keeps letters, digits, `_ . -`, none of them at a bad end.
+
+    Parameters
+    ----------
+    value : str
+        Name to check.
+
+    Returns
+    -------
+    str
+        The name, unchanged.
+
+    Raises
+    ------
+    ValueError
+        When the text is not a folder name or is a device name on Windows.
+    """
     if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9_-])?", value):
         raise ValueError(
             f"{value!r} is not a folder name, keep letters, digits, _ . -, with a letter or a digit "
@@ -77,28 +95,113 @@ LEVELS = {
 
 
 def expert(default: Any = ..., *, unset: str = "", unit: str = "", **field: Any) -> Any:
-    """A `Field` of the level "expert". `unset` says in words what an unset key does."""
+    """A `Field` of the level "expert". `unset` says in words what an unset key does.
+
+    Parameters
+    ----------
+    default : Any, optional
+        Default of the key, `...` when the key is required.
+    unset : str, optional
+        Words that say what an unset key does.
+    unit : str, optional
+        Unit of the key.
+    **field : Any
+        Other arguments of the Pydantic `Field`, and `words`.
+
+    Returns
+    -------
+    Any
+        A Pydantic `Field` of the level "expert".
+    """
     return _leveled("expert", default, unset, unit, field)
 
 
 def dev(default: Any = ..., *, unset: str = "", unit: str = "", **field: Any) -> Any:
-    """A `Field` of the level "dev"."""
+    """A `Field` of the level "dev".
+
+    Parameters
+    ----------
+    default : Any, optional
+        Default of the key, `...` when the key is required.
+    unset : str, optional
+        Words that say what an unset key does.
+    unit : str, optional
+        Unit of the key.
+    **field : Any
+        Other arguments of the Pydantic `Field`, and `words`.
+
+    Returns
+    -------
+    Any
+        A Pydantic `Field` of the level "dev".
+    """
     return _leveled("dev", default, unset, unit, field)
 
 
 def user(default: Any = ..., *, unset: str = "", unit: str = "", **field: Any) -> Any:
-    """A `Field` of the level "user" that says its unit or what it does when it is unset."""
+    """A `Field` of the level "user" that says its unit or what it does when it is unset.
+
+    Parameters
+    ----------
+    default : Any, optional
+        Default of the key, `...` when the key is required.
+    unset : str, optional
+        Words that say what an unset key does.
+    unit : str, optional
+        Unit of the key.
+    **field : Any
+        Other arguments of the Pydantic `Field`, and `words`.
+
+    Returns
+    -------
+    Any
+        A Pydantic `Field` of the level "user".
+    """
     return _leveled("user", default, unset, unit, field)
 
 
 def _leveled(level: str, default: Any, unset: str, unit: str, field: dict[str, Any]) -> Any:
-    """`words` holds other names a reader may search the key by, the one of MODFLOW for instance."""
+    """Make a `Field` that carries its level, unit and unset text.
+
+    `words` holds other names a reader may search the key by, the one of MODFLOW for instance.
+
+    Parameters
+    ----------
+    level : str
+        Level of the key: user, expert or dev.
+    default : Any
+        Default of the key, `...` when the key is required.
+    unset : str
+        Words that say what an unset key does.
+    unit : str
+        Unit of the key.
+    field : dict[str, Any]
+        Other arguments of the Pydantic `Field`, and `words`.
+
+    Returns
+    -------
+    Any
+        The `Field`, with the non-empty words in `json_schema_extra`.
+    """
     words = {"level": level, "unset": unset, "unit": unit, "words": field.pop("words", "")}
     return Field(default, json_schema_extra={k: v for k, v in words.items() if v}, **field)
 
 
 def word_of(field: FieldInfo, word: str) -> str:
-    """The `level`, the `unit` or the `unset` text a key was declared with, "" when it has none."""
+    """The `level`, the `unit` or the `unset` text a key was declared with, "" when it has none.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of an options class.
+    word : str
+        Word to read: "level", "unit" or "unset".
+
+    Returns
+    -------
+    str
+        The declared text, "" when there is none, "user" for a missing level.
+    """
     extra = field.json_schema_extra
     said = extra.get(word, "") if isinstance(extra, dict) else ""
     return str(said) or ("user" if word == "level" else "")
@@ -112,11 +215,36 @@ values are a tuple: `("engine", ("triangle", "voronoi"))`."""
 
 
 def _is_there(value: Any) -> bool:
+    """Tell whether a value counts as written.
+
+    Parameters
+    ----------
+    value : Any
+        Value of a key. Set in `options._holds` or `options._schema_of.there`.
+
+    Returns
+    -------
+    bool
+        False for None, False, an empty list and an empty dict.
+    """
     return value is not None and value is not False and value != [] and value != {}
 
 
 def _holds(options: BaseModel, term: Term) -> bool:
-    """Whether a term is true. A default counts: a key with a default is there."""
+    """Whether a term is true. A default counts: a key with a default is there.
+
+    Parameters
+    ----------
+    options : BaseModel
+        Table of options that holds the keys.
+    term : Term
+        A key, or a key with the value or values it must have.
+
+    Returns
+    -------
+    bool
+        True when the term holds, a default included.
+    """
     if isinstance(term, str):
         return _is_there(getattr(options, term))
     wanted = term[1] if isinstance(term[1], tuple) else (term[1],)
@@ -124,7 +252,18 @@ def _holds(options: BaseModel, term: Term) -> bool:
 
 
 def _said(term: Term) -> str:
-    """`streams`, or `engine = "triangle" or "voronoi"`."""
+    """`streams`, or `engine = "triangle" or "voronoi"`.
+
+    Parameters
+    ----------
+    term : Term
+        A key, or a key with its value or values.
+
+    Returns
+    -------
+    str
+        The key alone, or the key with its values in JSON words.
+    """
     if isinstance(term, str):
         return term
     wanted = term[1] if isinstance(term[1], tuple) else (term[1],)
@@ -133,7 +272,19 @@ def _said(term: Term) -> str:
 
 @dataclass(frozen=True)
 class Tie:
-    """One tie between keys of the same table, read by the check, the docs and the JSON schema."""
+    """One tie between keys of the same table, read by the check, the docs and the JSON schema.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of the tie: "all", "one", "none", "rises" or "rises or equal".
+    subject : Term | None
+        Key that asks, None when the table itself does.
+    others : tuple[Term, ...]
+        Keys the tie speaks of.
+    why : str, optional
+        Reason added to the sentence of the rule.
+    """
 
     kind: str  # "all", "one", "none", "rises" or "rises or equal"
     subject: Term | None  # the key that asks, None when the table itself does
@@ -142,6 +293,7 @@ class Tie:
 
     @property
     def keys(self) -> tuple[str, ...]:
+        """Names of the keys the tie speaks of, each one once."""
         terms = (*(() if self.subject is None else (self.subject,)), *self.others)
         return tuple(dict.fromkeys(t if isinstance(t, str) else t[0] for t in terms))
 
@@ -158,9 +310,22 @@ class Tie:
 
     @property
     def reason(self) -> str:
+        """The `why` of the tie after a comma, empty without one."""
         return f", {self.why}" if self.why else ""
 
     def broken_by(self, options: BaseModel) -> bool:
+        """Tell whether a table of options breaks the tie.
+
+        Parameters
+        ----------
+        options : BaseModel
+            Table of options to check.
+
+        Returns
+        -------
+        bool
+            True when the tie is broken.
+        """
         if self.kind.startswith("rises"):
             given = [getattr(options, str(key)) for key in self.others]
             given = [value for value in given if value is not None]
@@ -178,23 +343,90 @@ class Tie:
 
 
 def needs(subject: Term, *others: Term, why: str = "") -> Tie:
-    """A written key is read only with every one of the others: `needs("breach", ("conditioning",
-    "capped_breach"))`."""
+    """Make the tie by which a written key is read only with every one of the others.
+
+    Example: `needs("breach", ("conditioning", "capped_breach"))`.
+
+    Parameters
+    ----------
+    subject : Term
+        Key that asks.
+    *others : Term
+        Keys that must all hold.
+    why : str, optional
+        Reason added to the sentence of the rule.
+
+    Returns
+    -------
+    Tie
+        Tie of kind "all".
+    """
     return Tie("all", subject, others, why)
 
 
 def needs_one(subject: Term | None, *others: Term, why: str = "") -> Tie:
-    """A written key, or the table itself when `subject` is None, needs at least one of the others."""
+    """Make the tie by which a key or a table needs at least one of the others.
+
+    The tie holds for a written key, or for the table itself when `subject` is None.
+
+    Parameters
+    ----------
+    subject : Term | None
+        Key that asks, None when the table itself does.
+    *others : Term
+        Keys of which one must hold.
+    why : str, optional
+        Reason added to the sentence of the rule.
+
+    Returns
+    -------
+    Tie
+        Tie of kind "one".
+    """
     return Tie("one", subject, others, why)
 
 
 def refuses(subject: Term, *others: Term, why: str = "") -> Tie:
-    """A written key cannot stand beside any of the others: `refuses("rivers", ("engine", "regular"))`."""
+    """Make the tie by which a written key cannot stand beside any of the others.
+
+    Example: `refuses("rivers", ("engine", "regular"))`.
+
+    Parameters
+    ----------
+    subject : Term
+        Key that refuses.
+    *others : Term
+        Keys it cannot stand beside.
+    why : str, optional
+        Reason added to the sentence of the rule.
+
+    Returns
+    -------
+    Tie
+        Tie of kind "none".
+    """
     return Tie("none", subject, others, why)
 
 
 def rises(*keys: str, equal: bool = False, why: str = "") -> Tie:
-    """The values of the keys go up in this order, strictly unless `equal`. An unset key is skipped."""
+    """Make the tie by which the values of some keys go up in order.
+
+    The order is strict unless `equal` is True. An unset key is skipped.
+
+    Parameters
+    ----------
+    *keys : str
+        Keys, from the lowest value to the highest.
+    equal : bool, optional
+        True to accept two equal values.
+    why : str, optional
+        Reason added to the sentence of the rule.
+
+    Returns
+    -------
+    Tie
+        Tie of kind "rises" or "rises or equal".
+    """
     return Tie("rises or equal" if equal else "rises", None, keys, why)
 
 
@@ -210,14 +442,31 @@ class Options(BaseModel):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """The table a short form stands for. A table or an instance goes through as it is."""
+        """The table a short form stands for. A table or an instance goes through as it is.
+
+        Parameters
+        ----------
+        value : Any
+            Short form, table or instance. Set in `options.Options._read_the_table`.
+
+        Returns
+        -------
+        Any
+            The table with the `shorthand` key filled, else the value as it is.
+        """
         if cls.shorthand is None or isinstance(value, dict | BaseModel):
             return value
         return {cls.shorthand: value}
 
     @classmethod
     def ways(cls) -> list[dict[str, tuple[str, ...]]]:
-        """The exclusive ways of the class and of the classes it gathers by inheritance."""
+        """The exclusive ways of the class and of the classes it gathers by inheritance.
+
+        Returns
+        -------
+        list[dict[str, tuple[str, ...]]]
+            The `choices` of the class and of its bases.
+        """
         return [way for base in cls.__mro__ for way in vars(base).get("choices", ())]
 
     @model_validator(mode="before")
@@ -239,7 +488,13 @@ class Options(BaseModel):
 
     @classmethod
     def every_tie(cls) -> list[Tie]:
-        """The ties of the class and of the classes it gathers by inheritance."""
+        """The ties of the class and of the classes it gathers by inheritance.
+
+        Returns
+        -------
+        list[Tie]
+            The `ties` of the class and of its bases.
+        """
         return [tie for base in cls.__mro__ for tie in vars(base).get("ties", ())]
 
     @model_validator(mode="after")
@@ -251,7 +506,20 @@ class Options(BaseModel):
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core: Any, handler: GetJsonSchemaHandler) -> dict:
-        """The schema of the class, with its short form and the bounds Pydantic leaves out."""
+        """The schema of the class, with its short form and the bounds Pydantic leaves out.
+
+        Parameters
+        ----------
+        core : Any
+            Core schema that Pydantic built for the class.
+        handler : GetJsonSchemaHandler
+            Pydantic handler that turns a core schema into a JSON schema.
+
+        Returns
+        -------
+        dict
+            JSON schema of the class.
+        """
         schema = handler(core)
         table = handler.resolve_ref_schema(schema)
         written = table.get("properties", {})
@@ -280,12 +548,39 @@ class Options(BaseModel):
 
 
 def _schema_of(tie: Tie, cls: type[Options]) -> dict | None:
-    """A tie in the words of the JSON schema, None for an order of values, which it cannot say."""
+    """A tie in the words of the JSON schema, None for an order of values, which it cannot say.
+
+    Parameters
+    ----------
+    tie : Tie
+        Tie to write as a schema. Set in `options.Options.__get_pydantic_json_schema__`.
+    cls : type[Options]
+        Options class of the tie.
+
+    Returns
+    -------
+    dict | None
+        JSON schema of the tie, None for an order of values.
+    """
     if tie.kind.startswith("rises"):
         return None
 
     def there(term: Term, *, asked: bool) -> dict:
-        """The schema of a term that holds. A default that holds need not be written."""
+        """Write the schema of a term that holds.
+
+        Parameters
+        ----------
+        term : Term
+            A key, or a key with its value or values. From `Tie.subject` or set in
+            `options._schema_of`.
+        asked : bool
+            False when the term is the subject of the tie, which then has to be written.
+
+        Returns
+        -------
+        dict
+            JSON schema that the term holds.
+        """
         key = term if isinstance(term, str) else term[0]
         if isinstance(term, str):
             schema: dict = {"properties": {key: {"not": {"enum": [None, False]}}}}
@@ -316,14 +611,35 @@ class Numbers(Options):
 
 @dataclass(frozen=True)
 class Rule:
-    """A rule of a table as a reader sees it: the keys it speaks of, and its sentence."""
+    """A rule of a table as a reader sees it: the keys it speaks of, and its sentence.
+
+    Parameters
+    ----------
+    keys : tuple[str, ...]
+        Keys the rule speaks of.
+    text : str
+        Sentence of the rule.
+    """
 
     keys: tuple[str, ...]
     text: str
 
 
 def rules_of(cls: type[Options]) -> list[Rule]:
-    """The rules between the keys of a table: its choices, its ties, the docstrings of its validators."""
+    """List the rules between the keys of a table.
+
+    They are its choices, its ties and the docstrings of its validators.
+
+    Parameters
+    ----------
+    cls : type[Options]
+        Options class to read. Set in `config.explain._rules_on`.
+
+    Returns
+    -------
+    list[Rule]
+        Rules of the choices, the ties and the validators of the class.
+    """
     found = []
     for ways in cls.ways():
         found.append(Rule(tuple(ways), f"write at most one of {', '.join(ways)}"))
@@ -336,7 +652,18 @@ def rules_of(cls: type[Options]) -> list[Rule]:
 
 
 def _written_rules(cls: type[Options]) -> list[Rule]:
-    """The rules a validator holds, told by its docstring."""
+    """The rules a validator holds, told by its docstring.
+
+    Parameters
+    ----------
+    cls : type[Options]
+        Options class to read.
+
+    Returns
+    -------
+    list[Rule]
+        One rule per documented "after" validator.
+    """
     found = []
     checks = cls.__pydantic_decorators__
     for name, check in [*checks.model_validators.items(), *checks.field_validators.items()]:
@@ -352,13 +679,34 @@ def _written_rules(cls: type[Options]) -> list[Rule]:
 
 
 def rules_under(cls: type[Options]) -> dict[str, list[str]]:
-    """The same rules said from each key, for a page or a command that shows the keys one by one.
+    """Give the rules of a table from each of its keys.
+
+    This is for a page or a command that shows the keys one by one.
 
     A rule that names no key stands under "".
+
+    Parameters
+    ----------
+    cls : type[Options]
+        Options class to read.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        Sentences of the rules by key.
     """
     said: dict[str, list[str]] = {}
 
     def add(key: str, text: str) -> None:
+        """Add one sentence under a key.
+
+        Parameters
+        ----------
+        key : str
+            Key the sentence speaks of, "" for the table.
+        text : str
+            Sentence of a rule. Set in `options.rules_under`.
+        """
         said.setdefault(key, []).append(text)
 
     for ways in cls.ways():
@@ -396,6 +744,18 @@ def rules_under(cls: type[Options]) -> dict[str, list[str]]:
 
 
 def _quoted(term: Term) -> str:
+    """Write a term between backquotes.
+
+    Parameters
+    ----------
+    term : Term
+        A key, or a key with its value or values.
+
+    Returns
+    -------
+    str
+        The term as text between backquotes.
+    """
     return f"`{_said(term)}`"
 
 
@@ -404,14 +764,36 @@ TEXTS = ("title", "description", "default")
 
 
 def _alternatives(schema: dict) -> list[dict]:
-    """The members of a union, at any depth, or the schema itself."""
+    """The members of a union, at any depth, or the schema itself.
+
+    Parameters
+    ----------
+    schema : dict
+        JSON schema of a value. Set in `options.Options.__get_pydantic_json_schema__`.
+
+    Returns
+    -------
+    list[dict]
+        Schemas of the union members, the schema itself when it is no union.
+    """
     if "anyOf" not in schema:
         return [schema]
     return [way for member in schema["anyOf"] for way in _alternatives(member)]
 
 
 def members_of(annotation: Any) -> list[Any]:
-    """The types of a union, the metadata of `Annotated` and None left out."""
+    """The types of a union, the metadata of `Annotated` and None left out.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a field.
+
+    Returns
+    -------
+    list[Any]
+        Member types, without None and `Annotated` metadata.
+    """
     if get_origin(annotation) is Annotated:
         return members_of(get_args(annotation)[0])
     if get_origin(annotation) in (Union, types.UnionType):
@@ -420,7 +802,20 @@ def members_of(annotation: Any) -> list[Any]:
 
 
 def _picks(cls: type[Options], table: dict) -> bool:
-    """Whether every key of the class with a fixed value has this value in the table."""
+    """Whether every key of the class with a fixed value has this value in the table.
+
+    Parameters
+    ----------
+    cls : type[Options]
+        Options class that may read the table. Set in `options.class_of`.
+    table : dict
+        Table as written.
+
+    Returns
+    -------
+    bool
+        True when every fixed key of the class agrees with the table.
+    """
     for key, field in cls.model_fields.items():
         if get_origin(field.annotation) is Literal and len(get_args(field.annotation)) == 1:
             if table.get(key, field.default) != get_args(field.annotation)[0]:
@@ -429,14 +824,39 @@ def _picks(cls: type[Options], table: dict) -> bool:
 
 
 def classes_of(annotation: Any) -> list[type[Options]]:
-    """Every options class a field of this annotation may hold."""
+    """Every options class a field of this annotation may hold.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a field.
+
+    Returns
+    -------
+    list[type[Options]]
+        Options classes among the members of the annotation.
+    """
     return [m for m in members_of(annotation) if isinstance(m, type) and issubclass(m, Options)]
 
 
 def class_of(annotation: Any, table: Any) -> type[Options] | None:
-    """The options class that reads `table` under a field of this annotation, None for a plain value.
+    """Find the options class that reads `table` under a field.
+
+    None is returned for a plain value.
 
     In a union, the class is the one whose fixed keys (`name = "modflow6"`) agree with the table.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of the field.
+    table : Any
+        Value written under the field.
+
+    Returns
+    -------
+    type[Options] | None
+        The options class, None for a plain value.
     """
     classes = classes_of(annotation)
     if len(classes) > 1 and isinstance(table, dict):
@@ -445,7 +865,20 @@ def class_of(annotation: Any, table: Any) -> type[Options] | None:
 
 
 def entry_annotation(annotation: Any, container: type) -> Any | None:
-    """The annotation of one entry of a `dict[str, X]` or a `list[X]` field, None for another field."""
+    """The annotation of one entry of a `dict[str, X]` or a `list[X]` field, None for another field.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a field.
+    container : type
+        Container type to look for, `dict` or `list`.
+
+    Returns
+    -------
+    Any | None
+        Annotation of one entry, None when the field is not such a container.
+    """
     for member in members_of(annotation):
         if get_origin(member) is container:
             return get_args(member)[-1]
@@ -453,7 +886,20 @@ def entry_annotation(annotation: Any, container: type) -> Any | None:
 
 
 def reads_path(annotation: Any, text: str) -> bool:
-    """Whether a field takes `text` as a path, and not as one of its fixed words."""
+    """Whether a field takes `text` as a path, and not as one of its fixed words.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of the field. Set in `config.load._lay`.
+    text : str
+        Text written for the field. Set in `config.load._laid_value`.
+
+    Returns
+    -------
+    bool
+        True when the field reads the text as a path.
+    """
     from pathlib import Path
 
     members = members_of(annotation)
@@ -462,12 +908,34 @@ def reads_path(annotation: Any, text: str) -> bool:
 
 
 def reads_text(annotation: Any) -> bool:
-    """Whether a field takes a text and nothing else."""
+    """Whether a field takes a text and nothing else.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of the field.
+
+    Returns
+    -------
+    bool
+        True when every member of the annotation is `str`.
+    """
     return bool(members := members_of(annotation)) and all(m is str for m in members)
 
 
 def description_of(field: FieldInfo) -> str:
-    """What a field is, in words. A field with one word only is the one that picks its table."""
+    """What a field is, in words. A field with one word only is the one that picks its table.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of an options class. From `options.field_at` or set in `config.explain.explain`.
+
+    Returns
+    -------
+    str
+        The description, a fixed sentence for a one-word field without one, else "".
+    """
     if field.description:
         return field.description
     annotation = field.annotation
@@ -480,6 +948,21 @@ def field_at(annotation: Any, keys: tuple[str, ...], tables: Any = None) -> Fiel
 
     `tables` holds what is written there, to pick the class of a union. A key only another class
     of the union has is found there: `solver.headtol` is a key of MODFLOW-NWT.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of the root class. From `config.schema.project_class`.
+    keys : tuple[str, ...]
+        Parts of the dotted key.
+    tables : Any, optional
+        Values written under the class, None when there are none. From `Document.values` or set in
+        `config.explain.explain`.
+
+    Returns
+    -------
+    FieldInfo | None
+        Field of the key, None when no class knows it.
     """
     found = None
     for key in keys:

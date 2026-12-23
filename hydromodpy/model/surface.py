@@ -17,7 +17,27 @@ from hydromodpy.terrain.dem import Site
 
 @dataclass(frozen=True)
 class Frame:
-    """Where a raster sits: west edge, north edge, pixel size, shape, CRS and nodata."""
+    """Where a raster sits: west edge, north edge, pixel size, shape, CRS and nodata.
+
+    Parameters
+    ----------
+    xmin : float
+        West edge of the raster, in m.
+    ymax : float
+        North edge of the raster, in m.
+    dx : float
+        Width of a pixel along x, in m.
+    dy : float
+        Height of a pixel along y, in m.
+    nrows : int
+        Number of rows of the raster.
+    ncols : int
+        Number of columns of the raster.
+    crs : str
+        Projected CRS of the raster.
+    nodata : float
+        Value that marks a cell without data.
+    """
 
     xmin: float
     ymax: float
@@ -30,21 +50,47 @@ class Frame:
 
     @property
     def xmax(self) -> float:
+        """East edge of the raster, in m."""
         return self.xmin + self.ncols * self.dx
 
     @property
     def ymin(self) -> float:
+        """South edge of the raster, in m."""
         return self.ymax - self.nrows * self.dy
 
 
 def frame_of(site: Site) -> Frame:
-    """The frame of the DEM of a site."""
+    """The frame of the DEM of a site.
+
+    Parameters
+    ----------
+    site : Site
+        Site whose DEM gives the edges, pixel size, shape, CRS and no-data value.
+
+    Returns
+    -------
+    Frame
+        Frame of the DEM of the site.
+    """
     rows, cols = site.dem.shape
     return Frame(site.xmin, site.ymax, site.dx, site.dy, rows, cols, site.crs, site.nodata)
 
 
 def has_data(values: np.ndarray, nodata: float) -> np.ndarray:
-    """Cells that are finite and differ from the nodata sentinel."""
+    """Cells that are finite and differ from the nodata sentinel.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Raster values to test. From `Site.dem` or set in `model.column._surfaces_on_cells`.
+    nodata : float
+        Value that marks a cell without data. From `Frame.nodata`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask with the shape of `values`, True on the cells with data.
+    """
     return np.isfinite(values) & (values != nodata)
 
 
@@ -53,6 +99,23 @@ def sample_bilinear(values: np.ndarray, frame: Frame, x: np.ndarray, y: np.ndarr
 
     A nodata neighbour takes weight 0 and the others are renormalised. A point outside the
     raster, or with no valid neighbour, gives NaN.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Raster values, (rows, columns), row 0 at the north. Set in `model.column._surfaces_on_cells`
+        or `model.column.centre_column`.
+    frame : Frame
+        Position of the raster, from `model.surface.frame_of`.
+    x : np.ndarray
+        x coordinate of each point, in the CRS of the frame. From `Grid.centres` or `Grid.vertices`.
+    y : np.ndarray
+        y coordinate of each point, in the CRS of the frame. From `Grid.centres` or `Grid.vertices`.
+
+    Returns
+    -------
+    np.ndarray
+        Value at each point, 1-D float array.
     """
     grid = np.asarray(values, dtype=float)
     grid = np.where(grid == frame.nodata, np.nan, grid)
@@ -82,12 +145,48 @@ def sample_bilinear(values: np.ndarray, frame: Frame, x: np.ndarray, y: np.ndarr
 def resample_to_shape(
     values: np.ndarray, frame: Frame, nrows: int, ncols: int, nodata: float
 ) -> np.ndarray:
-    """A raster resampled bilinearly to (nrows, ncols) over the same extent, empty cells at nodata."""
+    """A raster resampled bilinearly to (nrows, ncols) over the same extent, empty cells at nodata.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Raster values, (rows, columns), row 0 at the north. Set in
+        `model.column._surfaces_on_cells`.
+    frame : Frame
+        Position of the raster, from `model.surface.frame_of`.
+    nrows : int
+        Number of rows of the result. Set in `model.column._surfaces_on_cells`.
+    ncols : int
+        Number of columns of the result. Set in `model.column._surfaces_on_cells`.
+    nodata : float
+        Value that marks a cell without data, in the input and in the result.
+
+    Returns
+    -------
+    np.ndarray
+        Resampled raster, (nrows, ncols) float64, over the extent of `frame`.
+    """
     from rasterio.enums import Resampling
     from rasterio.transform import Affine
     from rasterio.warp import reproject
 
     def transform(rows: int, cols: int):
+        """Give the affine transform of the frame extent cut into cells.
+
+        Parameters
+        ----------
+        rows : int
+            Number of rows that divide the height of the extent. From `Frame.nrows` or set in
+            `model.column._surfaces_on_cells`.
+        cols : int
+            Number of columns that divide the width of the extent. From `Frame.ncols` or set in
+            `model.column._surfaces_on_cells`.
+
+        Returns
+        -------
+        Affine
+            North-up affine transform in rasterio order.
+        """
         width, height = frame.xmax - frame.xmin, frame.ymax - frame.ymin
         return Affine(width / cols, 0.0, frame.xmin, 0.0, -height / rows, frame.ymax)
 
@@ -107,12 +206,52 @@ def resample_to_shape(
 
 
 def shifted_down(top: np.ndarray, offset: float, nodata: float) -> np.ndarray:
-    """The top lowered by a constant. A nodata cell stays at the sentinel, never shifted."""
+    """The top lowered by a constant. A nodata cell stays at the sentinel, never shifted.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Elevations of the top, in m. From `Site.dem` or set in `model.column._surfaces_on_cells`.
+    offset : float
+        Depth of the bottom under the top, in m, from `[model.thickness]` or `[model]
+        assumed_thickness`.
+    nodata : float
+        Value that marks a cell without data. From `Frame.nodata`.
+
+    Returns
+    -------
+    np.ndarray
+        Bottom elevations in m, with the shape of `top`.
+    """
     return np.where(top == nodata, nodata, top - float(offset))
 
 
 def flat_like(top: np.ndarray, elevation: float, min_gap: float, nodata: float) -> np.ndarray:
-    """A flat bottom at `elevation`, kept `min_gap` under a low ground. Nodata stays at the sentinel."""
+    """Build a flat bottom at `elevation`, kept `min_gap` under a low ground.
+
+    Nodata stays at the sentinel.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Elevations of the top, in m. From `Site.dem` or set in `model.column._surfaces_on_cells`.
+    elevation : float
+        Elevation of the flat bottom, in m, from `[model.bottom]`.
+    min_gap : float
+        Least thickness kept under a low ground, in m, from `[model.bottom]`.
+    nodata : float
+        Value that marks a cell without data. From `Frame.nodata`.
+
+    Returns
+    -------
+    np.ndarray
+        Bottom elevations in m, with the shape of `top`.
+
+    Raises
+    ------
+    ConfigError
+        When the elevation leaves no aquifer on any finite cell.
+    """
     masked = top == nodata
     finite = np.isfinite(top) & ~masked
     if np.any(finite) and not np.any(top[finite] > elevation + min_gap):
@@ -139,6 +278,37 @@ def raster_bottom(
 
     `raster` sits on the grid of `top` and is NaN where it has no data. With `scale` it is a
     thickness, else an elevation.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Elevations of the top, in m. From `Site.dem` or set in `model.column._surfaces_on_cells`.
+    raster : np.ndarray
+        Substratum elevation or thickness map on the grid of `top`, NaN where it has no data, from
+        `[data.maps]`.
+    nodata : float
+        Value that marks a cell without data. From `Frame.nodata`.
+    offset : float
+        Height added to the bottom, in m. Set in `model.column.bottom_of`.
+    min_thickness : float
+        Least thickness kept between the top and the bottom, in m. Set in `model.column.bottom_of`.
+    scale : float | None
+        Factor on a thickness map, None when the map holds elevations. Set in
+        `model.column.bottom_of`.
+    hint : str
+        Text added at the end of the refusal of a map that does not cover the domain.
+
+    Returns
+    -------
+    np.ndarray
+        Bottom elevations in m, `nodata` on the cells without top.
+
+    Raises
+    ------
+    ConfigError
+        When the bottom is within `min_thickness` of the top on every cell.
+    DataError
+        When the domain holds no cell with a top, or the map has no value on some cells.
     """
     cells = has_data(top, nodata)
     n_cells = int(np.count_nonzero(cells))
@@ -178,6 +348,28 @@ def layer_base_on_top(top: np.ndarray, raster: np.ndarray, name: str, nodata: fl
     """A layer base raster on the grid of the top, nodata where the top has none.
 
     The raster is NaN where it has no data. It must hold a value on every cell of the top.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Elevations of the top, in m. Set in `model.column._surfaces_on_cells`.
+    raster : np.ndarray
+        Layer base map on the grid of `top`, NaN where it has no data, from `[data.maps]`.
+    name : str
+        Name of the map in `[data.maps]`, read by the refusal. Set in
+        `model.column._surfaces_on_cells`.
+    nodata : float
+        Value that marks a cell without data. From `Frame.nodata`.
+
+    Returns
+    -------
+    np.ndarray
+        Layer base on the cells with a top, `nodata` elsewhere.
+
+    Raises
+    ------
+    DataError
+        When the map has no value on some cells of the top.
     """
     cells = has_data(top, nodata)
     values = np.asarray(raster, dtype=float)

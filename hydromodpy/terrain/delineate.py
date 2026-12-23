@@ -37,7 +37,18 @@ CLIPS = (
 
 
 def valid_cells(raster: Raster) -> np.ndarray:
-    """The cells that hold a value: finite and not the no-data value."""
+    """The cells that hold a value: finite and not the no-data value.
+
+    Parameters
+    ----------
+    raster : Raster
+        Raster to test.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of the shape of the raster.
+    """
     valid = np.isfinite(raster.values)
     if raster.nodata is not None:
         valid &= raster.values != raster.nodata
@@ -50,8 +61,27 @@ def check_dem(
     outlet: tuple[float, float] | None,
     limits: DemLimits = DemLimits(),
 ) -> None:
-    """Refuse a DEM the routing cannot use (E201): a projected CRS in metres, square
-    pixels, a resolution and elevations in range, an outlet on a data cell."""
+    """Refuse a DEM the routing cannot use (E201).
+
+    It needs a projected CRS in metres, square pixels, a resolution and elevations in range, and an
+    outlet on a data cell.
+
+    Parameters
+    ----------
+    dem : Raster
+        DEM to route. From `terrain.delineate._routing_dem`.
+    resolution : float
+        Cell size of the DEM, in m. From `terrain.delineate._routing_dem`.
+    outlet : tuple[float, float] | None
+        Outlet (x, y) in the CRS of the DEM, from `[site]`, None without one.
+    limits : DemLimits, optional
+        Accepted ranges of the DEM, from `[site.dem_limits]`.
+
+    Raises
+    ------
+    DataError
+        When the DEM breaks one of these conditions.
+    """
     from rasterio.crs import CRS
     from rasterio.transform import Affine, rowcol
 
@@ -99,8 +129,31 @@ def check_dem(
 def crop(
     dem: Raster, bbox: tuple[float, float, float, float], bbox_crs: str | None, within: bool
 ) -> Raster:
-    """The DEM cut to a rectangle, edges moved out to whole pixels. `within` cuts a
-    working box back to the DEM; a rectangle past the DEM is refused.
+    """Cut the DEM to a rectangle, edges moved out to whole pixels.
+
+    `within` cuts a working box back to the DEM. Without it, a rectangle past the DEM is refused.
+
+    Parameters
+    ----------
+    dem : Raster
+        DEM to cut. Set in `terrain.delineate.build_site`.
+    bbox : tuple[float, float, float, float]
+        Rectangle (xmin, ymin, xmax, ymax). From `SiteOptions.bbox` or set in
+        `terrain.delineate._routing_dem`.
+    bbox_crs : str | None
+        CRS of `bbox`, None when it is the CRS of the DEM. Set in `terrain.delineate.build_site`.
+    within : bool
+        Clip the rectangle to the DEM instead of refusing it.
+
+    Returns
+    -------
+    Raster
+        Cut DEM, or `dem` itself when the clipped box covers it.
+
+    Raises
+    ------
+    TerrainError
+        When the rectangle reaches past the DEM or is empty.
     """
     from rasterio.crs import CRS
     from rasterio.transform import Affine
@@ -136,9 +189,31 @@ def aggregate(
     resolution: float,
     same_cell_tolerance: float = DemLimits().same_cell_tolerance,
 ) -> Raster:
-    """The DEM aggregated to a coarser cell of `resolution` m: each coarse cell the mean
-    of the fine pixels it covers, no-data pixels left out (average resampling), the grid
-    aligned on the upper-left corner. Float64 with NaN on no-data.
+    """Aggregate the DEM to a coarser cell of `resolution` m.
+
+    Each coarse cell is the mean of the fine pixels it covers, no-data pixels left out (average
+    resampling), the grid aligned on the upper-left corner. The result is float64 with NaN on
+    no-data.
+
+    Parameters
+    ----------
+    dem : Raster
+        DEM to aggregate. Set in `terrain.delineate._routing_dem`.
+    resolution : float
+        Cell size of the result, in m, from `[site]`.
+    same_cell_tolerance : float, optional
+        Relative tolerance under which `resolution` counts as the pixel of the DEM, from
+        `[site.dem_limits]`.
+
+    Returns
+    -------
+    Raster
+        Aggregated DEM.
+
+    Raises
+    ------
+    TerrainError
+        When `resolution` is finer than the pixel of the DEM.
     """
     from rasterio.enums import Resampling
     from rasterio.transform import Affine, from_origin
@@ -174,7 +249,20 @@ def aggregate(
 
 
 def undrained_cells(dem: Raster) -> tuple[int, int]:
-    """Cells with no strictly lower neighbour, and the strict pits among them."""
+    """Cells with no strictly lower neighbour, and the strict pits among them.
+
+    Parameters
+    ----------
+    dem : Raster
+        Conditioned DEM. From `terrain.delineate._flow`.
+
+    Returns
+    -------
+    undrained : int
+        Number of cells with no strictly lower neighbour.
+    pits : int
+        Number of strict pits among them.
+    """
     valid = valid_cells(dem)
     z = np.where(valid, dem.values.astype(np.float64), -np.inf)
     padded = np.pad(z, 1, constant_values=-np.inf)
@@ -189,7 +277,24 @@ def undrained_cells(dem: Raster) -> tuple[int, int]:
 
 
 def _edges(pointer: Raster) -> tuple[int, int, int, int]:
-    """First and last row, then first and last column, that hold ground."""
+    """First and last row, then first and last column, that hold ground.
+
+    Parameters
+    ----------
+    pointer : Raster
+        D8 pointer raster. From `terrain.delineate._flow`.
+
+    Returns
+    -------
+    first_row : int
+        First row that holds ground.
+    last_row : int
+        Last row that holds ground.
+    first_col : int
+        First column that holds ground.
+    last_col : int
+        Last column that holds ground.
+    """
     known = pointer.values != NODATA
     rows, cols = np.flatnonzero(known.any(axis=1)), np.flatnonzero(known.any(axis=0))
     return int(rows[0]), int(rows[-1]), int(cols[0]), int(cols[-1])
@@ -201,6 +306,19 @@ def edge_inflow(mask: np.ndarray, pointer: Raster) -> dict[str, int]:
     The ground behind such a cell is not in the DEM and may drain into the basin. The outlet
     may sit on the edge, because it flows outward. A cell beside a hole of the DEM is not
     counted: the hole is the sea more often than missing ground.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask of the basin on the routed grid. From `terrain.delineate._snap_and_delineate`.
+    pointer : Raster
+        D8 pointer of the routed grid. From `terrain.delineate._flow`.
+
+    Returns
+    -------
+    dict[str, int]
+        Number of inflowing cells by side ("north", "south", "west", "east"), sides with none left
+        out.
     """
     top, bottom, left, right = _edges(pointer)
     sides = dict.fromkeys(("north", "south", "west", "east"), 0)
@@ -214,7 +332,20 @@ def edge_inflow(mask: np.ndarray, pointer: Raster) -> dict[str, int]:
 
 
 def _ends(cells: np.ndarray, pointer: Raster) -> np.ndarray:
-    """The flat index where the flow of each cell ends: a pit, or the last cell with ground."""
+    """The flat index where the flow of each cell ends: a pit, or the last cell with ground.
+
+    Parameters
+    ----------
+    cells : np.ndarray
+        Flat indices of the starting cells. Set in `terrain.delineate.edge_sill`.
+    pointer : Raster
+        D8 pointer of the routed grid. From `terrain.delineate._flow`.
+
+    Returns
+    -------
+    np.ndarray
+        Flat index of the last cell of each flow path.
+    """
     rows, cols = pointer.shape
     codes, at = pointer.values.ravel(), cells.copy()
     steps = np.zeros((max(D8_WBT) + 1, 2), dtype=int)
@@ -246,6 +377,24 @@ def edge_sill(
     outlet lies below the pixel this stream leaves by: the river then comes in there, filling
     the depressions turned it round, and the height is 0. It is infinite when no stream leaves
     the DEM beside the basin.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask of the basin on the routed grid. From `terrain.delineate._snap_and_delineate`.
+    pointer : Raster
+        D8 pointer of the routed grid. From `terrain.delineate._flow`.
+    routed : Raster
+        DEM before conditioning, on the same grid. From `terrain.delineate._routing_dem`.
+    conditioned : Raster
+        Conditioned DEM, on the same grid. From `terrain.delineate._flow`.
+    outlet : tuple[float, float]
+        Snapped outlet (x, y) in the CRS of the DEM. Set in `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    float
+        Height in m of the lowest pass, infinite when no stream leaves the DEM beside the basin.
     """
     from rasterio.transform import Affine, rowcol
 
@@ -282,7 +431,26 @@ def capped_breach_report(
     max_distance: float,
     move_threshold: float = Breach().report_threshold,
 ) -> dict[str, float | int]:
-    """What a capped breach did, measured from the DEM before and after."""
+    """What a capped breach did, measured from the DEM before and after.
+
+    Parameters
+    ----------
+    before : Raster
+        DEM before the breach.
+    after : Raster
+        DEM after the breach.
+    max_depth : float
+        Depth cap of the breach, in m, from `[site.breach]`.
+    max_distance : float
+        Length cap of the breach, in m, from `[site.breach]`.
+    move_threshold : float, optional
+        Elevation change under which a cell counts as unmoved, in m.
+
+    Returns
+    -------
+    dict[str, float | int]
+        Counts of lowered and raised cells, largest changes in m and the limits used.
+    """
     a = before.values.astype(np.float64)
     b = after.values.astype(np.float64)
     valid = np.isfinite(a) & np.isfinite(b)
@@ -306,8 +474,34 @@ def capped_breach_report(
 def _flow_of(
     dem: Raster, options: SiteOptions, engine: Engine, work: Path, dem_state: str
 ) -> tuple[Raster, Raster, Raster, dict[str, str]]:
-    """Condition the DEM, then point it downhill and accumulate: the conditioned DEM,
-    the D8 pointer, the ln accumulation and the breach record."""
+    """Condition the DEM, then point it downhill and accumulate.
+
+    The results are the conditioned DEM, the D8 pointer, the ln accumulation and the breach record.
+
+    Parameters
+    ----------
+    dem : Raster
+        Routed DEM, cropped and aggregated. From `terrain.delineate._routing_dem`.
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+    engine : Engine
+        Terrain engine of `[site]` `terrain_engine`. From `registry.with_plugins`.
+    work : Path
+        Folder where the engine writes its products, from `pipeline.site.work_of`.
+    dem_state : str
+        "raw" to condition the DEM, "conditioned" to route it as it is.
+
+    Returns
+    -------
+    conditioned : Raster
+        Conditioned DEM.
+    pointer : Raster
+        D8 pointer.
+    accumulation : Raster
+        Natural log of the flow accumulation.
+    record : dict[str, str]
+        Realised figures of a capped breach as text, empty otherwise.
+    """
     record: dict[str, str] = {}
     if dem_state == "conditioned":
         conditioned = dem
@@ -336,7 +530,34 @@ def _flow(
     dem_state: str,
     store: Path | None = None,
 ) -> tuple[Raster, Raster, Raster, dict[str, str]]:
-    """The flow chain, read from the product store when the same DEM was routed before."""
+    """The flow chain, read from the product store when the same DEM was routed before.
+
+    Parameters
+    ----------
+    dem : Raster
+        Routed DEM, cropped and aggregated. From `terrain.delineate._routing_dem`.
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+    engine : Engine
+        Terrain engine of `[site]` `terrain_engine`. From `registry.with_plugins`.
+    work : Path
+        Folder where the engine writes its products, from `pipeline.site.work_of`.
+    dem_state : str
+        "raw" to condition the DEM, "conditioned" to route it as it is.
+    store : Path | None, optional
+        Root of the product store, None to compute without it. From `Call.root`.
+
+    Returns
+    -------
+    conditioned : Raster
+        Conditioned DEM.
+    pointer : Raster
+        D8 pointer.
+    accumulation : Raster
+        Natural log of the flow accumulation.
+    record : dict[str, str]
+        Realised figures of a capped breach as text, empty otherwise.
+    """
     if store is None:
         return _flow_of(dem, options, engine, work, dem_state)
     # a DEM given conditioned is routed as it is, so no conditioning setting reaches it
@@ -380,7 +601,33 @@ def _snap_and_delineate(
     resolution: float,
     work: Path,
 ) -> tuple[tuple[float, float], np.ndarray]:
-    """Snap the outlet inside its window, then the mask of the cells that drain to it."""
+    """Snap the outlet inside its window, then the mask of the cells that drain to it.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`, with its outlet.
+    engine : Engine
+        Terrain engine of `[site]` `terrain_engine`. From `registry.with_plugins`.
+    pointer : Raster
+        D8 pointer of the routed grid. From `terrain.delineate._flow`.
+    resolution : float
+        Cell size of the routed grid, in m. From `terrain.delineate._routing_dem`.
+    work : Path
+        Folder where the engine writes its products, from `pipeline.site.work_of`.
+
+    Returns
+    -------
+    outlet : tuple[float, float]
+        Snapped outlet (x, y) in the CRS of the DEM.
+    mask : np.ndarray
+        Boolean mask of the cells that drain to the outlet.
+
+    Raises
+    ------
+    ConfigError
+        When `snap_to` is "nearest_stream" and `site.streams` is not set.
+    """
     xy = (float(options.outlet[0]), float(options.outlet[1]))
     window = float(options.snap_window)
     # The snap window ranks the raw counts: the log ranks the same, and the counts keep
@@ -412,7 +659,18 @@ def _snap_and_delineate(
 
 
 def clockwise(geometry: object) -> object:
-    """A polygon with its exterior clockwise and its holes anticlockwise."""
+    """A polygon with its exterior clockwise and its holes anticlockwise.
+
+    Parameters
+    ----------
+    geometry : object
+        Polygon or multipolygon (shapely).
+
+    Returns
+    -------
+    object
+        Same polygon, reoriented.
+    """
     from shapely.geometry import MultiPolygon
     from shapely.geometry.polygon import orient
 
@@ -422,7 +680,22 @@ def clockwise(geometry: object) -> object:
 
 
 def outline_of(mask: np.ndarray, transform: tuple[float, ...]) -> object:
-    """The polygon of the True cells of a mask, pixel edges, holes kept."""
+    """The polygon of the True cells of a mask, pixel edges, holes kept.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask, (rows, columns). From `terrain.delineate._snap_and_delineate` or
+        `terrain.delineate.valid_cells`.
+    transform : tuple[float, ...]
+        Affine transform in rasterio order (a, b, c, d, e, f). From `Raster.transform` or
+        `terrain.delineate._flow`.
+
+    Returns
+    -------
+    object
+        Union of the pixel squares, clockwise.
+    """
     from rasterio import features
     from rasterio.transform import Affine
     from shapely.geometry import shape
@@ -440,6 +713,25 @@ def raw_buffer_distance(
     A float is a distance in m. "150 %" asks for d = 1.5 * sqrt(A [km2]) km, rounded to
     1 m. "20 % of area" asks for the distance whose buffer covers 20 % more area, solved
     on the real polygon.
+
+    Parameters
+    ----------
+    outline : object
+        Polygon the buffer grows from (shapely), in a CRS in m.
+    buffer : float | str
+        Distance in m, "N %" or "N % of area", from `[site]`.
+    numbers : BufferNumbers, optional
+        Numerical settings of the buffer, from `[site.buffer_outline]`.
+
+    Returns
+    -------
+    float
+        Distance in m, above 0.
+
+    Raises
+    ------
+    TerrainError
+        When the distance is not positive.
     """
     if isinstance(buffer, str):
         if buffer.endswith("% of area"):
@@ -464,7 +756,25 @@ def buffer_distance(
     resolution: float,
     numbers: BufferNumbers = BufferNumbers(),
 ) -> float:
-    """Buffer distance in m, on a multiple of the DEM resolution (at least one cell)."""
+    """Buffer distance in m, on a multiple of the DEM resolution (at least one cell).
+
+    Parameters
+    ----------
+    outline : object
+        Polygon the buffer grows from (shapely), in a CRS in m. Set in
+        `terrain.delineate.build_site`.
+    buffer : float | str
+        Distance in m, "N %" or "N % of area", from `[site]`.
+    resolution : float
+        Cell size of the DEM, in m. From `terrain.delineate._routing_dem`.
+    numbers : BufferNumbers, optional
+        Numerical settings of the buffer, from `[site.buffer_outline]`.
+
+    Returns
+    -------
+    float
+        Distance in m.
+    """
     raw = raw_buffer_distance(outline, buffer, numbers)
     lower = math.floor(raw / resolution) * resolution
     upper = math.ceil(raw / resolution) * resolution
@@ -473,7 +783,27 @@ def buffer_distance(
 
 
 def _distance_for_area_increase(outline: object, fraction: float, numbers: BufferNumbers) -> float:
-    """Distance whose buffer covers (1 + fraction) times the area of the outline."""
+    """Distance whose buffer covers (1 + fraction) times the area of the outline.
+
+    Parameters
+    ----------
+    outline : object
+        Polygon to buffer (shapely).
+    fraction : float
+        Share of area to add, 0.2 for 20 %. Set in `terrain.delineate.raw_buffer_distance`.
+    numbers : BufferNumbers
+        Numerical settings of the root search, from `[site.buffer_outline]`.
+
+    Returns
+    -------
+    float
+        Buffer distance, in the unit of the outline.
+
+    Raises
+    ------
+    TerrainError
+        When the area or the share is not above 0, or no distance reaches the share.
+    """
     from scipy.optimize import brentq
 
     area = float(outline.area)  # type: ignore[attr-defined]
@@ -481,6 +811,18 @@ def _distance_for_area_increase(outline: object, fraction: float, numbers: Buffe
         raise TerrainError("an area increase needs an area and a share above 0", code="E1003")
 
     def excess(distance: float) -> float:
+        """Compute how far the buffered area is from the area asked.
+
+        Parameters
+        ----------
+        distance : float
+            Buffer distance.
+
+        Returns
+        -------
+        float
+            Buffered area over the outline area, minus 1 and minus the share asked.
+        """
         buffered = outline.buffer(distance, quad_segs=numbers.circle_segments)  # type: ignore[attr-defined]
         return float(buffered.area) / area - 1.0 - fraction
 
@@ -494,7 +836,26 @@ def _distance_for_area_increase(outline: object, fraction: float, numbers: Buffe
 
 
 def _same_crs(left: str, right: str) -> bool:
-    """True when two CRS definitions refer to the same CRS, ignoring axis order."""
+    """True when two CRS definitions refer to the same CRS, ignoring axis order.
+
+    Parameters
+    ----------
+    left : str
+        First CRS definition. From `SiteOptions.crs` or set in
+        `terrain.delineate.polygon_catchment`.
+    right : str
+        Second CRS definition.
+
+    Returns
+    -------
+    bool
+        True when both are the same CRS.
+
+    Raises
+    ------
+    TerrainError
+        When a definition is not a valid CRS.
+    """
     from pyproj import CRS
     from pyproj.exceptions import CRSError
 
@@ -508,7 +869,30 @@ def _same_crs(left: str, right: str) -> bool:
 
 
 def polygon_catchment(options: SiteOptions, crs: str | None) -> tuple[object, float]:
-    """The union and the area in m2 of the rows of the polygon file, in the CRS of the project."""
+    """The union and the area in m2 of the rows of the polygon file, in the CRS of the project.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`, with its `polygon` file.
+    crs : str | None
+        CRS of the project, None to keep the CRS of the file. Set in `pipeline.site.dem_extent` or
+        `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    polygon : object
+        Union of the polygons, clockwise.
+    area : float
+        Its area in m2.
+
+    Raises
+    ------
+    NotFoundError
+        When the polygon file does not exist.
+    TerrainError
+        When the file holds no polygon, no area or is in a geographic CRS.
+    """
     import geopandas as gpd
 
     path = options.polygon
@@ -546,7 +930,23 @@ def polygon_catchment(options: SiteOptions, crs: str | None) -> tuple[object, fl
 
 
 def _footprint(dem: Raster) -> object:
-    """The polygon of the valid cells of the DEM, pixel edges."""
+    """The polygon of the valid cells of the DEM, pixel edges.
+
+    Parameters
+    ----------
+    dem : Raster
+        Routed DEM. From `terrain.delineate._routing_dem`.
+
+    Returns
+    -------
+    object
+        Polygon of the valid cells.
+
+    Raises
+    ------
+    TerrainError
+        When the DEM holds no valid cell.
+    """
     if not valid_cells(dem).any():
         raise TerrainError("the DEM holds no valid cell. Give a DEM with elevations", code="E1002")
     return outline_of(valid_cells(dem), dem.transform)
@@ -556,8 +956,34 @@ def _footprint(dem: Raster) -> object:
 
 
 def cut(source: Raster, window_of: object, inside: object, nodata: float | None) -> Raster:
-    """The cells of `source` whose centre lies in the box of `window_of`, the others set
-    to no-data. The cut keeps the grid and the dtype of the source.
+    """Cut a raster to the box of a polygon and mask it.
+
+    The window holds the cells of `source` whose centre lies in the box of `window_of`. Cells
+    outside `inside` or without data are set to no-data. The cut keeps the grid and the dtype of the
+    source.
+
+    Parameters
+    ----------
+    source : Raster
+        North-up raster to cut. From `terrain.delineate._routing_dem` or set in
+        `terrain.delineate.clip_rasters`.
+    window_of : object
+        Polygon whose box gives the window (shapely). Set in `terrain.delineate.build_site` or
+        `terrain.delineate.clip_rasters`.
+    inside : object
+        Polygon whose cells keep their value (shapely). Set in `terrain.delineate.clip_rasters`.
+    nodata : float | None
+        Value written on the other cells, None to take that of the source, else `DEM_NODATA`.
+
+    Returns
+    -------
+    Raster
+        Cut raster.
+
+    Raises
+    ------
+    TerrainError
+        When the raster is rotated or the box holds no cell centre.
     """
     from rasterio.features import geometry_mask
     from rasterio.transform import Affine
@@ -596,8 +1022,26 @@ def clip_rasters(
     pointer: Raster,
     polygons: dict[str, object],
 ) -> dict[str, Raster]:
-    """The DEM, the conditioned DEM and the pointer, each clipped by the box, the buffer
-    and the watershed polygon. The DEM clips keep the box of the domain as their window.
+    """Clip the DEM, the conditioned DEM and the pointer to the domain.
+
+    They are clipped by the box, the buffer and the watershed polygon. The DEM clips keep the box of
+    the domain as their window.
+
+    Parameters
+    ----------
+    dem : Raster
+        Routed DEM. From `terrain.delineate._routing_dem`.
+    conditioned : Raster
+        Conditioned DEM, on the same grid. From `terrain.delineate._flow`.
+    pointer : Raster
+        D8 pointer, on the same grid. From `terrain.delineate._flow`.
+    polygons : dict[str, object]
+        Outlines of the domain by name. Set in `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    dict[str, Raster]
+        Clipped rasters by name.
     """
     box = polygons["watershed_box_buff"]
     buffered, watershed = polygons["watershed_buff"], polygons["watershed"]
@@ -615,8 +1059,30 @@ def clip_rasters(
 def _routing_dem(
     options: SiteOptions, dem: Raster, crs: str | None, polygon: object | None = None
 ) -> tuple[Raster, float]:
-    """The DEM the terrain chain routes: cropped to the rectangle or to the box of the polygon,
-    then aggregated if [site] resolution asks for it. Its resolution comes with it."""
+    """Prepare the DEM the terrain chain routes.
+
+    It is cropped to the rectangle or to the box of the polygon, then aggregated if [site]
+    resolution asks for it. Its resolution comes with it.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+    dem : Raster
+        DEM as given. Set in `terrain.delineate.build_site`.
+    crs : str | None
+        CRS of the project. Set in `terrain.delineate.build_site`.
+    polygon : object | None, optional
+        Catchment polygon already read, from `terrain.delineate.polygon_catchment`, None to read it
+        here.
+
+    Returns
+    -------
+    dem : Raster
+        DEM to route.
+    resolution : float
+        Its cell size, in m.
+    """
     resolution = abs(dem.transform[0])
     routed = dem
     if options.bbox is not None:
@@ -636,7 +1102,18 @@ def _routing_dem(
 
 
 def _domain_kind(options: SiteOptions) -> str:
-    """The word the step stores for the way the domain is given."""
+    """The word the step stores for the way the domain is given.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+
+    Returns
+    -------
+    str
+        "synthetic", "outlet", "polygon", "bbox" or "dem".
+    """
     if options.synthetic is not None:
         return "synthetic"
     if options.outlet is not None:
@@ -661,7 +1138,39 @@ def _metadata(
     sill: float,
     record: dict[str, str],
 ) -> dict[str, str]:
-    """What the site step stores, every value as a text."""
+    """What the site step stores, every value as a text.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+    crs : str
+        CRS of the site. Set in `terrain.delineate.build_site`.
+    epsg : int | None
+        EPSG code of the CRS, None when it has none. Set in `terrain.delineate.build_site`.
+    area_km2 : float
+        Area of the domain, in km2. Set in `terrain.delineate.build_site`.
+    resolution : float
+        Cell size of the routed grid, in m. From `terrain.delineate._routing_dem`.
+    shapes : tuple[int, int]
+        Number of rows and of columns of the DEM of the site. Set in `terrain.delineate.build_site`.
+    snapped : tuple[float, float] | None
+        Snapped outlet (x, y), None without an outlet. Set in `terrain.delineate.build_site`.
+    undrained : tuple[int, int] | None
+        Counts of `terrain.delineate.undrained_cells`, None when not computed. Set in
+        `terrain.delineate.build_site`.
+    inflow : dict[str, int]
+        Inflowing edge cells by side, from `terrain.delineate.edge_inflow`.
+    sill : float
+        Height of the edge sill in m, from `terrain.delineate.edge_sill`, infinite when none.
+    record : dict[str, str]
+        Record of the capped breach. From `terrain.delineate._flow`.
+
+    Returns
+    -------
+    dict[str, str]
+        Metadata as text values.
+    """
     meta: dict[str, object] = {
         "crs_proj": crs,
         "epsg": epsg,
@@ -695,7 +1204,18 @@ def _metadata(
 
 
 def synthetic_domain(options: SiteOptions) -> Site:
-    """The synthetic site with its polygons, rasters and metadata."""
+    """The synthetic site with its polygons, rasters and metadata.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`, with its `synthetic` table.
+
+    Returns
+    -------
+    Site
+        Synthetic site.
+    """
     from shapely.geometry import box
 
     domain = options.synthetic
@@ -735,7 +1255,18 @@ def synthetic_domain(options: SiteOptions) -> Site:
 
 
 def _refuse_keys_without_their_domain(options: SiteOptions) -> None:
-    """Refuse an outlet or buffer setting that the declared domain would leave unread."""
+    """Refuse an outlet or buffer setting that the declared domain would leave unread.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+
+    Raises
+    ------
+    ConfigError
+        When a snap key is set without outlet, or a buffer without outlet or polygon.
+    """
     if options.outlet is not None:
         return
     for key in ("snap_window", "snap_to"):
@@ -763,6 +1294,34 @@ def build_site(
     One chain, end to end: the DEM is cropped and aggregated to the resolution asked,
     conditioned, pointed downhill and accumulated, the outlet is snapped and its
     basin taken, the domain is buffered and the rasters are cropped to it.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`.
+    dem : Raster | None
+        DEM to build the site on, None for a synthetic site. From `terrain.corrections.notch` or set
+        in `pipeline.site.site_of`.
+    engine : Engine
+        Terrain engine of `[site]` `terrain_engine`. From `registry.with_plugins`.
+    work : Path
+        Folder where the engine writes its products, from `pipeline.site.work_of`.
+    dem_state : str, optional
+        "raw" to condition the DEM, "conditioned" to route it as it is.
+    store : Path | None, optional
+        Root of the product store, None to compute without it. From `Call.root`.
+
+    Returns
+    -------
+    Site
+        Site of the model.
+
+    Raises
+    ------
+    ConfigError
+        When there is no DEM, or a key would be left unread.
+    TerrainError
+        When `dem_state` is unknown, `site.crs` differs from the DEM CRS or the terrain work fails.
     """
     # checked here, not on the table: the base file of many sites leaves the outlet to each site
     _refuse_keys_without_their_domain(options)
@@ -885,7 +1444,18 @@ STORED_RASTERS = ("watershed_dem", "watershed_fill")
 
 
 def geographic_fields(site: Site) -> dict[str, np.ndarray]:
-    """The stored rasters of the geographic step, with their pixel centres and CRS marker."""
+    """The stored rasters of the geographic step, with their pixel centres and CRS marker.
+
+    Parameters
+    ----------
+    site : Site
+        Site, from `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Values, x and y of the pixel centres and CRS marker of each stored raster, by key.
+    """
     out: dict[str, np.ndarray] = {}
     for name in STORED_RASTERS:
         raster = site.rasters.get(name)
@@ -910,9 +1480,19 @@ CATCHMENT_TABLES = {
 
 
 def geographic_tables(site: Site) -> dict[str, object]:
-    """The layers of the geographic step: watershed, box and contour. The watershed of an
-    outlet and its contour carry FID and VALUE, the box
-    carries `id`.
+    """Build the layers of the geographic step: watershed, box and contour.
+
+    The watershed of an outlet and its contour carry FID and VALUE, the box carries `id`.
+
+    Parameters
+    ----------
+    site : Site
+        Site, from `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    dict[str, object]
+        GeoDataFrame of each table, by name.
     """
     import geopandas as gpd
 

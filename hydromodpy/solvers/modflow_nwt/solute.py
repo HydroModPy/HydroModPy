@@ -220,7 +220,18 @@ class Options(SoluteOptions):
 
 
 def flow_options(options: nwt.Options) -> nwt.Options:
-    """The options of the NWT flow this transport needs: the LMT link file on, nothing else."""
+    """The options of the NWT flow this transport needs: the LMT link file on, nothing else.
+
+    Parameters
+    ----------
+    options : nwt.Options
+        Options of the flow solver, from `[solver]`.
+
+    Returns
+    -------
+    nwt.Options
+        Copy that writes the LMT link file.
+    """
     return options.model_copy(update={"link": "mt3d_link.ftl"})
 
 
@@ -233,7 +244,30 @@ def _flopy_transport(
     sim_name: str,
     label: str,
 ) -> object:
-    """Build the flopy MT3D-USGS model of one solute in `folder`, beside the link file."""
+    """Build the flopy MT3D-USGS model of one solute in `folder`, beside the link file.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows.
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    flow : Sim
+        Solved flow run, for its flopy model and link file name.
+    porosity : np.ndarray
+        Porosity of each cell, (nlay, n), from `solvers.transport.porosity_of`.
+    folder : Path
+        Work folder of the transport, which holds the link file. From `solvers.work_folder`.
+    sim_name : str
+        Name of the MT3D model, the stem of its files. From `solvers.modflow_nwt.flow.safe_name`.
+    label : str
+        Name of the solute. Set in `solvers.modflow_nwt.solute.build`.
+
+    Returns
+    -------
+    object
+        The MT3D-USGS model in memory.
+    """
     import flopy
 
     mf = flow.native["flopy"]
@@ -332,13 +366,47 @@ def _flopy_transport(
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
-    """Refuse, before the flow is solved, a porosity or a concentration MT3DMS cannot take."""
+    """Refuse, before the flow is solved, a porosity or a concentration MT3DMS cannot take.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows.
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    label : str, optional
+        Name of the `[transport.<label>]` table, written in the refusal.
+    """
     transport.require_porosity(options.porosity, model, label)
     transport.recharge_concentration(options, model)
 
 
 def build(model: Model, options: Options, call: Call, upstream=(), label: str | None = None) -> Sim:
-    """Build the MT3D-USGS deck of the solved NWT flow in `upstream`, in memory."""
+    """Build the MT3D-USGS deck of the solved NWT flow in `upstream`, in memory.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows.
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    call : Call
+        Bounds and working folder of this run.
+    upstream : tuple, optional
+        The one Sim of the solved flow.
+    label : str | None, optional
+        Name of the `[transport.<label>]` table, the solute in the store. None writes "solute".
+
+    Returns
+    -------
+    Sim
+        Sim of the transport, in memory in its work folder.
+
+    Raises
+    ------
+    SolverError
+        When the mesh is not regular or there is not one solved flow with a folder.
+    """
     if model.grid.engine != "regular" or model.grid.shape is None:
         raise SolverError(
             f"mt3dms builds its grid on a regular raster, and this mesh engine is "
@@ -376,7 +444,24 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
 
 
 def ten_columns(value: float) -> str:
-    """The number in ten characters, with as many digits as they hold."""
+    """The number in ten characters, with as many digits as they hold.
+
+    Parameters
+    ----------
+    value : float
+        Number to write in the fixed format, such as a time in s. From `Model.time` or set in
+        `solvers.modflow_nwt.solute.write_times`.
+
+    Returns
+    -------
+    str
+        The number right-aligned in ten characters.
+
+    Raises
+    ------
+    SolverError
+        When the number does not fit.
+    """
     for digits in range(COLUMN_WIDTH, 0, -1):
         text = f"{value:.{digits}G}"
         if len(text) <= COLUMN_WIDTH:
@@ -393,6 +478,13 @@ def write_times(btn: Path, model: Model) -> None:
     characters and shifts its line. The end of the file holds, after the number of saved
     times, one line of observations, one of mass prints, then two lines per period, the first
     with its length, its steps, their multiplier and its steady flag.
+
+    Parameters
+    ----------
+    btn : Path
+        BTN file written by flopy, rewritten in place. Set in `solvers.modflow_nwt.solute.run`.
+    model : Model
+        Model of the flow the solute follows. From `Sim.model`.
     """
     t = model.time
     perlen = lengths(t)
@@ -410,12 +502,43 @@ def write_times(btn: Path, model: Model) -> None:
 
 
 def _listing(folder: Path, sim_name: str) -> str:
-    """The text of the MT3D-USGS listing file."""
+    """The text of the MT3D-USGS listing file.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the transport. From `Sim.folder`.
+    sim_name : str
+        Name of the MT3D model. From `Sim.native`.
+
+    Returns
+    -------
+    str
+        Text of the listing file.
+    """
     return (Path(folder) / f"{sim_name}.list").read_text(encoding="utf-8", errors="replace")
 
 
 def run(sim: Sim, on_step=None) -> Sim:
-    """Write the input files if needed, run `mt3dusgs` in its folder, refuse a truncated run."""
+    """Write the input files if needed, run `mt3dusgs` in its folder, refuse a truncated run.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built transport, from `solvers.modflow_nwt.solute.build`.
+    on_step : Callable | None, optional
+        Not used.
+
+    Returns
+    -------
+    Sim
+        The same Sim, once solved.
+
+    Raises
+    ------
+    SolverError
+        When MT3D-USGS fails or a period needs more than `most` transport steps.
+    """
     native = sim.native
     folder = sim.folder
     if not native.get("written"):
@@ -440,7 +563,27 @@ def run(sim: Sim, on_step=None) -> Sim:
 
 
 def _concentration_reader(sim: Sim, ucn) -> tuple[list[float], object]:
-    """(saved times in s, a function giving the masked concentration (nlay, n) of time k)."""
+    """(saved times in s, a function giving the masked concentration (nlay, n) of time k).
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved transport, from `solvers.modflow_nwt.solute.run`.
+    ucn : flopy.utils.UcnFile
+        Open concentration file of the run. Set in `solvers.modflow_nwt.solute.read`.
+
+    Returns
+    -------
+    times : list[float]
+        Saved time at the end of each period, in s.
+    read : object
+        Function that gives the concentration (nlay, n) of the time k, NaN where inactive or dried.
+
+    Raises
+    ------
+    SolverError
+        When the saved times do not reach the end of each period.
+    """
     model = sim.model
     nlay, n = model.column.botm.shape
     ends = np.cumsum(lengths(model.time))
@@ -457,6 +600,18 @@ def _concentration_reader(sim: Sim, ucn) -> tuple[list[float], object]:
     inactive = np.asarray(model.column.idomain) <= 0
 
     def read(k: int) -> np.ndarray:
+        """Read the concentration of one saved time.
+
+        Parameters
+        ----------
+        k : int
+            Index of the period.
+
+        Returns
+        -------
+        np.ndarray
+            Concentration, (nlay, n), in kg/m3, NaN where inactive or dried.
+        """
         block = np.asarray(ucn.get_data(totim=times[k]), dtype=float).reshape(nlay, n)
         block[block >= INACTIVE_CONCENTRATION / 2.0] = np.nan  # inactive or dried cell
         block[inactive] = np.nan
@@ -472,6 +627,23 @@ def period_mass_budgets(listing: str, n_periods: int) -> np.ndarray:
     takes. MT3D-USGS prints sums since the start of the run, so a period is the difference of
     two sums. It splits the storage in two rows, the water that the moving water table frees and
     the change of the concentration; the mass a cell stores is both.
+
+    Parameters
+    ----------
+    listing : str
+        Text of the MT3D-USGS listing file. From `solvers.modflow_nwt.solute._listing`.
+    n_periods : int
+        Number of stress periods. From `time.lengths`.
+
+    Returns
+    -------
+    np.ndarray
+        Budget of each period, (nper, 4), in kg: total in, total out, from storage, into storage.
+
+    Raises
+    ------
+    SolverError
+        When a period has no mass budget.
     """
     since_start = np.full((n_periods, 4), np.nan)
     for block in listing.split(BUDGET_TITLE)[1:]:
@@ -488,7 +660,22 @@ def period_mass_budgets(listing: str, n_periods: int) -> np.ndarray:
 
 
 def largest_mass(model: Model, options: Options, porosity: np.ndarray) -> float:
-    """The solute the aquifer would hold, full, at the largest concentration given to it, kg."""
+    """The solute the aquifer would hold, full, at the largest concentration given to it, kg.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows. From `Sim.model`.
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    porosity : np.ndarray
+        Porosity of each cell, (nlay, n), from `solvers.transport.porosity_of`.
+
+    Returns
+    -------
+    float
+        Solute mass of the full aquifer at the largest concentration, in kg.
+    """
     interfaces = np.vstack([model.column.top[None, :], model.column.botm])
     volume = -np.diff(interfaces, axis=0) * np.asarray(model.grid.area)
     active = np.asarray(model.column.idomain) > 0
@@ -502,6 +689,22 @@ def mass_balance(listing: str, perlen: np.ndarray, largest: float, solute: str =
     """The solute rows of the `mass_balance` table, kg/s, one per stress period.
 
     Under `NOISE_SHARE` of the `largest` mass (kg) the totals are round-off and the error is 0.
+
+    Parameters
+    ----------
+    listing : str
+        Text of the MT3D-USGS listing file. From `solvers.modflow_nwt.solute._listing`.
+    perlen : np.ndarray
+        Length of each period, in s. From `time.lengths`.
+    largest : float
+        Largest solute mass in kg, from `solvers.modflow_nwt.solute.largest_mass`.
+    solute : str, optional
+        Name of the solute, written in the `quantity` column. From `Sim.native`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows of `mass_balance`, one per period, in kg/s.
     """
     import pandas as pd
 
@@ -525,7 +728,22 @@ def mass_balance(listing: str, perlen: np.ndarray, largest: float, solute: str =
 
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Hand the concentration and the solute mass balance of a run to the store."""
+    """Hand the concentration and the solute mass balance of a run to the store.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved transport, from `solvers.modflow_nwt.solute.run`.
+    store : Store
+        Store of the run that receives the results.
+    keep : frozenset[str] | None, optional
+        Names of the outputs to keep, None for all.
+
+    Raises
+    ------
+    SolverError
+        When the Sim did not run.
+    """
     native = sim.native
     if not native.get("ran"):
         raise SolverError(f"{native['name']} did not run yet, call run first", code="E406")

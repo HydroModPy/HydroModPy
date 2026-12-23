@@ -46,7 +46,19 @@ COMPONENTS = {
 
 
 def component(text: str) -> str:
-    """The `FIELDS` name of a MODFLOW budget record or package type."""
+    """The `FIELDS` name of a MODFLOW budget record or package type.
+
+    Parameters
+    ----------
+    text : str
+        Name of a budget record or package type, in any case. Set in
+        `solvers.modflow6.run_modflow._step` or `solvers.modflow_nwt.flow.budget`.
+
+    Returns
+    -------
+    str
+        Name in `FIELDS`, the text in lower case when `COMPONENTS` does not hold it.
+    """
     label = " ".join(str(text).upper().split())
     return COMPONENTS.get(label, label.lower())
 
@@ -54,7 +66,26 @@ def component(text: str) -> str:
 def saved_heads(
     hds: Path, nlay: int, n: int
 ) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
-    """The saved heads (T, nlay, n) in m, their times in s and their (kstp, kper) from 0."""
+    """The saved heads (T, nlay, n) in m, their times in s and their (kstp, kper) from 0.
+
+    Parameters
+    ----------
+    hds : Path
+        Binary head file of MODFLOW.
+    nlay : int
+        Number of layers.
+    n : int
+        Number of cells in a layer.
+
+    Returns
+    -------
+    heads : np.ndarray
+        Saved heads, (T, nlay, n), in m.
+    times : np.ndarray
+        Their times, (T,), in s.
+    stamps : list[tuple[int, int]]
+        Their (kstp, kper), from 0.
+    """
     import flopy
 
     file = flopy.utils.HeadFile(str(hds))
@@ -68,7 +99,19 @@ def saved_heads(
 
 
 def listing_discrepancies(listing: Path) -> list[float]:
-    """The percent discrepancy of the volume budget of the whole model, at each print."""
+    """The percent discrepancy of the volume budget of the whole model, at each print.
+
+    Parameters
+    ----------
+    listing : Path
+        Listing file of a MODFLOW run. Set in `solvers.modflow6.results.write` or
+        `solvers.modflow_nwt.flow.read`.
+
+    Returns
+    -------
+    list[float]
+        Percent discrepancy of the volume budget of the whole model, in print order.
+    """
     found: list[float] = []
     whole_model = True
     for line in Path(listing).read_text(encoding="utf-8", errors="replace").splitlines():

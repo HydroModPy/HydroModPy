@@ -27,7 +27,19 @@ PREFIX = "hydromodpy."
 
 @dataclass(frozen=True)
 class PluginNote:
-    """Why one entry point is not served."""
+    """Why one entry point is not served.
+
+    Parameters
+    ----------
+    group : str
+        Entry-point group, without the `hydromodpy.` prefix.
+    name : str
+        Name of the entry point.
+    value : str
+        Object the entry point names.
+    reason : str
+        Why it is not served.
+    """
 
     group: str
     name: str
@@ -37,19 +49,51 @@ class PluginNote:
 
 @cache
 def installed() -> metadata.EntryPoints:
-    """The entry points of the environment, read once: a registry is asked many times in a run."""
+    """The entry points of the environment, read once: a registry is asked many times in a run.
+
+    Returns
+    -------
+    metadata.EntryPoints
+        Entry points of the environment.
+    """
     return metadata.entry_points()
 
 
 def entry_points(group: str) -> list[metadata.EntryPoint]:
-    """The entry points of one group of the installed distributions, sorted by name."""
+    """The entry points of one group of the installed distributions, sorted by name.
+
+    Parameters
+    ----------
+    group : str
+        Entry-point group, without the `hydromodpy.` prefix.
+
+    Returns
+    -------
+    list[metadata.EntryPoint]
+        Entry points of the group, sorted by name.
+    """
     return sorted(installed().select(group=PREFIX + group), key=lambda e: (e.name, e.value))
 
 
 def plugins(
     group: str, builtin: Mapping[str, object]
 ) -> tuple[dict[str, object], list[PluginNote]]:
-    """Load the entry points of a group: (served objects by name, notes on the others)."""
+    """Load the entry points of a group: (served objects by name, notes on the others).
+
+    Parameters
+    ----------
+    group : str
+        Entry-point group, without the `hydromodpy.` prefix.
+    builtin : Mapping[str, object]
+        Registry that the build ships, whose names no plugin replaces.
+
+    Returns
+    -------
+    served : dict[str, object]
+        Loaded objects by name.
+    notes : list[PluginNote]
+        One note per refused plugin.
+    """
     found = entry_points(group)
     counts: dict[str, int] = {}
     for ep in found:
@@ -75,7 +119,20 @@ def plugins(
 
 
 def with_plugins(group: str, builtin: Mapping[str, object]) -> Mapping[str, object]:
-    """The built-in dict plus the plugins of `group`, frozen. Each refused plugin warns."""
+    """The built-in dict plus the plugins of `group`, frozen. Each refused plugin warns.
+
+    Parameters
+    ----------
+    group : str
+        Entry-point group, without the `hydromodpy.` prefix.
+    builtin : Mapping[str, object]
+        Registry that the build ships.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Read-only dict of the built-in names and the served plugins.
+    """
     served, notes = plugins(group, builtin)
     for note in notes:
         warnings.warn(
@@ -86,7 +143,18 @@ def with_plugins(group: str, builtin: Mapping[str, object]) -> Mapping[str, obje
 
 
 def freeze(d: Mapping[str, object]) -> Mapping[str, object]:
-    """A read-only view of a registry, so no run writes into it."""
+    """A read-only view of a registry, so no run writes into it.
+
+    Parameters
+    ----------
+    d : Mapping[str, object]
+        Registry to copy.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Read-only view of a copy of the registry.
+    """
     return MappingProxyType(dict(d))
 
 

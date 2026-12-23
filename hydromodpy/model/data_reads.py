@@ -14,7 +14,20 @@ GEOLOGY = "geology"
 
 
 def refuse_data_the_model_reads(model, data) -> str | None:
-    """Refuse a zone map, a lake footprint, a weather record or a gauge nobody wrote."""
+    """Refuse a zone map, a lake footprint, a weather record or a gauge nobody wrote.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        Options of `[model]`.
+    data : object
+        Options of `[data]`.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence that says what to write, None when nothing is missing.
+    """
     zones = {field.zones for field in properties_of(model, transient=False).values()}
     if GEOLOGY in zones and GEOLOGY not in model.zones and data.geology is None:
         return '[model] reads zones = "geology": write [data] geology = "brgm_1m" or a map file'
@@ -29,7 +42,18 @@ def refuse_data_the_model_reads(model, data) -> str | None:
 
 
 def _missing_of_the_formula(data) -> str | None:
-    """The weather a [data] recharge formula computes the recharge from."""
+    """The weather a [data] recharge formula computes the recharge from.
+
+    Parameters
+    ----------
+    data : object
+        Options of `[data]`.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the recharge formula has its weather or none is set.
+    """
     name = data.recharge.formula if data.recharge is not None else None
     if name is None:
         return None
@@ -42,7 +66,18 @@ def _missing_of_the_formula(data) -> str | None:
 
 
 def _missing_of_the_closure(data) -> str | None:
-    """The recharge a closure scales, and the gauge it closes the volume on."""
+    """The recharge a closure scales, and the gauge it closes the volume on.
+
+    Parameters
+    ----------
+    data : object
+        Options of `[data]`.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the closure has what it reads or none is set.
+    """
     if data.closure is None:
         return None
     if data.recharge is None or not (data.recharge.sources or data.recharge.formula):

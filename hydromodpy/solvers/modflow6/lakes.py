@@ -67,6 +67,23 @@ def write_lakes(gwf, model: Model, name: str, options) -> dict | None:
     """The LAK package, its laktab tables, its OBS6 file and its TS6 file, None without a lake.
 
     Returns what the reader of the run needs to name the observations and the connections.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model the package is added to. Set in `solvers.modflow6.packages.assemble`.
+    model : Model
+        Model of the run, with its lakes.
+    name : str
+        Name of the flow model in the file names.
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    dict | None
+        Names of the observations, the connections that cross the bed and the cutoff walls, None
+        without a lake.
     """
     import flopy
 
@@ -148,7 +165,19 @@ def write_lakes(gwf, model: Model, name: str, options) -> dict | None:
 
 
 def safe_lake_tag(lake_id: str) -> str:
-    """A filename-safe, length-bounded tag of one lake id, for LAK files and obs names."""
+    """A filename-safe, length-bounded tag of one lake id, for LAK files and obs names.
+
+    Parameters
+    ----------
+    lake_id : str
+        Id of a lake. Set in `solvers.modflow6.lakes._lak_obs` or
+        `solvers.modflow6.lakes.write_lakes`.
+
+    Returns
+    -------
+    str
+        Id with only letters, digits and `_`, cut and hashed when longer than `MAX_LAKE_TAG_LEN`.
+    """
     safe = "".join(ch if ch.isalnum() else "_" for ch in str(lake_id))
     if len(safe) <= MAX_LAKE_TAG_LEN:
         return safe
@@ -157,7 +186,21 @@ def safe_lake_tag(lake_id: str) -> str:
 
 
 def _lak_packagedata(lakes: Sequence, stages: dict[str, float]) -> list[list]:
-    """PACKAGEDATA: `[ifno, strt, nlakeconn, boundname]`, the starting stage in m."""
+    """PACKAGEDATA: `[ifno, strt, nlakeconn, boundname]`, the starting stage in m.
+
+    Parameters
+    ----------
+    lakes : Sequence
+        Lakes of the Model. From `Model.lakes`.
+    stages : dict[str, float]
+        Starting stage by lake id, in m, a lake absent from it takes its own. From
+        `solvers.modflow6.lakes._start_stages`.
+
+    Returns
+    -------
+    list[list]
+        One row `[ifno, strt, nlakeconn, boundname]` per lake.
+    """
     return [
         [i, float(stages.get(lake.id, lake.start_stage)), int(lake.conn_layer.size), str(lake.id)]
         for i, lake in enumerate(lakes)
@@ -165,8 +208,21 @@ def _lak_packagedata(lakes: Sequence, stages: dict[str, float]) -> list[list]:
 
 
 def _lak_connectiondata(lakes: Sequence) -> list[list]:
-    """CONNECTIONDATA: `[ifno, iconn, cellid, claktype, bedleak, belev, telev, connlen,
-    connwidth]`, bedleak in 1/s and lengths in m."""
+    """Build the CONNECTIONDATA rows of the lakes.
+
+    A row is `[ifno, iconn, cellid, claktype, bedleak, belev, telev, connlen, connwidth]`, bedleak
+    in 1/s and lengths in m.
+
+    Parameters
+    ----------
+    lakes : Sequence
+        Lakes of the Model. From `Model.lakes`.
+
+    Returns
+    -------
+    list[list]
+        One row per connection of each lake.
+    """
     rows = []
     for i, lake in enumerate(lakes):
         conns = zip(
@@ -188,13 +244,35 @@ def _lak_connectiondata(lakes: Sequence) -> list[list]:
 
 
 def _lak_table(lake) -> list[tuple[float, float, float]]:
-    """The laktab rows of one lake: stage [m], volume [m3], surface area [m2]."""
+    """The laktab rows of one lake: stage [m], volume [m3], surface area [m2].
+
+    Parameters
+    ----------
+    lake : Lake
+        Lake of the Model. Set in `solvers.modflow6.lakes.write_lakes`.
+
+    Returns
+    -------
+    list[tuple[float, float, float]]
+        Rows of stage in m, volume in m3 and surface area in m2.
+    """
     columns = zip(lake.table_stage, lake.table_volume, lake.table_sarea, strict=True)
     return [(float(stage), float(volume), float(area)) for stage, volume, area in columns]
 
 
 def _lak_outlet_rows(outlets: Sequence) -> list[list]:
-    """OUTLETS: `[outletno, lakein, lakeout, couttype, invert, width, rough, slope]`."""
+    """OUTLETS: `[outletno, lakein, lakeout, couttype, invert, width, rough, slope]`.
+
+    Parameters
+    ----------
+    outlets : Sequence
+        Outlets of all the lakes. Set in `solvers.modflow6.lakes.write_lakes`.
+
+    Returns
+    -------
+    list[list]
+        One row `[outletno, lakein, lakeout, couttype, invert, width, rough, slope]` per outlet.
+    """
     return [
         [
             int(o.index),
@@ -211,16 +289,39 @@ def _lak_outlet_rows(outlets: Sequence) -> list[list]:
 
 
 def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
-    """The faces of one lake's cutoff wall, lake side first: the faces of the wall line,
-    which the barrier named after the lake bars, then the shore faces the line seals, the
-    lake-shore faces whose outside cell carries no LAK connection. The Model keeps no
-    wall line, so the list order is the wall order of the line faces, then the shore faces.
+    """List the faces of the cutoff wall of one lake, lake side first.
+
+    They are the faces of the wall line, which the barrier named after the lake bars, then the shore
+    faces the line seals, the lake-shore faces whose outside cell carries no LAK connection. The
+    Model keeps no wall line, so the list order is the wall order of the line faces, then the shore
+    faces.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    lake : Lake
+        Lake of the Model. Set in `solvers.modflow6.lakes.write_lakes`.
+
+    Returns
+    -------
+    list[list[int]]
+        Faces as pairs of cells.
     """
     lake_cells = {int(c) for c in lake.cells}
     faces: list[list[int]] = []
     seen: set[tuple[int, int]] = set()
 
     def add(a: int, b: int) -> None:
+        """Append one face once, its lake cell first.
+
+        Parameters
+        ----------
+        a : int
+            First cell of the face. Set in `solvers.modflow6.lakes._cutoff_wall_faces`.
+        b : int
+            Second cell of the face. Set in `solvers.modflow6.lakes._cutoff_wall_faces`.
+        """
         key = (min(a, b), max(a, b))
         if key in seen:
             return
@@ -257,7 +358,28 @@ def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
 def _lak_period_rows(
     model: Model, lakes: Sequence, outlets: Sequence, *, mode: str, ts6_min_periods: int
 ) -> tuple[dict[int, list], list[Ts6Series]]:
-    """The LAK PERIOD rows and TS6 series: status holds, lake forcings, outlet releases."""
+    """The LAK PERIOD rows and TS6 series: status holds, lake forcings, outlet releases.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    lakes : Sequence
+        Lakes of the Model. From `Model.lakes`.
+    outlets : Sequence
+        Outlets of all the lakes. Set in `solvers.modflow6.lakes.write_lakes`.
+    mode : str
+        Way a moving series is written, from `[solver]` `forcing_mode`.
+    ts6_min_periods : int
+        Setting `ts6_min_periods` of `[solver]`, which with `mode` picks TS6 series or period rows.
+
+    Returns
+    -------
+    rows : dict[int, list]
+        PERIOD rows by stress period.
+    ts_series : list[Ts6Series]
+        TS6 series of the forcings.
+    """
     time = model.time
     steady = np.asarray(time.steady, dtype=bool)
     rows: dict[int, list] = {}
@@ -302,6 +424,27 @@ def _series_rows(
 
     A constant is a single row in period 0. A series that moves is a TS6 series `name` set in
     period 0, or one row in each period where the value changes.
+
+    Parameters
+    ----------
+    rows : dict[int, list]
+        PERIOD rows by stress period, filled in place.
+    ts_series : list[Ts6Series]
+        TS6 series, filled in place.
+    time : TimeAxis
+        Time axis of the Model.
+    number : int
+        Number of the lake or of the outlet.
+    keyword : str
+        LAK period keyword.
+    name : str
+        Name of the TS6 series, cut to `MAX_TS6_NAME_LEN`.
+    series : np.ndarray
+        Values per stress period, or one constant.
+    mode : str
+        Way a moving series is written, from `[solver]` `forcing_mode`.
+    ts6_min_periods : int
+        Setting `ts6_min_periods` of `[solver]`, which with `mode` picks TS6 series or period rows.
     """
     nper = int(time.ends.size)
     values = np.asarray(series, dtype=float).ravel()
@@ -317,7 +460,19 @@ def _series_rows(
 
 
 def lake_bands(model: Model) -> list[dict]:
-    """The lakes with exposed-band runoff, as `libmf6_process.steps` reads them."""
+    """The lakes with exposed-band runoff, as `libmf6_process.steps` reads them.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    list[dict]
+        One entry per lake with exposed-band runoff: its number, bed elevations, areas, runoff rate
+        and base runoff.
+    """
     bands = []
     for index, lake in enumerate(model.lakes):
         if lake.band_runoff_rate is None:
@@ -341,7 +496,18 @@ def lake_bands(model: Model) -> list[dict]:
 
 
 def _start_stages(model: Model) -> dict[str, float]:
-    """The lake stages a prior or solved state carries, by lake id."""
+    """The lake stages a prior or solved state carries, by lake id.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    dict[str, float]
+        Stage by lake id of a prior or solved state, in m, else empty.
+    """
     initial = model.initial
     if isinstance(initial, PriorState | SolvedState):
         return dict(initial.lake_stages or {})
@@ -353,6 +519,14 @@ def apply_lake_stages(lak, stages: dict[str, float]) -> None:
 
     `stages` maps a lake id to its stage in metres; a lake absent from it keeps its stage.
     The package names its lakes by boundname, which is the lake id.
+
+    Parameters
+    ----------
+    lak : flopy.mf6.ModflowGwflak
+        Built LAK package. Set in `solvers.modflow6.initial_state.set_start_state`.
+    stages : dict[str, float]
+        Starting stage by lake id, in m, a lake absent from it keeps its stage. Set in
+        `solvers.modflow6.initial_state.set_start_state`.
     """
     packagedata = lak.packagedata.get_data()
     for row in packagedata:
@@ -366,8 +540,25 @@ def apply_lake_stages(lak, stages: dict[str, float]) -> None:
 
 
 def _lak_obs(lakes: Sequence, outlets: Sequence, *, has_mover: bool):
-    """The LAK OBS6 records and the entry that names each one: per-lake scalars and
-    per-outlet rows."""
+    """Build the LAK OBS6 records and the entry that names each one.
+
+    They are per-lake scalars and per-outlet rows.
+
+    Parameters
+    ----------
+    lakes : Sequence
+        Lakes of the Model. From `Model.lakes`.
+    outlets : Sequence
+        Outlets of all the lakes. Set in `solvers.modflow6.lakes.write_lakes`.
+    has_mover : bool
+        True when a transfer starts or ends at a lake, which adds the mover observations. Set in
+        `solvers.modflow6.lakes.write_lakes`.
+
+    Returns
+    -------
+    tuple
+        Observation records, and their entries with `obsname`, `lake_id` and `quantity`.
+    """
     obslist: list[tuple] = []
     entries: list[dict] = []
     for index, lake in enumerate(lakes):

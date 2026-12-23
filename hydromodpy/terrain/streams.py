@@ -59,6 +59,25 @@ def threshold_cells(options: Streams, cell: float) -> float:
 
     An area threshold `A` is `A / cell^2` cells for a DEM pixel of side `cell` m (the area
     in m2 over the pixel area in m2); a cell-count threshold is itself.
+
+    Parameters
+    ----------
+    options : Streams
+        Threshold of the river network, from `[site.streams]`.
+    cell : float
+        Side of a DEM pixel, in m. From `Site.dx` or `terrain.delineate._routing_dem`.
+
+    Returns
+    -------
+    float
+        Threshold as a number of upstream cells.
+
+    Raises
+    ------
+    ConfigError
+        When the threshold gives neither an area nor a cell count.
+    TerrainError
+        When the cell size is not positive.
     """
     if not cell > 0.0:
         raise TerrainError(
@@ -78,13 +97,34 @@ def active_channel(site: Site) -> Raster | None:
 
     The link ids are drawn on the active network, so they come first, then the pruned
     streams, then the raw ones. None when no network was traced from the DEM.
+
+    Parameters
+    ----------
+    site : Site
+        Site with its terrain rasters.
+
+    Returns
+    -------
+    Raster | None
+        Raster of the active network, or None.
     """
     names = (LINKS_FULL, STREAMS_PRUNED_FULL, STREAMS_FULL)
     return next((site.rasters[name] for name in names if name in site.rasters), None)
 
 
 def _positive(raster: Raster) -> np.ndarray:
-    """Valid, strictly positive values of `raster`."""
+    """Valid, strictly positive values of `raster`.
+
+    Parameters
+    ----------
+    raster : Raster
+        Raster to read. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    np.ndarray
+        1-D array of the valid values above 0.
+    """
     values = np.asarray(raster.values)
     valid = np.isfinite(values)
     if raster.nodata is not None:
@@ -98,6 +138,30 @@ def network(site: Site, options: Streams, work: Path) -> tuple[dict[str, Raster]
     Requires `site.conditioned`, `site.pointer` and `site.polygons['watershed']`. Returns
     `(rasters, lines, summary)` with lengths in m, areas in km2 and drainage density in
     km/km2.
+
+    Parameters
+    ----------
+    site : Site
+        Delineated site with its conditioned DEM, D8 pointer and watershed, from
+        `terrain.delineate.build_site`.
+    options : Streams
+        River network settings, from `[site.streams]`.
+    work : Path
+        Scratch folder passed to the terrain engine. From `pipeline.site.work_of`.
+
+    Returns
+    -------
+    rasters : dict[str, Raster]
+        Stream, order and link rasters by key, on the full DEM and clipped to the watershed.
+    lines : object
+        Stream lines clipped to the watershed (GeoDataFrame).
+    summary : dict
+        Counts, lengths in m, areas in km2 and drainage density in km/km2.
+
+    Raises
+    ------
+    TerrainError
+        When the site lacks the conditioned DEM, the pointer or the watershed.
     """
     from hydromodpy.terrain import numpy_d8, stream_tree, vectors
 
@@ -111,6 +175,18 @@ def network(site: Site, options: Streams, work: Path) -> tuple[dict[str, Raster]
     threshold = threshold_cells(options, site.dx)
 
     def clipped(raster: Raster) -> Raster:
+        """Clip a raster to the watershed.
+
+        Parameters
+        ----------
+        raster : Raster
+            Raster on the full DEM.
+
+        Returns
+        -------
+        Raster
+            Raster cut to the box of the watershed, no-data outside the polygon.
+        """
         return vectors.clip_raster(raster, watershed, False)
 
     rasters: dict[str, Raster] = {}
@@ -143,6 +219,16 @@ def _with_attributes(lines):
 
     the table `stream_network` and default hydrography rasterization read
     these two columns.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoDataFrame
+        Stream lines. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        The lines with the `FID` and `STRM_VAL` columns.
     """
     import geopandas as gpd
 
@@ -160,7 +246,29 @@ def _with_attributes(lines):
 def _summary(
     options: Streams, threshold: float, active: Raster, order: Raster | None, lines, watershed
 ) -> dict:
-    """Compute scalar geomorphological diagnostics for the extracted stream network."""
+    """Compute scalar geomorphological diagnostics for the extracted stream network.
+
+    Parameters
+    ----------
+    options : Streams
+        River network settings, from `[site.streams]`.
+    threshold : float
+        Initiation threshold, in cells. From `terrain.streams.threshold_cells`.
+    active : Raster
+        Stream raster of the active network. Set in `terrain.streams.network`.
+    order : Raster | None
+        Strahler order raster clipped to the watershed, None when not computed. Set in
+        `terrain.streams.network`.
+    lines : geopandas.GeoDataFrame
+        Stream lines clipped to the watershed. Set in `terrain.streams.network`.
+    watershed : shapely geometry
+        Catchment polygon, in m. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    dict
+        Scalar diagnostics of the network.
+    """
     count = len(lines)
     length_m = 0.0 if count == 0 else float(np.sum(np.asarray(lines.length, dtype=float)))
     area_km2 = abs(float(watershed.area)) / SQUARE_METRES_PER_KM2
@@ -182,7 +290,19 @@ def _summary(
 
 
 def d8_receivers(pointer: np.ndarray) -> np.ndarray:
-    """Flat receiver index of each cell in a 2-D D8 pointer grid, -1 at pits or domain edges."""
+    """Flat receiver index of each cell in a 2-D D8 pointer grid, -1 at pits or domain edges.
+
+    Parameters
+    ----------
+    pointer : np.ndarray
+        2-D D8 pointer grid in the Whitebox codes. From `ChannelTree.pointer` or set in
+        `terrain.lakes.lake_catchments`.
+
+    Returns
+    -------
+    np.ndarray
+        Flat receiver index of each cell, -1 where there is none.
+    """
     codes = np.asarray(pointer)
     n_rows, n_cols = codes.shape
     receivers = np.full(codes.size, -1, dtype=np.int64)
@@ -202,7 +322,23 @@ def d8_receivers(pointer: np.ndarray) -> np.ndarray:
 
 
 def table_name(role: str) -> str:
-    """The table of a run that holds the river network of a role of `NETWORK_TABLES`."""
+    """The table of a run that holds the river network of a role of `NETWORK_TABLES`.
+
+    Parameters
+    ----------
+    role : str
+        Role of the network, a key of `NETWORK_TABLES`.
+
+    Returns
+    -------
+    str
+        Table name.
+
+    Raises
+    ------
+    ConfigError
+        When the role is unknown.
+    """
     if role not in NETWORK_TABLES:
         raise ConfigError(
             f"no river network {role!r}; use one of {', '.join(NETWORK_TABLES)}", code="E101"
@@ -211,7 +347,18 @@ def table_name(role: str) -> str:
 
 
 def network_table(site: Site):
-    """Return the generated network table (`FID`, `STRM_VAL`, `geometry`) of `site`, or None."""
+    """Return the generated network table (`FID`, `STRM_VAL`, `geometry`) of `site`, or None.
+
+    Parameters
+    ----------
+    site : Site
+        Site whose network was traced. From `Prepared.site`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        The network table, or None without lines.
+    """
     lines = site.network
     if lines is None or len(lines) == 0:
         return None
@@ -221,7 +368,20 @@ def network_table(site: Site):
 
 
 def network_in_crs(frame, crs):
-    """Return `frame` in `crs`, assuming WGS84 (EPSG:4326) if `frame.crs` is unset."""
+    """Return `frame` in `crs`, assuming WGS84 (EPSG:4326) if `frame.crs` is unset.
+
+    Parameters
+    ----------
+    frame : geopandas.GeoDataFrame
+        Geometries to reproject.
+    crs : str or pyproj.CRS
+        Target CRS.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        The frame in the target CRS.
+    """
     if frame.crs is None:
         frame = frame.set_crs("EPSG:4326")
     if str(frame.crs) != str(crs):
@@ -230,7 +390,24 @@ def network_in_crs(frame, crs):
 
 
 def cut_network(network_frame, shape, crs):
-    """Clip a line network to `shape` in `crs`, dropping point-only touches on the boundary."""
+    """Clip a line network to `shape` in `crs`, dropping point-only touches on the boundary.
+
+    Parameters
+    ----------
+    network_frame : geopandas.GeoDataFrame
+        Lines of the network. Set in `data.hydrography.merge_networks` or
+        `runs.network.prepare_network`.
+    shape : shapely geometry
+        Polygon to clip to, in `crs`. From `NetworkGround.catchment` or `data.hydrography.shape_of`.
+    crs : str or pyproj.CRS
+        CRS of the polygon and of the result. From `NetworkGround.grid` or
+        `data.hydrography.shape_of`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Clipped lines.
+    """
     import geopandas as gpd
 
     return gpd.clip(network_in_crs(network_frame, crs), shape, keep_geom_type=True)
@@ -241,6 +418,23 @@ def line_parts(geometries: Iterable, refusal: str | None = None) -> list:
 
     Skips `None` and non-line geometries unless `refusal` is given, in which case non-lines
     raise `TerrainError` (E1003).
+
+    Parameters
+    ----------
+    geometries : Iterable
+        Geometries to flatten.
+    refusal : str | None, optional
+        Start of the message raised on a non-line geometry, None to skip it.
+
+    Returns
+    -------
+    list
+        Non-empty `LineString` parts.
+
+    Raises
+    ------
+    TerrainError
+        When a geometry is not a line and `refusal` is given.
     """
     from shapely.geometry import LineString
     from shapely.geometry.base import BaseMultipartGeometry
@@ -262,7 +456,18 @@ def line_parts(geometries: Iterable, refusal: str | None = None) -> list:
 
 
 def river_trace(network_frame) -> tuple:
-    """Extract ordered `LineString` geometries from `network_frame` for river-following meshes."""
+    """Extract ordered `LineString` geometries from `network_frame` for river-following meshes.
+
+    Parameters
+    ----------
+    network_frame : geopandas.GeoDataFrame
+        Lines of the network, or None. From `Site.network`.
+
+    Returns
+    -------
+    tuple
+        `LineString` parts, empty without lines or CRS.
+    """
     if network_frame is None or len(network_frame) == 0 or network_frame.crs is None:
         return ()
     return tuple(line_parts(network_frame.geometry.tolist()))

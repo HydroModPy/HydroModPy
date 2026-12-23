@@ -48,7 +48,27 @@ Period = Literal["required", "optional", "refused"]
 
 @dataclass(frozen=True)
 class Request:
-    """Where and when a source is asked. Box and mask in the CRS of the project."""
+    """Where and when a source is asked. Box and mask in the CRS of the project.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data asked.
+    folder : Path
+        Folder `data/<variable>` under the data root, the cache of this variable.
+    bbox : tuple[float, float, float, float] | None, optional
+        Box (xmin, ymin, xmax, ymax) in the CRS of the project, None without extent.
+    crs : str | None, optional
+        CRS of the project, None when unknown.
+    mask : object | None, optional
+        Polygon (shapely) of the watershed in the CRS of the project, used for clipping.
+    start : datetime | None, optional
+        First instant of the run, naive UTC.
+    end : datetime | None, optional
+        Last instant of the run, included, naive UTC.
+    grid : Raster | None, optional
+        DEM grid of the domain, to rasterise or resample on.
+    """
 
     variable: str
     folder: Path  # data/<variable> under the data root: the cache of this variable
@@ -62,7 +82,33 @@ class Request:
 
 @dataclass(frozen=True)
 class Record:
-    """A series at one point: sample starts, values in `unit`, and where it comes from."""
+    """A series at one point: sample starts, values in `unit`, and where it comes from.
+
+    Parameters
+    ----------
+    stamps : np.ndarray
+        Start of each sample, datetime64[s], naive UTC.
+    values : np.ndarray
+        Values of the series, float64, in `unit`.
+    unit : str
+        Unit of the values.
+    source : str
+        Name of the source that gave the series.
+    sha256 : str | None, optional
+        SHA-256 digest of the file read, None when not set.
+    variable : str | None, optional
+        Name of the measured variable.
+    station_id : str | None, optional
+        Station of the series.
+    x : float | None, optional
+        X coordinate of the point, in `crs`.
+    y : float | None, optional
+        Y coordinate of the point, in `crs`.
+    crs : str | None, optional
+        CRS of the coordinates.
+    path : Path | None, optional
+        File read, kept for provenance.
+    """
 
     stamps: np.ndarray  # datetime64[s], naive UTC
     values: np.ndarray  # float64
@@ -81,12 +127,22 @@ class Record:
 class Provenance:
     """Where one piece of an answer comes from.
 
-    `source` is the key of `SOURCES`. `origin` is the request that produced the data when it
-    was fetched (a URL with its query, or the call of an API with its parameters), else the
-    file that was read. `read_at` is the UTC-naive instant the bytes were read. `sha256`
-    is the checksum of those bytes, computed at read time. `path` is the cache file the
-    answer is stored in, told apart from the request; None for an in-memory answer. `license`
-    is the one of the source, or the one written beside a url; None for a file of the user.
+    The cache file of a fetched answer is told apart from the request that produced it.
+
+    Parameters
+    ----------
+    source : str
+        Key of `SOURCES`.
+    origin : str
+        URL or API call that produced the data when it was fetched, else the file read.
+    read_at : datetime
+        Instant the bytes were read, naive UTC.
+    sha256 : str
+        SHA-256 digest of these bytes, computed at read time.
+    path : Path | None, optional
+        File the bytes were read from, None for an answer held in memory.
+    license : str | None, optional
+        Licence of the source or written beside a url, None for a file of the user.
     """
 
     source: str
@@ -99,7 +155,29 @@ class Provenance:
 
 @dataclass(frozen=True)
 class Loaded:
-    """What one variable loaded: series, rasters, gridded fields, features, files."""
+    """What one variable loaded: series, rasters, gridded fields, features, files.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    records : tuple[Record, ...], optional
+        Time series at points.
+    rasters : tuple[Raster, ...], optional
+        Rasters read.
+    fields : tuple, optional
+        Gridded series as xarray Datasets, in internal units.
+    features : object | None, optional
+        GeoDataFrame such as a network, geology, lakes or crossings, None when there is none.
+    files : tuple[Path, ...], optional
+        Every file read, for provenance and the lockfile.
+    dropped : tuple[str, ...], optional
+        Stations left out, each as "<station>: why".
+    warnings : tuple[str, ...], optional
+        Messages to report to the user.
+    provenance : tuple[Provenance, ...], optional
+        Origin of the data, one entry per file.
+    """
 
     variable: str
     records: tuple[Record, ...] = ()
@@ -117,6 +195,30 @@ class Loaded:
 
 @dataclass(frozen=True)
 class _Plan:
+    """Declaration of one source, as given to `source`.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    name : str
+        Name of the source.
+    hosts : tuple[str, ...] | Callable[[Any], tuple[str, ...]]
+        Hosts contacted, or a function of the spec that gives them.
+    license : str | None
+        SPDX token of the fetched data, None when not stated.
+    need : Period
+        Whether a period is required, optional or refused.
+    kind : Kind
+        Shape of the answer, which decides how the cache is used.
+    names : tuple[str, ...]
+        Variable names a gridded source produces.
+    selectors : tuple[str, ...]
+        Ways the source selects, "extent" or "stations".
+    service : str, optional
+        Key of the service in `[data.network.addresses]`, empty for none.
+    """
+
     variable: str
     name: str
     hosts: tuple[str, ...] | Callable[[Any], tuple[str, ...]]
@@ -129,13 +231,40 @@ class _Plan:
 
 
 def _declared(spec: Any, name: str) -> Any:
-    """The value of an optional field of a spec: None when it is None or declares no such field."""
+    """The value of an optional field of a spec: None when it is None or declares no such field.
+
+    Parameters
+    ----------
+    spec : Any
+        Options of a source entry. Set in `data.source.source.wrap.run`.
+    name : str
+        Field name.
+
+    Returns
+    -------
+    Any
+        Value of the field, None when the spec does not declare it.
+    """
     if not isinstance(spec, BaseModel) or name not in type(spec).model_fields:
         return None
     return getattr(spec, name)
 
 
 def _refuse_bounds(check: Callable[..., None], *args: Any) -> None:
+    """Run a bounds check and turn its failure into a configuration refusal.
+
+    Parameters
+    ----------
+    check : Callable[..., None]
+        Check function, such as `call.require_path` or `call.require_host`.
+    *args : Any
+        Arguments of the check.
+
+    Raises
+    ------
+    ConfigError
+        When the check raises OutOfBounds.
+    """
     try:
         check(*args)
     except OutOfBounds as error:
@@ -143,6 +272,22 @@ def _refuse_bounds(check: Callable[..., None], *args: Any) -> None:
 
 
 def _check_period(name: str, need: Period, request: Request) -> None:
+    """Refuse a request whose period does not fit the source.
+
+    Parameters
+    ----------
+    name : str
+        Name of the source.
+    need : Period
+        Whether a period is required, optional or refused.
+    request : Request
+        Request with its `start` and `end`. Set in `data.source.source.wrap.run`.
+
+    Raises
+    ------
+    DataError
+        When a period is given and refused, or required and missing.
+    """
     if need == "refused" and request.start is not None:
         raise DataError(
             f"source {name!r} has no time axis to cut, and the request carries the period "
@@ -158,7 +303,24 @@ def _check_period(name: str, need: Period, request: Request) -> None:
 
 
 def _check_selectors(name: str, declared: tuple[str, ...], spec: Any, request: Request) -> None:
-    """A request selects by what the source declares, and by exactly one of them."""
+    """A request selects by what the source declares, and by exactly one of them.
+
+    Parameters
+    ----------
+    name : str
+        Name of the source.
+    declared : tuple[str, ...]
+        Selectors of the source, "extent" or "stations". Empty means no check.
+    spec : Any
+        Source entry, which may name stations. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request, which may carry a box. Set in `data.source.source.wrap.run`.
+
+    Raises
+    ------
+    DataError
+        When the request selects nothing, by two selectors or by one the source does not declare.
+    """
     if not declared:
         return
     asked = [
@@ -188,7 +350,22 @@ def _check_selectors(name: str, declared: tuple[str, ...], spec: Any, request: R
 
 
 def _resolved(spec: Any, plan: _Plan, call: Call) -> Any:
-    """The spec with every input path it declares made absolute and checked against the roots."""
+    """The spec with every input path it declares made absolute and checked against the roots.
+
+    Parameters
+    ----------
+    spec : Any
+        Source entry, or None. Set in `data.source.source.wrap.run`.
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    call : Call
+        Run context that gives the roots and the bounds.
+
+    Returns
+    -------
+    Any
+        Copy of the spec with absolute input paths, the spec itself when it names none.
+    """
     if spec is None:
         return None
     update = {}
@@ -202,8 +379,25 @@ def _resolved(spec: Any, plan: _Plan, call: Call) -> Any:
 
 
 def over_mask(request: Request, given: Path, call: Call) -> Request:
-    """The request asked over a mask file: its polygon and the box of it, in the CRS of the
-    request (the CRS of the mask when the request carries none)."""
+    """Ask a request over a mask file.
+
+    The request takes the polygon of the file and its box, in its CRS or in that of the mask.
+
+    Parameters
+    ----------
+    request : Request
+        Request to narrow. Set in `data.source.source.wrap.run` or `pipeline.data._request_of`.
+    given : Path
+        Mask file, from the `mask` key of a section or a source entry. From `data.source._declared`
+        or set in `pipeline.data._request_of`.
+    call : Call
+        Run context that gives the roots and the bounds.
+
+    Returns
+    -------
+    Request
+        Copy of the request with `mask`, `bbox` and `crs` set.
+    """
     path = input_path(given, request.variable, call)
     _refuse_bounds(require_path, call.bounds, path, f"the mask of {request.variable}")
     shape, crs = read_mask(path)
@@ -216,7 +410,22 @@ def over_mask(request: Request, given: Path, call: Call) -> Request:
 
 
 def _hosts(plan: _Plan, spec: Any, call: Call) -> tuple[str, ...]:
-    """The hosts a source declares: the one of its service in [data.network.addresses], or its own."""
+    """The hosts a source declares: the one of its service in [data.network.addresses], or its own.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry. Set in `data.source._points` or `data.source.source.wrap.run`.
+    call : Call
+        Run context, which holds the addresses of the services.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Host names the source will contact.
+    """
     if plan.service:
         address = getattr(http.network_of(call).addresses, plan.service)
         return (urlsplit(address).hostname or "",)
@@ -224,14 +433,49 @@ def _hosts(plan: _Plan, spec: Any, call: Call) -> tuple[str, ...]:
 
 
 def _run(fn: Callable, plan: _Plan, spec: Any, request: Request, call: Call) -> Loaded:
-    """Call the source function once, after the check of the hosts it declared."""
+    """Call the source function once, after the check of the hosts it declared.
+
+    Parameters
+    ----------
+    fn : Callable
+        Source function.
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry with resolved paths. Set in `data.source._points` or
+        `data.source.source.wrap.run`.
+    request : Request
+        Request given to the function. Set in `data.source.source.wrap.run`.
+    call : Call
+        Run context, whose bounds allow the hosts.
+
+    Returns
+    -------
+    Loaded
+        Answer of the source function.
+    """
     for host in _hosts(plan, spec, call):
         _refuse_bounds(require_host, call.bounds, host, f"asking {plan.variable}_{plan.name}")
     return fn(spec, request, call)
 
 
 def _request_origin(plan: _Plan, spec: Any, request: Request) -> str:
-    """The call a source answered, as the `origin` of a fetched answer: source, selectors, window."""
+    """The call a source answered, as the `origin` of a fetched answer: source, selectors, window.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request answered. Set in `data.source.source.wrap.run`.
+
+    Returns
+    -------
+    str
+        One line with the source key, the stations, the box and the period.
+    """
     asked = [f"{plan.variable}_{plan.name}"]
     named = _declared(spec, "stations")
     if named:
@@ -244,7 +488,18 @@ def _request_origin(plan: _Plan, spec: Any, request: Request) -> str:
 
 
 def _record_digest(rec: Record) -> str:
-    """The checksum of a series held in memory: the bytes of its stamps, values and unit."""
+    """The checksum of a series held in memory: the bytes of its stamps, values and unit.
+
+    Parameters
+    ----------
+    rec : Record
+        Series held in memory. Set in `data.source._provenance`.
+
+    Returns
+    -------
+    str
+        SHA-256 digest of its stamps, values and unit, in hexadecimal.
+    """
     digest = hashlib.sha256()
     digest.update(np.ascontiguousarray(rec.stamps).tobytes())
     digest.update(np.ascontiguousarray(rec.values).tobytes())
@@ -253,7 +508,18 @@ def _record_digest(rec: Record) -> str:
 
 
 def _carries_data(loaded: Loaded) -> bool:
-    """Whether an answer holds anything a caller can read."""
+    """Whether an answer holds anything a caller can read.
+
+    Parameters
+    ----------
+    loaded : Loaded
+        Answer of a source. Set in `data.source.source.wrap.run`.
+
+    Returns
+    -------
+    bool
+        True when it holds records, rasters, fields, features or files.
+    """
     return bool(
         loaded.records
         or loaded.rasters
@@ -271,6 +537,31 @@ def _provenance(
     A fetched file names the request as its `origin` and the cache file as its `path`; a
     file that was already there, a user file or a cache hit, is its own `origin`. An answer
     held only in memory gets one entry per record, digested from its arrays.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request answered. Set in `data.source.source.wrap.run`.
+    loaded : Loaded
+        Answer of the source. Set in `data.source.source.wrap.run`.
+    read_at : datetime
+        Instant of the read, naive UTC. Set in `data.source.source.wrap.run`.
+    fetched : set[Path]
+        Cache files written by this call. Set in `data.source.source.wrap.run`.
+
+    Returns
+    -------
+    tuple[Provenance, ...]
+        One entry per file read, else one per record.
+
+    Raises
+    ------
+    DataError
+        When the answer carries data but names no file.
     """
     key = f"{plan.variable}_{plan.name}"
     url = _declared(spec, "url")
@@ -310,6 +601,20 @@ def _current_row(row: cache.Row | None, locked: LockedInputs | None, key: str) -
     """A cache row whose file still holds the bytes its sidecar pinned, else None.
 
     A stale row leaves the cache; in a frozen run it is a refusal instead.
+
+    Parameters
+    ----------
+    row : cache.Row | None
+        Cache row found, or None.
+    locked : LockedInputs | None
+        Lockfile of a frozen run, from `data.lock.locked_of`.
+    key : str
+        Text `variable/source/station`, from `data.lock.key_of`.
+
+    Returns
+    -------
+    cache.Row | None
+        The row, None when there is none or its file changed.
     """
     if row is not None and cache.is_stale(row):
         if locked is not None:
@@ -324,12 +629,35 @@ def _current_row(row: cache.Row | None, locked: LockedInputs | None, key: str) -
 
 
 def _sealed_record(rec: Record, path: Path) -> Record:
-    """A chronicle just written to the cache: its record names the file and its digest."""
+    """A chronicle just written to the cache: its record names the file and its digest.
+
+    Parameters
+    ----------
+    rec : Record
+        Series of a station. Set in `data.source._points`.
+    path : Path
+        Cache file it was written to, from `data.source._persist_station`.
+
+    Returns
+    -------
+    Record
+        Copy of the record with the path and the digest of the file.
+    """
     return replace(rec, path=path, sha256=sha256_file(path))
 
 
 def _check_user_file(locked: LockedInputs | None, variable: str, path: Path) -> None:
-    """A user file the lockfile pins with the same bytes, or a refusal."""
+    """A user file the lockfile pins with the same bytes, or a refusal.
+
+    Parameters
+    ----------
+    locked : LockedInputs | None
+        Lockfile of a frozen run, None does nothing. From `data.lock.locked_of`.
+    variable : str
+        Kind of data that reads the file.
+    path : Path
+        File of the user. Set in `data.source._seal_files`.
+    """
     if locked is None:
         return
     resolved = path.resolve()
@@ -365,6 +693,24 @@ def _seal_files(
     """Describe each new cache file by a sidecar and check each file read against the lock.
 
     Returns the files this call wrote to the cache, the ones a fetched answer came from.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    loaded : Loaded
+        Answer whose files are checked. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request, whose folder is the cache of the variable. Set in `data.source.source.wrap.run`.
+    call : Call
+        Run context that gives the data root.
+    locked : LockedInputs | None
+        Lockfile of a frozen run, from `data.lock.locked_of`.
+
+    Returns
+    -------
+    set[Path]
+        Files this call wrote to the cache.
     """
     index = cache.scan(call.data_root)
     known = {r.path: r for r in index.rows}
@@ -399,6 +745,19 @@ def _one_at_a_time(
 
     The cases of a campaign often want the same grid or the same station at the same time. A frozen
     call downloads nothing, and a cache that is read only holds what it holds: neither waits.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry, part of the lock name. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request, whose folder holds the lock file. Set in `data.source.source.wrap.run`.
+    call : Call
+        Run context that gives the waiting time.
+    frozen : bool
+        True for a frozen run, which takes no lock. Set in `data.source.source.wrap.run`.
     """
     folder = request.folder
     online = plan.service or plan.hosts
@@ -429,6 +788,32 @@ def source(
     it; a source of a service names instead `service`, its key in [data.network.addresses].
     A source that names neither is guarded by the HTTP client on each request. `license`
     is the SPDX token written to the sidecars of what the source fetches.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    name : str
+        Name of the source.
+    hosts : tuple[str, ...] | Callable[[Any], tuple[str, ...]] | None, optional
+        Hosts the source contacts, or a function of the spec, None when it declares none.
+    license : str | None, optional
+        SPDX token written to the sidecars of what the source fetches.
+    period : Period, optional
+        Whether a period is required, optional or refused.
+    kind : Kind, optional
+        Shape of the answer, "fields" and "points" go through the cache.
+    names : tuple[str, ...] | None, optional
+        Variable names a gridded source produces, the variable itself when None.
+    selectors : tuple[str, ...], optional
+        Ways the source selects, "extent" or "stations".
+    service : str, optional
+        Key of the service in `[data.network.addresses]`, instead of `hosts`.
+
+    Returns
+    -------
+    Callable[[Callable[[Any, Request, Call], Loaded]], Callable[[Any, Request, Call], Loaded]]
+        Decorator that wraps a source function.
     """
     plan = _Plan(
         variable,
@@ -443,8 +828,37 @@ def source(
     )
 
     def wrap(fn: Callable[[Any, Request, Call], Loaded]) -> Callable[[Any, Request, Call], Loaded]:
+        """Wrap one source function with the checks, the cache and the provenance.
+
+        Parameters
+        ----------
+        fn : Callable[[Any, Request, Call], Loaded]
+            Source function `fn(spec, request, call)`.
+
+        Returns
+        -------
+        Callable[[Any, Request, Call], Loaded]
+            Wrapped function with the same signature.
+        """
+
         @functools.wraps(fn)
         def run(spec: Any, request: Request, call: Call) -> Loaded:
+            """Answer one request with the wrapped source.
+
+            Parameters
+            ----------
+            spec : Any
+                Source entry.
+            request : Request
+                Variable, cache folder, box, CRS, mask and period asked.
+            call : Call
+                Bounds, lock, data root and stop flag of the run.
+
+            Returns
+            -------
+            Loaded
+                Answer of the source with its provenance.
+            """
             _check_period(name, period, request)
             spec = _resolved(spec, plan, call)
             mask = _declared(spec, "mask")
@@ -485,7 +899,37 @@ def source(
 def _fields(
     fn, plan: _Plan, spec: Any, request: Request, call: Call, locked, entered: int
 ) -> tuple[Loaded, set[Path]]:
-    """Answer a grid from the cache by box and period, else fetch it and seal the grid."""
+    """Answer a grid from the cache by box and period, else fetch it and seal the grid.
+
+    Parameters
+    ----------
+    fn : Callable
+        Source function.
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry with resolved paths. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request with a box. Set in `data.source.source.wrap.run`.
+    call : Call
+        Run context that gives the data root.
+    locked : LockedInputs or None
+        Lockfile of a frozen run, from `data.lock.locked_of`.
+    entered : int
+        Time the call started, in ns since the epoch. Set in `data.source.source.wrap.run`.
+
+    Returns
+    -------
+    loaded : Loaded
+        Grids from the cache, else fetched and written to it.
+    fetched : set[Path]
+        Cache files written by this call, empty on a cache hit.
+
+    Raises
+    ------
+    DataError
+        When a cached grid or a fetched one has no CRS, or a grid has an undeclared name.
+    """
     import xarray as xr
 
     root = call.data_root
@@ -587,6 +1031,15 @@ def _fields(
 
 
 def _write_csv(path: Path, text_of: Callable[[Any], None]) -> None:
+    """Write a CSV file through a part file.
+
+    Parameters
+    ----------
+    path : Path
+        Final file. Set in `data.source._persist_station` or `data.source._upsert_location`.
+    text_of : Callable[[Any], None]
+        Function that writes the content to the path it is given.
+    """
     part = path.with_name(f".{path.name}.{os.getpid()}.part")
     try:
         text_of(part)
@@ -596,7 +1049,22 @@ def _write_csv(path: Path, text_of: Callable[[Any], None]) -> None:
 
 
 def _read_chronicle(row: cache.Row, plan: _Plan, request: Request) -> Record | None:
-    """The record of a cached chronicle, with its location from the shared LOC file."""
+    """The record of a cached chronicle, with its location from the shared LOC file.
+
+    Parameters
+    ----------
+    row : cache.Row
+        Cache row of the chronicle. Set in `data.source._points`.
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    request : Request
+        Request, whose folder holds the location file. Set in `data.source.source.wrap.run`.
+
+    Returns
+    -------
+    Record | None
+        Series with its location, None when the file holds no sample.
+    """
     import pandas as pd
 
     table = pd.read_csv(row.path)
@@ -629,7 +1097,20 @@ def _read_chronicle(row: cache.Row, plan: _Plan, request: Request) -> Record | N
 
 
 def _merge(base: Record, *others: Record) -> Record:
-    """Stack the records of one station on their time axis, unique stamps, first value."""
+    """Stack the records of one station on their time axis, unique stamps, first value.
+
+    Parameters
+    ----------
+    base : Record
+        Series whose values win on a shared stamp.
+    *others : Record
+        Other series of the same station, the first one wins among them.
+
+    Returns
+    -------
+    Record
+        Series on sorted unique stamps, with no path.
+    """
     stamps = np.concatenate([base.stamps, *(o.stamps for o in others)])
     values = np.concatenate([base.values, *(o.values for o in others)])
     stamps, first = np.unique(stamps, return_index=True)
@@ -641,7 +1122,18 @@ def _merge(base: Record, *others: Record) -> Record:
 
 
 def _frequency(stamps: np.ndarray) -> str:
-    """The step of a chronicle as its file name writes it: H, D, M or Y (D for one sample)."""
+    """The step of a chronicle as its file name writes it: H, D, M or Y (D for one sample).
+
+    Parameters
+    ----------
+    stamps : np.ndarray
+        Sample stamps, datetime64. From `Record.stamps`.
+
+    Returns
+    -------
+    str
+        Letter H, D, M or Y from the median step, D for one sample.
+    """
     if stamps.size < 2:
         return "D"
     step = float(np.median(np.diff(stamps)).astype("timedelta64[s]").astype(float))
@@ -652,7 +1144,20 @@ def _frequency(stamps: np.ndarray) -> str:
 
 
 def _site_station(station_id: str, site_id: str) -> bool:
-    """Whether `station_id` is a station of the Hub'Eau site `site_id` (8 chars + 2 digits)."""
+    """Whether `station_id` is a station of the Hub'Eau site `site_id` (8 chars + 2 digits).
+
+    Parameters
+    ----------
+    station_id : str
+        Station code. Set in `data.source._points`.
+    site_id : str
+        Hub'Eau site code. Set in `data.source._points`.
+
+    Returns
+    -------
+    bool
+        True when the station has 10 characters that start with the 8 of the site.
+    """
     return (
         len(site_id) == 8
         and site_id.isalnum()
@@ -671,7 +1176,30 @@ def _persist_station(
     locked,
     product: str | None,
 ) -> Path:
-    """Write the chronicle of one station to the cache and return its path."""
+    """Write the chronicle of one station to the cache and return its path.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    rec : Record
+        Series of one station, not empty. Set in `data.source._points`.
+    window : tuple[datetime, datetime]
+        First and last instant asked from the source. Set in `data.source._points`.
+    request : Request
+        Request, whose folder is the cache of the variable. Set in `data.source.source.wrap.run`.
+    call : Call
+        Run context that gives the data root.
+    locked : LockedInputs or None
+        Lockfile of a frozen run, from `data.lock.locked_of`.
+    product : str | None
+        Product asked from the source, None when there is none. From `data.source._declared`.
+
+    Returns
+    -------
+    Path
+        Cache file of the chronicle.
+    """
     import pandas as pd
 
     folder = request.folder
@@ -712,6 +1240,17 @@ def _persist_station(
 
 
 def _upsert_location(folder: Path, plan: _Plan, rec: Record) -> None:
+    """Add or update a station in the location file of the cache.
+
+    Parameters
+    ----------
+    folder : Path
+        Cache folder of the variable. Set in `data.source.source.wrap.run`.
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    rec : Record
+        Series with its station id and coordinates. Set in `data.source._points`.
+    """
     import pandas as pd
 
     path = folder / cache.loc_name(plan.variable, plan.name)
@@ -729,7 +1268,30 @@ def _upsert_location(folder: Path, plan: _Plan, rec: Record) -> None:
 def _points(
     fn, plan: _Plan, spec: Any, request: Request, call: Call, locked
 ) -> tuple[Loaded, set[Path]]:
-    """Answer station by station: the cache where it covers the window, the source for the gaps."""
+    """Answer station by station: the cache where it covers the window, the source for the gaps.
+
+    Parameters
+    ----------
+    fn : Callable
+        Source function.
+    plan : _Plan
+        Declaration of the source, from `data.source.source`.
+    spec : Any
+        Source entry with resolved paths. Set in `data.source.source.wrap.run`.
+    request : Request
+        Request with its period and box. Set in `data.source.source.wrap.run`.
+    call : Call
+        Run context that gives the data root.
+    locked : LockedInputs or None
+        Lockfile of a frozen run, from `data.lock.locked_of`.
+
+    Returns
+    -------
+    loaded : Loaded
+        Series of the stations.
+    persisted : set[Path]
+        Cache files written by this call.
+    """
     import pandas as pd
 
     named = list(_declared(spec, "stations") or [])
@@ -854,6 +1416,18 @@ def _points(
 
 
 def _url_hosts(spec: Any) -> tuple[str, ...]:
+    """Return the host of the URL of a source entry.
+
+    Parameters
+    ----------
+    spec : Any
+        Source entry with a `url`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The host in lower case, empty when the URL has none.
+    """
     host = urlsplit(spec.url).hostname
     return (host.lower(),) if host else ()
 
@@ -863,6 +1437,22 @@ def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> 
 
     A pinned digest finds its file by name. Without a pin, the cached file is revalidated
     by its ETag or Last-Modified and downloaded again when the server says it changed.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    spec : UrlOptions
+        URL source entry, with `url`, `sha256` and `license`.
+    request : Request
+        Request, whose folder is the cache of the variable.
+    call : Call
+        Run context that gives the lock, the data root and the network settings.
+
+    Returns
+    -------
+    Path
+        Cached file.
     """
     locked = locked_of(call)
     folder = request.folder
@@ -935,10 +1525,39 @@ def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> 
 
 
 def url_source(variable: str, read: Callable[[Any, Request, Call], Loaded]):
-    """The `<variable>_url` source: `fetch_url` fills the cache, `read` reads the file."""
+    """The `<variable>_url` source: `fetch_url` fills the cache, `read` reads the file.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    read : Callable[[Any, Request, Call], Loaded]
+        Function that reads a file entry of this variable.
+
+    Returns
+    -------
+    Callable
+        Registered source function.
+    """
 
     @source(variable, "url", hosts=_url_hosts, kind="files")
     def url(spec: Any, request: Request, call: Call) -> Loaded:
+        """Download the file of the URL and read it.
+
+        Parameters
+        ----------
+        spec : Any
+            URL source entry.
+        request : Request
+            Request, whose folder is the cache of the variable.
+        call : Call
+            Run context of the download.
+
+        Returns
+        -------
+        Loaded
+            Answer of the file reader.
+        """
         path = fetch_url(variable, spec, request, call)
         return read(spec.model_copy(update={"source": "file", "path": path}), request, call)
 
@@ -987,6 +1606,27 @@ _CF_SPELLING = {
 
 
 def _resolve(unit: str) -> tuple[str, float, float]:
+    """Find the family of a unit and its conversion to the base unit.
+
+    Parameters
+    ----------
+    unit : str
+        Unit as written.
+
+    Returns
+    -------
+    family : str
+        Name of the unit family.
+    factor : float
+        Factor to the base unit.
+    offset : float
+        Offset to the base unit.
+
+    Raises
+    ------
+    ValueError
+        When the unit is unknown.
+    """
     token = "".join(str(unit).strip().lower().split())
     token = _CF_SPELLING.get(token, token)
     if token in _AFFINE:
@@ -998,7 +1638,27 @@ def _resolve(unit: str) -> tuple[str, float, float]:
 
 
 def convert(data, from_unit: str, to_unit: str):
-    """Convert between two units of the same family (temperature is affine, see `_AFFINE`)."""
+    """Convert between two units of the same family (temperature is affine, see `_AFFINE`).
+
+    Parameters
+    ----------
+    data : float, array or Series
+        Values to convert.
+    from_unit : str
+        Unit of the values.
+    to_unit : str
+        Unit wanted.
+
+    Returns
+    -------
+    float, array or Series
+        Converted values, `data` itself when both units are equal.
+
+    Raises
+    ------
+    ValueError
+        When a unit is unknown or the two families differ.
+    """
     if from_unit == to_unit:
         return data
     src, dst = _resolve(from_unit), _resolve(to_unit)
@@ -1020,12 +1680,39 @@ INPUT_PATHS = ("path", "mask", "hsg_path", "labels", "curve_number_table")
 
 
 def _is_path_text(text: str) -> bool:
-    """Whether a bare string names a path (has a suffix, a slash or `data:`) rather than a source."""
+    """Whether a bare string names a path (has a suffix, a slash or `data:`) rather than a source.
+
+    Parameters
+    ----------
+    text : str
+        Bare string of a source entry.
+
+    Returns
+    -------
+    bool
+        True when it starts with `data:`, holds a slash or has a suffix.
+    """
     return text.startswith(DATA_PREFIX) or "/" in text or "\\" in text or bool(Path(text).suffix)
 
 
 def expand_source(value: Any) -> Any:
-    """Expand one source entry: bare text/Path or a table with implied `file`/`url`."""
+    """Expand one source entry: bare text/Path or a table with implied `file`/`url`.
+
+    Parameters
+    ----------
+    value : Any
+        Source entry as written, a name, a path, a URL or a table.
+
+    Returns
+    -------
+    Any
+        Table with `source` set when it can be told, any other value unchanged.
+
+    Raises
+    ------
+    ValueError
+        When a table gives both path and url.
+    """
     if isinstance(value, Path):
         return {"source": "file", "path": value}
     if isinstance(value, str):
@@ -1062,7 +1749,13 @@ class DataSection(Options):
 
     @classmethod
     def source_names(cls) -> tuple[str, ...]:
-        """The source names accepted by this section, read from the `sources` union."""
+        """The source names accepted by this section, read from the `sources` union.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Sorted source names, empty when the section has no `sources`.
+        """
         field = cls.model_fields.get("sources")
         if field is None:
             return ()
@@ -1076,7 +1769,23 @@ class DataSection(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """Expand the three forms of a `[data.<kind>]` section into the full table."""
+        """Expand the three forms of a `[data.<kind>]` section into the full table.
+
+        Parameters
+        ----------
+        value : Any
+            Section as written in `[data.<kind>]`.
+
+        Returns
+        -------
+        Any
+            Full table with a `sources` list, any other value unchanged.
+
+        Raises
+        ------
+        ValueError
+            When `sources` comes with `source`, `path` or `url`.
+        """
         if isinstance(value, str | Path):
             return {"sources": [expand_source(value)]}
         if not isinstance(value, dict):
@@ -1280,7 +1989,27 @@ class UrlOptions(Options):
 
 
 def input_path(given: str | Path, variable: str, call: Call) -> Path:
-    """An input path made absolute: `data:<path>` reads `call.data_root`, else `call.root`."""
+    """An input path made absolute: `data:<path>` reads `call.data_root`, else `call.root`.
+
+    Parameters
+    ----------
+    given : str | Path
+        Path as written, relative, absolute or `data:<path>`.
+    variable : str
+        Kind of data, used in the refusal.
+    call : Call
+        Run context that gives the data root and the project root.
+
+    Returns
+    -------
+    Path
+        Absolute path.
+
+    Raises
+    ------
+    ConfigError
+        When the path uses `workspace:` or leaves the data root.
+    """
     text = str(given)
     if text.startswith("workspace:"):
         rest = text[len("workspace:") :]

@@ -92,6 +92,46 @@ def map(  # noqa: A001  (`figures.map` reads better than any other name)
 
     `statistic` is taken over the length of the periods: the mean of `seepage_mask` is the share of
     the time a cell seeps. A flow per cell is drawn over the area of the cell.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Name of a field of the run, a key of `fields.FIELDS`.
+    time : Time, optional
+        Date, "first", "last" or the rank of a period. Several give one map each.
+    statistic : Statistic, optional
+        "mean", "min" or "max" for one map of the whole run in place of one time.
+    layer : Layer, optional
+        Layer, 0 at the top. None takes the first active one, or their sum for a flow.
+    solute : Solute, optional
+        Solute of a concentration, when the run has several.
+    overlays : Overlays, optional
+        Names drawn over the values, keys of `figures.backdrop.OVERLAYS`.
+    limits : Limits, optional
+        Ends of the colour scale, in the unit the figure shows.
+    scale : Scale, optional
+        "linear" or "log" colour scale, None for the usual one of the variable.
+    contours : bool | None, optional
+        True to draw lines of equal value, None to draw them on a head.
+    line : Sequence[tuple[float, float]] | None, optional
+        Points (x, y) of a line to show, such as the one of a section.
+    window : tuple[float, float, float, float] | None, optional
+        Part of the map to show (xmin, ymin, xmax, ymax) in m, None for the whole mesh.
+    columns : int, optional
+        Most maps on one row when `time` holds several dates.
+    contour_levels : int, optional
+        Number of contour lines.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     how = shown(variable)
     varies = "time" in DIMENSIONS[FIELDS[variable].shape] and statistic is None
@@ -151,6 +191,38 @@ def cells(
 
     `variable` is a name of FIELDS when the array holds this field in SI: it gives the unit, the
     colours and the label. Without it the values are drawn as they are, under `label`.
+
+    Parameters
+    ----------
+    where : Run | Model | Grid | Backdrop
+        Run, Model, mesh or backdrop that gives the mesh.
+    values : np.ndarray
+        One value per cell, in SI when `variable` is given.
+    variable : str | None, optional
+        Name of a field of `fields.FIELDS`, which gives the unit, the colours and the label. None
+        draws the values as they are.
+    label : str, optional
+        Label of the values when `variable` is None.
+    overlays : Sequence[str], optional
+        Names drawn over the values, keys of `figures.backdrop.OVERLAYS`.
+    limits : tuple[float, float] | None, optional
+        Ends of the colour scale, in the unit the figure shows.
+    scale : Literal['linear', 'log'] | None, optional
+        "linear" or "log" colour scale, None for the usual one of the variable.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When the number of values is not the number of cells.
     """
     back = backdrop_of(where)
     values = np.asarray(values, dtype=float).reshape(-1)
@@ -184,7 +256,34 @@ def cell_values(
     layer: int | None = None,
     solute: str | None = None,
 ) -> np.ndarray:
-    """One value per cell of a field, in the unit a figure shows it, NaN out of the model."""
+    """One value per cell of a field, in the unit a figure shows it, NaN out of the model.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : str
+        Name of a field of the run, a key of `fields.FIELDS`.
+    period : int
+        Rank of the saved period, read when `statistic` is None.
+    statistic : str | None, optional
+        "mean", "min" or "max" over time, None for one period. The mean is weighted by the period
+        lengths.
+    layer : int | None, optional
+        Layer, 0 at the top. None takes the first active one, or their sum for a flow.
+    solute : str | None, optional
+        Solute of a concentration, when the run has several.
+
+    Returns
+    -------
+    np.ndarray
+        One value per cell in the shown unit, NaN out of the model.
+
+    Raises
+    ------
+    DisplayError
+        When the field has no value per cell.
+    """
     how = shown(variable)
     field = run.field(variable, solute)
     if "face" not in field.dims:
@@ -206,7 +305,20 @@ def cell_values(
 
 
 def _one_per_column(values: np.ndarray, how: Shown) -> np.ndarray:
-    """(layers, cells) to (cells,): the sum of the flows, or the first layer that has a value."""
+    """(layers, cells) to (cells,): the sum of the flows, or the first layer that has a value.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        (layers, cells) array, NaN without a value. Set in `figures.maps.cell_values`.
+    how : Shown
+        How the quantity is drawn, from `figures.quantities.shown`.
+
+    Returns
+    -------
+    np.ndarray
+        (cells,) array, the sum of the flows or the first layer with a value.
+    """
     held = np.isfinite(values)
     if how.layers == "sum":
         return np.where(held.any(axis=0), np.nansum(values, axis=0), np.nan)
@@ -214,7 +326,18 @@ def _one_per_column(values: np.ndarray, how: Shown) -> np.ndarray:
 
 
 def _lengths(run: Run) -> Any:
-    """The length of each saved period, in seconds, as weights of a mean over time."""
+    """The length of each saved period, in seconds, as weights of a mean over time.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    Any
+        Length of each saved period in seconds, along `time`.
+    """
     import xarray as xr
 
     bounds = run.dataset()["time_bounds"].values
@@ -227,12 +350,40 @@ def _lengths(run: Run) -> Any:
 
 
 def in_shown_unit(values: np.ndarray, how: Shown, area: np.ndarray) -> np.ndarray:
-    """SI values in the unit of the figure, a flow per cell over the `area` of its cell, m2."""
+    """SI values in the unit of the figure, a flow per cell over the `area` of its cell, m2.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Values in SI.
+    how : Shown
+        How the quantity is drawn, from `figures.quantities.shown`.
+    area : np.ndarray
+        Area of each cell in m2, from `Grid.area`, used for a flow drawn per area.
+
+    Returns
+    -------
+    np.ndarray
+        Values in the unit of the figure.
+    """
     return values * how.factor / (area if how.per_area else 1.0)
 
 
 def period_name(run: Run, period: int) -> str:
-    """What a reader calls a period: October 2002, 2002, 2002-10-15, or day 30 without a date."""
+    """What a reader calls a period: October 2002, 2002, 2002-10-15, or day 30 without a date.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    period : int
+        Rank of the saved period.
+
+    Returns
+    -------
+    str
+        Name of the period, such as a month, a year, a date or a day number.
+    """
     data = run.dataset()
     start, end = data["time_bounds"].values[period]
     if not int(data.attrs.get("dated", 1)):
@@ -269,7 +420,30 @@ def draw_cells(
     contours: bool = False,
     levels: int = 10,
 ) -> Any:
-    """The coloured cells on the axes of a map. Gives what a colour bar reads."""
+    """The coloured cells on the axes of a map. Gives what a colour bar reads.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    values : np.ndarray
+        One value per cell, in the shown unit.
+    how : Shown
+        How the quantity is drawn, from `figures.quantities.shown`.
+    norm : Any
+        Colour normalisation, replaced for a category.
+    contours : bool, optional
+        True to draw lines of equal value. Set in `figures.maps.map`.
+    levels : int, optional
+        Number of contour lines.
+
+    Returns
+    -------
+    Any
+        The plotted collection a colour bar reads.
+    """
     style = theme.style_of(ax)
     import xarray as xr
     import xugrid
@@ -306,7 +480,22 @@ def draw_cells(
 def class_colours(
     how: Shown, style: theme.Style = theme.Style()
 ) -> tuple[ListedColormap, BoundaryNorm]:
-    """One colour per class of a category, the first one being the absence of the others."""
+    """One colour per class of a category, the first one being the absence of the others.
+
+    Parameters
+    ----------
+    how : Shown
+        How the quantity is drawn, from `figures.quantities.shown`.
+    style : theme.Style, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    colours : ListedColormap
+        Colour map with one colour per class.
+    norm : BoundaryNorm
+        Boundaries around each class value.
+    """
     values = [value for value, _ in how.classes]
     palette = [style.colours.no_data, *theme.colours(len(values) - 1, style)]
     edges = [values[0] - 0.5, *(value + 0.5 for value in values)]
@@ -314,13 +503,39 @@ def class_colours(
 
 
 def _bar(ax: Axes, colours: Any, how: Shown, extend: str) -> None:
-    """The colour bar, with the names of the classes for a category."""
+    """The colour bar, with the names of the classes for a category.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure` or set in `figures.maps.map`.
+    colours : Any
+        Plotted cells, from `figures.maps.draw_cells`.
+    how : Shown
+        How the quantity is drawn, from `figures.quantities.shown`.
+    extend : str
+        Arrowed ends of the colour bar, from `figures.quantities.norm_of`.
+    """
     bar = theme.colour_bar(ax, colours, extend="neither" if how.classes else extend)
     if how.classes:
         bar.set_ticks([value for value, _ in how.classes], labels=[name for _, name in how.classes])
 
 
 def _is_log(how: Shown, scale: str | None) -> bool:
+    """Tell whether the colour scale is logarithmic.
+
+    Parameters
+    ----------
+    how : Shown
+        How the quantity is drawn, from `figures.quantities.shown`.
+    scale : str | None
+        "linear" or "log", None for the usual one of the quantity.
+
+    Returns
+    -------
+    bool
+        True for a log scale.
+    """
     return how.log if scale is None else scale == "log"
 
 

@@ -30,7 +30,22 @@ MAX_CHARS = 1_000_000
 
 
 def _texts(value: Any, key: str = "") -> Iterator[tuple[str, str]]:
-    """Every text of a document, with its dotted key."""
+    """Every text of a document, with its dotted key.
+
+    Parameters
+    ----------
+    value : Any
+        Document, or a part of it.
+    key : str, optional
+        Dotted key of `value`, empty at the root.
+
+    Yields
+    ------
+    key : str
+        Dotted key of the text.
+    text : str
+        The text itself.
+    """
     if isinstance(value, str):
         yield key, value
     elif isinstance(value, dict):
@@ -42,7 +57,20 @@ def _texts(value: Any, key: str = "") -> Iterator[tuple[str, str]]:
 
 
 def refuse_hostile(document: dict, folder: Path) -> None:
-    """Refuse a document that is not plain JSON, or that leads out of `folder`."""
+    """Refuse a document that is not plain JSON, or that leads out of `folder`.
+
+    Parameters
+    ----------
+    document : dict
+        Document with the keys of a project file.
+    folder : Path
+        Resolved folder of the job. Set in `api.job.job`.
+
+    Raises
+    ------
+    ConfigError
+        When it is not plain JSON, too long, names a base or sites, or leaves the folder.
+    """
     try:
         size = len(json.dumps(document, allow_nan=False))
         texts = list(_texts(document))
@@ -83,6 +111,22 @@ def job(
     """Play a document in `folder`, and say what the run is, like `hmp show`.
 
     `hosts` are the ones a data source may ask, none by default.
+
+    Parameters
+    ----------
+    document : dict
+        Document with the keys of a project file, as plain JSON.
+    folder : Path | str
+        Folder of the job, created when missing.
+    hosts : tuple[str, ...], optional
+        Hosts a data source may ask.
+    seconds : float | None, optional
+        Longest time the run may take, in s, None for no limit.
+
+    Returns
+    -------
+    dict[str, Any]
+        Description of the run, as built by `api.verbs.described`.
     """
     from hydromodpy.api.verbs import described
     from hydromodpy.pipeline.run import run
@@ -96,7 +140,23 @@ def job(
 
 
 def progress(folder: Path | str) -> dict[str, Any]:
-    """Where the last run of a job is: its outcome, whose heartbeat says it is alive."""
+    """Where the last run of a job is: its outcome, whose heartbeat says it is alive.
+
+    Parameters
+    ----------
+    folder : Path | str
+        Folder of the job.
+
+    Returns
+    -------
+    dict[str, Any]
+        Outcome of the last started run, with its folder `run` and its `status`.
+
+    Raises
+    ------
+    NotFoundError
+        When the folder holds no run yet.
+    """
     runs = [p.parent for p in Path(folder).glob("runs/*/outcome.json")]
     if not runs:
         raise NotFoundError(f"no run in {folder} yet", code="E002")

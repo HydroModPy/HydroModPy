@@ -632,7 +632,18 @@ class Options(OptionsBase):
 
 
 def terms_against_xt3d(options: Options) -> list[str]:
-    """The written keys of `flow_terms` that NPF refuses with XT3D."""
+    """The written keys of `flow_terms` that NPF refuses with XT3D.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    list[str]
+        Names of the keys of `flow_terms` that are written and NPF refuses with XT3D.
+    """
     terms = options.flow_terms
     written = {
         "cell_averaging": terms.cell_averaging is not None,

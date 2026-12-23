@@ -68,7 +68,23 @@ class BudgetSpent(Exception):
 
 @dataclass(frozen=True)
 class Score:
-    """What one trial is worth. A cost function may also give a plain number, which is the cost."""
+    """What one trial is worth. A cost function may also give a plain number, which is the cost.
+
+    Parameters
+    ----------
+    cost : float
+        Value to make as small as possible, infinite when the model gives nothing to score.
+    signed : float | None, optional
+        Misfit with its sign, zero at the answer, for a bisection.
+    parts : dict[str, float], optional
+        What the cost is made of, by name.
+    simulated : dict[str, np.ndarray], optional
+        Simulated values at the observations, by target.
+    log_likelihood : float | None, optional
+        Log-likelihood of the observations, None when their accuracy is unknown.
+    sizes : dict[str, int], optional
+        Number of observations behind each part.
+    """
 
     cost: float  # to be made as small as possible, infinite when the model gives nothing to score
     signed: float | None = None  # the misfit with its sign, zero at the answer, for a bisection
@@ -80,7 +96,25 @@ class Score:
 
 @dataclass(frozen=True)
 class Trial:
-    """One point, and its score once it was played."""
+    """One point, and its score once it was played.
+
+    Parameters
+    ----------
+    number : int
+        Order in which the method proposed it, from 1, 0 for a guess not asked yet.
+    point : np.ndarray
+        Point on the scale of the search.
+    values : dict[str, float]
+        Parameter name -> value, SI.
+    score : Score | None, optional
+        Score of the point, None before it is played or when it failed.
+    error : str | None, optional
+        Why it has no score.
+    seconds : float, optional
+        Duration of the solve, in s.
+    known : bool, optional
+        True when the score was there already and nothing was solved.
+    """
 
     number: int  # from 1, in the order the method proposed them; 0 for a guess not asked yet
     point: np.ndarray  # on the scale of the search
@@ -108,7 +142,15 @@ class Trial:
 
 @dataclass(frozen=True)
 class Ask:
-    """Points to play now, and the ones that may be asked next."""
+    """Points to play now, and the ones that may be asked next.
+
+    Parameters
+    ----------
+    points : Any
+        Points to play now, on the scale of the search.
+    guesses : Any, optional
+        Points that may be asked next.
+    """
 
     points: Any
     guesses: Any = ()
@@ -116,7 +158,21 @@ class Ask:
 
 @dataclass(frozen=True)
 class Answer:
-    """What a method concludes."""
+    """What a method concludes.
+
+    Parameters
+    ----------
+    trial : Trial | None, optional
+        Trial the method answers, None for the one of least cost.
+    bracket : tuple[float, float] | None, optional
+        Two points around a root, on the scale of the search.
+    sample : np.ndarray | None, optional
+        Points of the posterior, (n, size), on the scale of the search.
+    settled : bool, optional
+        False when the rule of the method was not met.
+    says : str, optional
+        One sentence for the report.
+    """
 
     trial: Trial | None = None  # the trial it answers, the one of least cost when None
     bracket: tuple[float, float] | None = None  # two points around a root, scale of the search
@@ -131,7 +187,23 @@ Proposals = Generator[Any, list[Trial], Answer | None]
 
 @dataclass(frozen=True)
 class Method:
-    """One row of `METHODS`: the function, its options, and what the loop must know of it."""
+    """One row of `METHODS`: the function, its options, and what the loop must know of it.
+
+    Parameters
+    ----------
+    propose : Callable[[Space, Any, np.random.Generator, int], Proposals]
+        Function that proposes the points and reads their trials.
+    Options : type[Options], optional
+        Options class of the method.
+    trials : Callable[[Space, Any], int] | None, optional
+        Budget of the method when none is asked.
+    streams : bool, optional
+        True when the method yields one point at a time, with no batch.
+    one_parameter : bool, optional
+        True when the method takes one parameter only.
+    signed : bool, optional
+        True when it reads the sign of the misfit.
+    """
 
     propose: Callable[[Space, Any, np.random.Generator, int], Proposals]
     Options: type[Options] = Options
@@ -142,13 +214,35 @@ class Method:
 
 
 def best_of(trials: list[Trial]) -> Trial | None:
-    """The trial of least cost, the first one when several share it."""
+    """The trial of least cost, the first one when several share it.
+
+    Parameters
+    ----------
+    trials : list[Trial]
+        Trials that were played.
+
+    Returns
+    -------
+    Trial | None
+        The trial, None when all failed.
+    """
     scored = [trial for trial in trials if not trial.failed]
     return min(scored, key=lambda trial: (trial.cost, trial.number), default=None)
 
 
 def where_from(error: Exception) -> str:
-    """The file and the line that raised an error."""
+    """The file and the line that raised an error.
+
+    Parameters
+    ----------
+    error : Exception
+        Exception with a traceback.
+
+    Returns
+    -------
+    str
+        File name and line, or `no line`.
+    """
     frames = traceback.extract_tb(error.__traceback__)
     return f"{Path(frames[-1].filename).name}, line {frames[-1].lineno}" if frames else "no line"
 
@@ -158,6 +252,16 @@ def what_failed(error: Exception) -> str:
 
     A cost or a kind of target may be written by the user, and "'NoneType' object is not
     subscriptable" alone says nothing of the line to look at.
+
+    Parameters
+    ----------
+    error : Exception
+        Exception raised by a trial.
+
+    Returns
+    -------
+    str
+        Message of the error, with its type and place when the library did not raise it.
     """
     if isinstance(error, HmpError):
         return str(error)

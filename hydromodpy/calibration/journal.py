@@ -43,13 +43,32 @@ Mark = tuple[tuple[str, float], ...]
 
 
 def mark_of(values: Mapping[str, float]) -> Mark:
-    """What recognizes a trial by its values."""
+    """What recognizes a trial by its values.
+
+    Parameters
+    ----------
+    values : Mapping[str, float]
+        Parameter name -> value of a trial.
+
+    Returns
+    -------
+    Mark
+        Sorted (name, rounded value) pairs.
+    """
     return tuple(sorted(rounded(values).items()))
 
 
 @dataclass(frozen=True)
 class Session:
-    """A session folder, opened to be read."""
+    """A session folder, opened to be read.
+
+    Parameters
+    ----------
+    path : Path
+        Folder of the session.
+    document : dict
+        Content of its session.json.
+    """
 
     path: Path
     document: dict
@@ -79,6 +98,11 @@ class Session:
 
         Each value is what the project writes at its key, in the unit of its table, so
         `campaign.with_calibrated` puts it in the next sites table. `values` and `site_values` are SI.
+
+        Returns
+        -------
+        Any
+            DataFrame with one row per site.
         """
         import pandas as pd
 
@@ -91,7 +115,13 @@ class Session:
         )
 
     def trials(self) -> Any:
-        """Every trial as a table: its phase, its values, its cost and what the cost is made of."""
+        """Every trial as a table: its phase, its values, its cost and what the cost is made of.
+
+        Returns
+        -------
+        Any
+            DataFrame with one row per trial.
+        """
         import pandas as pd
 
         rows = []
@@ -113,7 +143,29 @@ class Session:
         )
 
     def series(self, trial: int, phase: str | None = None, site: str | None = None) -> Any:
-        """The simulated and the observed values of a trial, of the last phase by default."""
+        """The simulated and the observed values of a trial, of the last phase by default.
+
+        Parameters
+        ----------
+        trial : int
+            Number of the trial.
+        phase : str | None, optional
+            Phase of the trial, the last one when None.
+        site : str | None, optional
+            Site, needed when the trial was played on several.
+
+        Returns
+        -------
+        Any
+            DataFrame of the series of the trial.
+
+        Raises
+        ------
+        CalibrationError
+            When the trial was played on several sites and `site` is None.
+        NotFoundError
+            When the trial has no series in this phase.
+        """
         import pandas as pd
 
         phase = phase or self.document["phases"][-1]["name"]
@@ -131,16 +183,44 @@ class Session:
         raise NotFoundError(f"{self.name} has no series of trial {trial} in {phase}", code="E002")
 
     def runs(self) -> dict[str, str]:
-        """The runs that were kept: name of the run -> what it is."""
+        """The runs that were kept: name of the run -> what it is.
+
+        Returns
+        -------
+        dict[str, str]
+            Name of each kept run -> what it is.
+        """
         return self.document["runs"]
 
     def report(self) -> str:
-        """What was found, in words."""
+        """What was found, in words.
+
+        Returns
+        -------
+        str
+            Text of report.md.
+        """
         return (self.path / "report.md").read_text(encoding="utf-8")
 
 
 def open_session(path: Path | str) -> Session:
-    """A session from its folder."""
+    """A session from its folder.
+
+    Parameters
+    ----------
+    path : Path | str
+        Folder of a session.
+
+    Returns
+    -------
+    Session
+        The session.
+
+    Raises
+    ------
+    NotFoundError
+        When the folder holds no session.json.
+    """
     path = Path(path)
     try:
         return Session(path, read_document(path / "session.json", SCHEMA))
@@ -151,14 +231,36 @@ def open_session(path: Path | str) -> Session:
 
 
 def status_of(document: Mapping[str, Any]) -> str:
-    """The status of a session document, `dead` when it runs on a process that is gone."""
+    """The status of a session document, `dead` when it runs on a process that is gone.
+
+    Parameters
+    ----------
+    document : Mapping[str, Any]
+        Content of a session.json, from `io.read_document`.
+
+    Returns
+    -------
+    str
+        Status of the session.
+    """
     if document["status"] != "running":
         return document["status"]
     return "dead" if death_is_proven(document["host"], document["pid"]) else "running"
 
 
 def lines_of(path: Path) -> Iterator[dict]:
-    """The lines of trials.jsonl. A last line cut by a crash is no trial."""
+    """The lines of trials.jsonl. A last line cut by a crash is no trial.
+
+    Parameters
+    ----------
+    path : Path
+        Folder of a session.
+
+    Yields
+    ------
+    dict
+        One dict per line of trials.jsonl.
+    """
     file = Path(path) / "trials.jsonl"
     if not file.is_file():
         return
@@ -170,7 +272,21 @@ def lines_of(path: Path) -> Iterator[dict]:
 
 
 def sessions_named(root: Path, name: str) -> list[Path]:
-    """The sessions of a name, the oldest first."""
+    """The sessions of a name, the oldest first.
+
+    Parameters
+    ----------
+    root : Path
+        Project folder that holds `sessions/`.
+    name : str
+        Name of the sessions, without the version suffix. Set in
+        `calibration.journal.Journal.__init__` or `pipeline.calibrate.calibrate`.
+
+    Returns
+    -------
+    list[Path]
+        Folders of the sessions that hold a session.json.
+    """
     pattern = re.compile(re.escape(name) + r"(?:_v(\d+))?")
     found = []
     for path in (Path(root) / "sessions").glob(f"{name}*"):
@@ -184,6 +300,17 @@ class Journal:
     """A session folder, open for writing by this process."""
 
     def __init__(self, path: Path, document: dict, *, from_nothing: bool = False) -> None:
+        """Read the trials of this session and of the former ones of its name.
+
+        Parameters
+        ----------
+        path : Path
+            Folder of the session.
+        document : dict
+            Entries of its session.json.
+        from_nothing : bool, optional
+            Read only this folder, so no former point is known.
+        """
         self.path, self.document = path, document
         self._lock = threading.Lock()  # the sites of a session are searched in threads
         self._known: dict[tuple[str, Mark], tuple[Path, dict]] = {}
@@ -201,10 +328,34 @@ class Journal:
             file.write_bytes(text + b"\n")
 
     def holds(self, phase: str, site: str | None, trial: Trial) -> bool:
-        """Whether a former attempt of this session wrote this trial."""
+        """Whether a former attempt of this session wrote this trial.
+
+        Parameters
+        ----------
+        phase : str
+            Name of the phase.
+        site : str | None
+            Name of the site.
+        trial : Trial
+            Trial to look for, recognized by its number and values.
+
+        Returns
+        -------
+        bool
+            True when this folder has the line of this trial.
+        """
         return (phase, site, trial.number, mark_of(trial.values)) in self._lines
 
     def _learn(self, folder: Path, line: dict) -> None:
+        """Record what a line of trials.jsonl already knows.
+
+        Parameters
+        ----------
+        folder : Path
+            Session folder that holds the line.
+        line : dict
+            Line of a trial, from `calibration.journal.line_of`.
+        """
         if folder == self.path:
             mark = mark_of(line["values"])
             self._lines.add((line["phase"], line["site"], line["trial"], mark))
@@ -214,7 +365,20 @@ class Journal:
                 self._known[case["key"], mark] = (folder, case)
 
     def known(self, key: str, values: Mapping[str, float]) -> Score | None:
-        """The score of a catchment at these values, when a trial of the past gave it."""
+        """The score of a catchment at these values, when a trial of the past gave it.
+
+        Parameters
+        ----------
+        key : str
+            Digest of what the score of a catchment depends on.
+        values : Mapping[str, float]
+            Parameter name -> value at which the catchment was played.
+
+        Returns
+        -------
+        Score | None
+            The past score, None when unknown.
+        """
         found = self._known.get((key, mark_of(values)))
         if found is None:
             return None
@@ -238,14 +402,35 @@ class Journal:
         )
 
     def add(self, line: dict) -> None:
-        """Write a trial that ended."""
+        """Write a trial that ended.
+
+        Parameters
+        ----------
+        line : dict
+            Line of a trial, from `calibration.journal.line_of`.
+        """
         with self._lock:
             with (self.path / "trials.jsonl").open("a", encoding="utf-8") as file:
                 file.write(json.dumps(line, allow_nan=False) + "\n")
             self._learn(self.path, line)
 
     def add_series(self, name: str, observed: Mapping[str, Any], score: Score) -> str | None:
-        """Write the simulated values of a trial beside the observed ones, and give the file."""
+        """Write the simulated values of a trial beside the observed ones, and give the file.
+
+        Parameters
+        ----------
+        name : str
+            Name of the Parquet file, without its extension.
+        observed : Mapping[str, Any]
+            Target name -> table of its observations, with `station`, `time` and `observed`.
+        score : Score
+            Score of the trial, from which the simulated values are read.
+
+        Returns
+        -------
+        str | None
+            Path of the file relative to the session folder, None without simulated values.
+        """
         import pandas as pd
 
         if not score.simulated:
@@ -267,22 +452,54 @@ class Journal:
         return file.relative_to(self.path).as_posix()
 
     def write(self, **changes: Any) -> None:
-        """Write session.json with these entries changed."""
+        """Write session.json with these entries changed.
+
+        Parameters
+        ----------
+        **changes : Any
+            Entries of session.json to set.
+        """
         with self._lock:
             self._save(changes)
 
     def keep_run(self, name: str, what: str) -> None:
-        """Add a run to the ones the session kept. Sites searched side by side add theirs."""
+        """Add a run to the ones the session kept. Sites searched side by side add theirs.
+
+        Parameters
+        ----------
+        name : str
+            Name of the run.
+        what : str
+            What the run is.
+        """
         with self._lock:
             self._save({"runs": self.document["runs"] | {name: what}})
 
     def _save(self, changes: Mapping[str, Any]) -> None:
+        """Update the document and write session.json.
+
+        Parameters
+        ----------
+        changes : Mapping[str, Any]
+            Entries of session.json to set.
+        """
         self.document |= changes
         write_document(self.path / "session.json", _plain(self.document), SCHEMA, VERSION)
 
 
 def _plain(value: Any) -> Any:
-    """A value as strict JSON writes it: an infinite or an undefined number is null."""
+    """A value as strict JSON writes it: an infinite or an undefined number is null.
+
+    Parameters
+    ----------
+    value : Any
+        Any value of a session document.
+
+    Returns
+    -------
+    Any
+        The value with mappings and sequences rebuilt, non-finite numbers as None.
+    """
     if isinstance(value, Mapping):
         return {str(k): _plain(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -307,7 +524,38 @@ def line_of(
     known: bool = False,
     why: str | None = None,
 ) -> dict:
-    """The line of a trial in the journal. `why` says what a solve that is no trial is for."""
+    """The line of a trial in the journal. `why` says what a solve that is no trial is for.
+
+    Parameters
+    ----------
+    phase : str
+        Name of the phase.
+    site : str | None
+        Name of the site, None when the trial is on no single site.
+    trial : int | None
+        Number of the trial, None for a solve that is no trial. Set in
+        `pipeline.search.Trials._write`.
+    values : Mapping[str, float]
+        Parameter name -> value of the trial.
+    score : Score | None
+        Score of the trial, None when it has none.
+    cases : Mapping[str, dict]
+        Catchment name -> its line, from `calibration.journal.case_line`.
+    error : str | None, optional
+        Why the trial has no score. Set in `pipeline.search.Trials._write` or
+        `pipeline.search._solved`.
+    seconds : float, optional
+        Duration of the trial, in s. From `Trial.seconds` or set in `pipeline.search._solved`.
+    known : bool, optional
+        True when the score was there already and nothing was solved. From `Trial.known`.
+    why : str | None, optional
+        What a solve that is no trial is for.
+
+    Returns
+    -------
+    dict
+        The line, as plain JSON values.
+    """
     return _plain(
         {
             "trial": trial,
@@ -335,7 +583,30 @@ def case_line(
     series: str | None = None,
     error: str | None = None,
 ) -> dict:
-    """What a line says of one catchment. `values` are the ones of this catchment."""
+    """What a line says of one catchment. `values` are the ones of this catchment.
+
+    Parameters
+    ----------
+    key : str
+        Digest of what the score of the catchment depends on.
+    values : Mapping[str, float]
+        Parameter name -> value of this catchment. From `Shared.on` or set in
+        `pipeline.search.Trials._write`.
+    score : Score | None
+        Score of the catchment, None when it has none. Set in `pipeline.search.Trials._write` or
+        `pipeline.search._solved`.
+    changes : Mapping[str, float] | None, optional
+        Other values applied to the catchment, None when there are none.
+    series : str | None, optional
+        File of the series, from `calibration.journal.Journal.add_series`.
+    error : str | None, optional
+        Why there is no score. Set in `pipeline.search.Trials._write` or `pipeline.search._solved`.
+
+    Returns
+    -------
+    dict
+        The entry of the catchment.
+    """
     return {
         "key": key,
         "values": dict(values),
@@ -355,6 +626,22 @@ def open_journal(root: Path, name: str, asked: str, *, force: bool = False) -> J
 
     `asked` is the digest of the question. A session that did not end with the same question goes on
     in its folder. `force` starts a new one, which solves every point again.
+
+    Parameters
+    ----------
+    root : Path
+        Project folder that holds `sessions/`. From `Call.root`.
+    name : str
+        Name of the session, without the version suffix. Set in `pipeline.calibrate.calibrate`.
+    asked : str
+        Digest of the question. From `pipeline.calibrate._asked`.
+    force : bool, optional
+        Start a new session, which solves every point again.
+
+    Returns
+    -------
+    Journal | Session
+        A journal to write in, or the completed session that answers the question.
     """
     # two processes that find the same stopped session would both go on in it
     with file_lock(Path(root) / ".hmp" / "sessions.lock"):
@@ -362,6 +649,29 @@ def open_journal(root: Path, name: str, asked: str, *, force: bool = False) -> J
 
 
 def _opened(root: Path, name: str, asked: str, force: bool) -> Journal | Session:
+    """Find the session to resume or make a new one, under the lock.
+
+    Parameters
+    ----------
+    root : Path
+        Project folder that holds `sessions/`. From `Call.root`.
+    name : str
+        Name of the session, without the version suffix. Set in `pipeline.calibrate.calibrate`.
+    asked : str
+        Digest of the question. From `pipeline.calibrate._asked`.
+    force : bool
+        Start a new session, which solves every point again.
+
+    Returns
+    -------
+    Journal | Session
+        A journal to write in, or the completed session that answers the question.
+
+    Raises
+    ------
+    CalibrationError
+        When the session of this question is running.
+    """
     former = sessions_named(root, name)
     for path in reversed(former):
         document = read_document(path / "session.json", SCHEMA)
@@ -391,11 +701,40 @@ def _opened(root: Path, name: str, asked: str, force: bool) -> Journal | Session
 
 
 def _version(path: Path) -> int:
+    """Read the version number of a session folder, 1 without a suffix.
+
+    Parameters
+    ----------
+    path : Path
+        Folder of a session. Set in `calibration.journal._opened`.
+
+    Returns
+    -------
+    int
+        The number.
+    """
     match = re.search(r"_v(\d+)$", path.name)
     return int(match.group(1)) if match else 1
 
 
 def _claimed(path: Path, document: dict, *, from_nothing: bool = False) -> Journal:
+    """Open a journal and mark its session as running for this process.
+
+    Parameters
+    ----------
+    path : Path
+        Folder of the session. Set in `calibration.journal._opened`.
+    document : dict
+        Entries of the session, `schema` and `version` are dropped. From `io.read_document` or set
+        in `calibration.journal._opened`.
+    from_nothing : bool, optional
+        Read no former point of the other sessions.
+
+    Returns
+    -------
+    Journal
+        The journal.
+    """
     kept = {k: v for k, v in document.items() if k not in ("schema", "version")}
     journal = Journal(path, kept, from_nothing=from_nothing)
     journal.write(

@@ -42,21 +42,62 @@ ORIGIN_STEP_M = 1000.0
 
 @dataclass(frozen=True)
 class LocalFrame:
-    """A translation of the world frame: `local = world - origin`, lengths in metres."""
+    """A translation of the world frame: `local = world - origin`, lengths in metres.
+
+    Parameters
+    ----------
+    origin : tuple[float, float]
+        World coordinates (x, y) of the local origin, in m, from `mesh.voronoi_lines.local_frame`.
+    """
 
     origin: tuple[float, float]
 
     def to_local(self, value: np.ndarray | object) -> np.ndarray | object:
-        """Points ``(n, 2)`` or a shapely geometry, moved to the local frame."""
+        """Points ``(n, 2)`` or a shapely geometry, moved to the local frame.
+
+        Parameters
+        ----------
+        value : np.ndarray | object
+            Points (n, 2) in world coordinates, in m, or a shapely geometry.
+
+        Returns
+        -------
+        np.ndarray | object
+            Same points or geometry in the local frame.
+        """
         return self._shift(value, -np.asarray(self.origin, dtype=np.float64))
 
     def to_world(self, value: np.ndarray | object) -> np.ndarray | object:
-        """Points ``(n, 2)`` or a shapely geometry, moved back to the world frame."""
+        """Points ``(n, 2)`` or a shapely geometry, moved back to the world frame.
+
+        Parameters
+        ----------
+        value : np.ndarray | object
+            Points (n, 2) in local coordinates, in m, or a shapely geometry.
+
+        Returns
+        -------
+        np.ndarray | object
+            Same points or geometry in the world frame.
+        """
         return self._shift(value, np.asarray(self.origin, dtype=np.float64))
 
     @staticmethod
     def _shift(value, delta: np.ndarray):
-        """`value` moved by `delta`, as an array or through shapely."""
+        """`value` moved by `delta`, as an array or through shapely.
+
+        Parameters
+        ----------
+        value : np.ndarray | object
+            Points (n, 2), in m, or a shapely geometry.
+        delta : np.ndarray
+            Translation (x, y) added to every point, in m, plus or minus `LocalFrame.origin`.
+
+        Returns
+        -------
+        np.ndarray | object
+            Shifted array or geometry.
+        """
         import shapely
 
         if isinstance(value, np.ndarray):
@@ -65,7 +106,18 @@ class LocalFrame:
 
 
 def local_frame(domain: object) -> LocalFrame:
-    """The frame centred on the multiple of 1 km nearest the centre of the domain box."""
+    """The frame centred on the multiple of 1 km nearest the centre of the domain box.
+
+    Parameters
+    ----------
+    domain : object
+        Domain polygon in world coordinates, from `MeshPlan.domain`.
+
+    Returns
+    -------
+    LocalFrame
+        Frame whose origin is a multiple of 1 km on each axis.
+    """
     xmin, ymin, xmax, ymax = domain.bounds
     x = round(0.5 * (xmin + xmax) / ORIGIN_STEP_M) * ORIGIN_STEP_M
     y = round(0.5 * (ymin + ymax) / ORIGIN_STEP_M) * ORIGIN_STEP_M
@@ -76,18 +128,46 @@ class SizeSampler:
     """The target cell size ``h(x)`` [m] at local points, bilinear on the size field grid."""
 
     def __init__(self, field: SizeField, frame: LocalFrame) -> None:
-        """The sampler of a size `field` on the grid, read in the world `frame`."""
+        """The sampler of a size `field` on the grid, read in the world `frame`.
+
+        Parameters
+        ----------
+        field : SizeField
+            Target cell size in m on the raster grid, from `mesh.plan.plan`, or uniform at
+            `nominal_size` when the plan has no size field.
+        frame : LocalFrame
+            Local frame of the points to sample, from `mesh.voronoi_lines.local_frame`.
+        """
         self.field = field
         self.frame = frame
         self.h_min = float(field.values.min())
         self.h_max = float(field.values.max())
 
     def __call__(self, xy: np.ndarray) -> np.ndarray:
-        """The size ``h`` [m] at each local point ``xy`` ``(n, 2)``."""
+        """The size ``h`` [m] at each local point ``xy`` ``(n, 2)``.
+
+        Parameters
+        ----------
+        xy : np.ndarray
+            Points (n, 2) in local coordinates, in m.
+
+        Returns
+        -------
+        np.ndarray
+            Target cell size at each point, (n,), in m.
+        """
         return sample(self.field, self.frame.to_world(np.reshape(xy, (-1, 2))))
 
     def pixel_centres(self) -> tuple[np.ndarray, float]:
-        """Local centres of the field pixels, row 0 north, and one pixel area [m^2]."""
+        """Local centres of the field pixels, row 0 north, and one pixel area [m^2].
+
+        Returns
+        -------
+        centres : np.ndarray
+            Pixel centres (nrow * ncol, 2) in local coordinates, in m, row by row from the north.
+        area : float
+            Area of one pixel, in m2.
+        """
         grid = self.field.grid
         x = grid.xmin + (np.arange(grid.ncol) + 0.5) * grid.dx
         y = grid.ymax - (np.arange(grid.nrow) + 0.5) * grid.dy
@@ -102,7 +182,23 @@ FACE_PRIORITY = ("lakes", "barriers", "geology", "watershed_boundary")
 
 
 def family_sort_key(spec: LineFamily) -> tuple[int, int, str]:
-    """Cell families first, by name; face families by priority, then by name."""
+    """Cell families first, by name; face families by priority, then by name.
+
+    Parameters
+    ----------
+    spec : LineFamily
+        Line family of the mesh plan, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    group : int
+        0 for a cell family, 1 for a face family.
+    priority : int
+        Rank of a face family in `FACE_PRIORITY`, its length when the name is not listed, 0 for a
+        cell family.
+    name : str
+        Family name, empty for a family listed in `FACE_PRIORITY` among the face families.
+    """
     if spec.intent == "cell":
         return (0, 0, spec.name)
     if spec.name in FACE_PRIORITY:
@@ -114,10 +210,22 @@ def family_sort_key(spec: LineFamily) -> tuple[int, int, str]:
 class CanonicalLine:
     """One canonical line of the request, in the local frame.
 
-    `line_id` is its rank in `ConstraintState.lines` and the id the segments and
-    seeds refer to; `family` indexes `ConstraintState.family_names`;
-    `zone_left`/`zone_right` are the zone ids on each side of the line, -1 when
-    the line carries no zone; `source` is the line as read, before canonicalisation.
+    Parameters
+    ----------
+    line_id : int
+        Rank of the line in `ConstraintState.lines`, the id that segments and seeds refer to.
+    family : int
+        Index of the line family in `ConstraintState.family_names`.
+    coords : np.ndarray
+        Points (n, 2) of the line in the local frame, in m.
+    closed : bool
+        True when the line is a ring.
+    zone_left : int
+        Zone id on the left side of the line, -1 when the line carries no zone.
+    zone_right : int
+        Zone id on the right side of the line, -1 when the line carries no zone.
+    source : np.ndarray, optional
+        Line as read, before canonicalisation, (n, 2). A copy of `coords` when none is given.
     """
 
     line_id: int
@@ -136,7 +244,17 @@ class CanonicalLine:
 
 @dataclass(frozen=True)
 class SharedStretch:
-    """A stretch of a face line of family ``family`` that runs on the line ``owner_line_id``."""
+    """A stretch of a face line of family ``family`` that runs on the line ``owner_line_id``.
+
+    Parameters
+    ----------
+    family : int
+        Index of the face family in `ConstraintState.family_names`.
+    owner_line_id : int
+        Id of the earlier canonical line the stretch runs on.
+    coords : np.ndarray
+        Points (n, 2) of the stretch in the local frame, in m.
+    """
 
     family: int
     owner_line_id: int
@@ -144,7 +262,18 @@ class SharedStretch:
 
 
 def _key_counts(arrays: list[np.ndarray]) -> dict[int, int]:
-    """How many times each vertex key occurs over the arrays."""
+    """How many times each vertex key occurs over the arrays.
+
+    Parameters
+    ----------
+    arrays : list[np.ndarray]
+        Vertex keys of each line, from `grid.vertex_keys`.
+
+    Returns
+    -------
+    dict[int, int]
+        Number of occurrences of each key.
+    """
     if not arrays:
         return {}
     values, counts = np.unique(np.concatenate(arrays), return_counts=True)
@@ -152,7 +281,18 @@ def _key_counts(arrays: list[np.ndarray]) -> dict[int, int]:
 
 
 def _line_key(coords: np.ndarray) -> tuple[float, ...]:
-    """The sort key of a line: its two ends and its length first, then its coordinates."""
+    """The sort key of a line: its two ends and its length first, then its coordinates.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Points (n, 2) of the line, in m. Set in `mesh.voronoi_lines.canonical_lines`.
+
+    Returns
+    -------
+    tuple[float, ...]
+        Both ends and the length rounded to 6 decimals, followed by every coordinate.
+    """
     length = float(np.hypot(*np.diff(coords, axis=0).T).sum())
     head = np.round([*coords[0], *coords[-1], length], 6).tolist()
     return (*head, *coords.ravel().tolist())
@@ -162,6 +302,21 @@ def _clip_line_to_domain(line: object, domain: object, step: float) -> list:
     """Return the in-domain LineString pieces of `line`, preserving its original orientation.
 
     `step` is the share of the line followed to compare the direction of a piece.
+
+    Parameters
+    ----------
+    line : object
+        LineString to clip, one line of a `LineFamily`. Set in
+        `mesh.voronoi_lines.clip_families_to_domain`.
+    domain : object
+        Domain polygon in the same frame as `line`. From `MeshPlan.domain`.
+    step : float
+        Share of the line length followed to compare the direction of a piece, from `[mesh.lines]`.
+
+    Returns
+    -------
+    list
+        Pieces ordered by their position along `line`.
     """
     import shapely
     from shapely.geometry import LineString
@@ -187,7 +342,25 @@ def _clip_line_to_domain(line: object, domain: object, step: float) -> list:
 
 
 def _first_cut_place(line: object, removed: object, domain: object) -> tuple[float, float]:
-    """The first place (x, y) [m] along `line` where the domain boundary cuts it."""
+    """The first place (x, y) [m] along `line` where the domain boundary cuts it.
+
+    Parameters
+    ----------
+    line : object
+        LineString that was cut. Set in `mesh.voronoi_lines.clip_families_to_domain`.
+    removed : object
+        Part of `line` outside the buffered domain. Set in
+        `mesh.voronoi_lines.clip_families_to_domain`.
+    domain : object
+        Domain polygon in the same frame as `line`. From `MeshPlan.domain`.
+
+    Returns
+    -------
+    x : float
+        Coordinate x of the first cut along `line`, in m.
+    y : float
+        Coordinate y of the first cut along `line`, in m.
+    """
     import shapely
 
     best = math.inf
@@ -205,7 +378,9 @@ def clip_families_to_domain(
     boundary_tol: float,
     numbers: LineNumbers = LineNumbers(),
 ) -> tuple[LineFamily, ...]:
-    """Clip every line of `families` that extends outside `domain`, preserving orientation and zones.
+    """Clip every line that extends outside the domain.
+
+    The clip preserves the orientation and the zones of the lines.
 
     A line covered by `domain` buffered by `boundary_tol` is kept whole: a line within the
     tolerance outside the domain, a DEM stream cut on the catchment ring, stays one line,
@@ -213,6 +388,28 @@ def clip_families_to_domain(
     longer than `cut_warning` of the line warns (`UserWarning`) with its share and its
     first place. A family that has lines and keeps none after the clip is refused (E301)
     with the place: check the CRS and the outline. This is the only clip of the build.
+
+    Parameters
+    ----------
+    families : Sequence[LineFamily]
+        Line families in world coordinates, from `MeshPlan.lines`.
+    domain : object
+        Domain polygon in world coordinates, from `MeshPlan.domain`.
+    boundary_tol : float
+        Distance outside the domain within which a line is kept whole, in m, `outline` of
+        `[mesh.voronoi]` times the domain extent. Set in `mesh.voronoi._prepared`.
+    numbers : LineNumbers, optional
+        Numbers of `[mesh.lines]`. From `MeshOptions.lines`.
+
+    Returns
+    -------
+    tuple[LineFamily, ...]
+        Clipped families with their zones. A family that had no line is omitted.
+
+    Raises
+    ------
+    MeshError
+        When every line of a family lies outside the domain (E301).
     """
     import shapely
 
@@ -276,6 +473,33 @@ def canonical_lines(
     once in the world frame (`clip_families_to_domain`), this step does not clip again.
     Returns the canonical lines, the stretches of face lines that run on an earlier
     line, and a note per family that lost length along the domain boundary.
+
+    Parameters
+    ----------
+    specs : Sequence[LineFamily]
+        Line families in world coordinates, sorted in priority order by
+        `mesh.voronoi_lines.family_sort_key`. Set in `mesh.voronoi_constraints.place_constraints`.
+    frame : LocalFrame
+        Local frame, from `mesh.voronoi_lines.local_frame`.
+    domain : object
+        Domain polygon in the local frame. Set in `mesh.voronoi_constraints.place_constraints`.
+    boundary_tol : float
+        Distance under which a face segment lies on the domain boundary, in m, `outline` of
+        `[mesh.voronoi]` times the domain extent. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    zone_names : tuple[str, ...]
+        Zone names, whose index is the zone id, from `mesh.families.zone_names`.
+    merge : float, optional
+        Distance under which two vertices are one, in m, from `[mesh.touch]`.
+
+    Returns
+    -------
+    lines : list[CanonicalLine]
+        Canonical lines in the local frame.
+    shared : list[SharedStretch]
+        Stretches of face lines that run on an earlier line.
+    notes : tuple[str, ...]
+        One note per family that lost length along the domain boundary.
     """
     import shapely
 
@@ -323,7 +547,20 @@ def canonical_lines(
 
 
 def _segment_keys(coords: np.ndarray, merge: float) -> list[tuple[int, int]]:
-    """The unordered vertex-key pair of each segment of a line."""
+    """The unordered vertex-key pair of each segment of a line.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Points (n, 2) of the line, in m. Set in `mesh.voronoi_lines.canonical_lines`.
+    merge : float
+        Distance under which two vertices are one, in m. From `TouchNumbers.vertex_merge`.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        One sorted pair of vertex keys per segment.
+    """
     keys = vertex_keys(coords, merge).tolist()
     return [(min(a, b), max(a, b)) for a, b in zip(keys[:-1], keys[1:], strict=True)]
 
@@ -331,7 +568,20 @@ def _segment_keys(coords: np.ndarray, merge: float) -> list[tuple[int, int]]:
 def _claim_segments(
     segment_owner: dict[tuple[int, int], int], coords: np.ndarray, line_id: int, merge: float
 ) -> None:
-    """Give each segment of `coords` to `line_id` unless another line claimed it first."""
+    """Give each segment of `coords` to `line_id` unless another line claimed it first.
+
+    Parameters
+    ----------
+    segment_owner : dict[tuple[int, int], int]
+        Owning line id of each segment, keyed by its vertex keys, updated in place. Set in
+        `mesh.voronoi_lines.canonical_lines`.
+    coords : np.ndarray
+        Points (n, 2) of the line, in m. Set in `mesh.voronoi_lines.canonical_lines`.
+    line_id : int
+        Rank of the line in the canonical lines. Set in `mesh.voronoi_lines.canonical_lines`.
+    merge : float
+        Distance under which two vertices are one, in m. From `TouchNumbers.vertex_merge`.
+    """
     for pair in _segment_keys(coords, merge):
         segment_owner.setdefault(pair, line_id)
 
@@ -339,7 +589,25 @@ def _claim_segments(
 def _own_runs(
     coords: np.ndarray, closed: bool, segment_owner: dict[tuple[int, int], int], merge: float
 ) -> list[tuple[int, np.ndarray, bool]]:
-    """Split a line into the runs that follow segments already claimed, with their owner."""
+    """Split a line into the runs that follow segments already claimed, with their owner.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Points (n, 2) of the line, in m. Set in `mesh.voronoi_lines.canonical_lines`.
+    closed : bool
+        True when the line is a ring. Set in `mesh.voronoi_lines.canonical_lines`.
+    segment_owner : dict[tuple[int, int], int]
+        Owning line id of each segment, keyed by its vertex keys. Set in
+        `mesh.voronoi_lines.canonical_lines`.
+    merge : float
+        Distance under which two vertices are one, in m. From `TouchNumbers.vertex_merge`.
+
+    Returns
+    -------
+    list[tuple[int, np.ndarray, bool]]
+        One (owner id, points, closed) per run, owner id -1 for segments not yet claimed.
+    """
     owner_id = np.asarray(
         [segment_owner.get(pair, -1) for pair in _segment_keys(coords, merge)], dtype=np.int64
     )
@@ -362,7 +630,27 @@ def _own_runs(
 
 
 def _off_boundary(coords: np.ndarray, closed: bool, boundary: object, boundary_tol: float):
-    """Cut a face line at the domain boundary; returns the pieces and the removed length [m]."""
+    """Cut a face line at the domain boundary; returns the pieces and the removed length [m].
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Points (n, 2) of the face line in the local frame, in m. Set in
+        `mesh.voronoi_lines.canonical_lines`.
+    closed : bool
+        True when the line is a ring. Set in `mesh.voronoi_lines.canonical_lines`.
+    boundary : object
+        Boundary of the domain polygon in the local frame. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    boundary_tol : float
+        Distance to the boundary under which a segment is removed, in m. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    tuple
+        List of (points, closed) pieces and the removed length in m.
+    """
     import shapely
 
     start, stop = coords[:-1], coords[1:]
@@ -442,7 +730,30 @@ class SeedTable:
         key: tuple,
         vertex: np.ndarray | int = -1,
     ) -> np.ndarray:
-        """Append seeds, return their ids; `key` is the 4-column canonical sort key."""
+        """Append seeds, return their ids; `key` is the 4-column canonical sort key.
+
+        Parameters
+        ----------
+        xy : np.ndarray
+            Positions (n, 2) of the new seeds in the local frame, in m.
+        role : SeedRole
+            Role shared by these seeds.
+        size : np.ndarray
+            Local cell size at each seed, (n,), in m.
+        line : np.ndarray | int
+            Line id of each seed, -1 for boundary ring seeds.
+        family : np.ndarray | int
+            Family id of each seed.
+        key : tuple
+            Four columns of the canonical sort key, whose lexical order gives the cell ids.
+        vertex : np.ndarray | int, optional
+            Vertex id of free-end and end-of-line seeds, else -1.
+
+        Returns
+        -------
+        np.ndarray
+            Ids of the new seeds, (n,).
+        """
         points = np.asarray(xy, dtype=float).reshape(-1, 2)
         n = len(points)
         first = len(self.xy)
@@ -462,7 +773,18 @@ class SeedTable:
         return np.arange(first, first + n, dtype=np.int64)
 
     def resolved(self, ids: np.ndarray) -> np.ndarray:
-        """Follow the replacements of dropped chain seeds to the seed that took their cell."""
+        """Follow the replacements of dropped chain seeds to the seed that took their cell.
+
+        Parameters
+        ----------
+        ids : np.ndarray
+            Seed ids, from `SeedTable.add`.
+
+        Returns
+        -------
+        np.ndarray
+            Id of the seed that now holds the cell of each input seed.
+        """
         out = np.asarray(ids, dtype=np.int64)
         while True:
             nxt = self.successor[out]
@@ -473,7 +795,17 @@ class SeedTable:
 
 @dataclass
 class RiverChain:
-    """The seeds of one cell line: `ids` in line order, `own` True where the seed is a vertex of the line."""
+    """The seeds of one cell line.
+
+    Parameters
+    ----------
+    line : CanonicalLine
+        Cell line the seeds follow.
+    ids : np.ndarray
+        Seed ids in line order.
+    own : np.ndarray
+        True where the seed is a vertex of the line.
+    """
 
     line: CanonicalLine
     ids: np.ndarray
@@ -484,10 +816,26 @@ class RiverChain:
 class RiverCrossing:
     """A river through a face line: the chain, the river seed, the segment opened across it.
 
-    `end_keys` are the vertex keys of the two new ends of the opened segment;
-    `segment` is the face segment that carries the crossing (-1 until joined);
-    `before_ids`/`before_own` keep the chain before the join so it can be undone;
-    `absorbed` are the chain seeds the crossing replaced.
+    Parameters
+    ----------
+    chain : int
+        Index of the river chain in `ConstraintState.chains`.
+    seed : int
+        Id of the river seed at the crossing.
+    upstream_left : bool
+        True when the upstream side lies on the left of the face line direction.
+    end_keys : tuple[int, int]
+        Vertex keys of the two new ends of the opened segment.
+    segment : int, optional
+        Face segment that carries the crossing, -1 until joined.
+    active : bool, optional
+        True once the pair of the segment is in the chain.
+    before_ids : np.ndarray, optional
+        Seed ids of the chain before the join, to undo it.
+    before_own : np.ndarray, optional
+        Own flags of the chain before the join, to undo it.
+    absorbed : np.ndarray, optional
+        Chain seeds that the crossing replaced.
     """
 
     chain: int
@@ -505,27 +853,66 @@ class RiverCrossing:
 class ConstraintState:
     """The working state of the constraint stage, all in the local frame, lengths in metres.
 
-    `domain`: the domain polygon. `boundary_tol`: absolute tolerance [m] for
-    "on the domain boundary" (`outline` of `[mesh.voronoi]` times the domain extent).
-    `merge`: the distance [m] under which two vertices are one. `pairs` and
-    `line_numbers`: the numbers of `[mesh.mirror_pairs]` and `[mesh.lines]`.
-    `h`: the `SizeSampler`. `family_names`: family name per family id.
-    `cover`: the domain buffered by `boundary_tol`, for the chord tests.
-    `lines`: the canonical lines. `seeds`: the `SeedTable`. `chains`: the river chains.
-    `vertices` ``(n, 2)``: the face-line vertices. `radius` ``(n,)``: the radius
-    ``R_v`` of each vertex [m]. `vertex_intact` ``(n,)``: false once a seed at the
-    vertex was removed. `segment_nodes` ``(m, 2)``: the two vertex ids of each
-    face segment. `segment_line`, `segment_index`, `segment_family` ``(m,)``:
-    the line, the position in the line and the family of each segment.
-    `segment_length` ``(m,)`` [m]. `segment_conformal` ``(m,)``: false once the
-    segment lost its mirror pair. `segment_seeds` ``(m, 2)``: the seed ids of
-    the pair of each segment, side 0 left of the segment direction, -1 when none.
-    `crossings`: the river crossings. `boundary_end_vertices`: the free line ends
-    that lie on the domain boundary. `shared`: the shared stretches;
-    `shared_segment` ``(k,)``, `shared_family` ``(k,)``, `shared_reversed` ``(k,)``:
-    the segments of the shared stretches, their family, and whether the stretch
-    runs against the segment direction. `ring_areas`:
-    cache of the closed-line polygons by line id.
+    Parameters
+    ----------
+    domain : object
+        Domain polygon.
+    boundary_tol : float
+        Absolute tolerance in m to be on the domain boundary, `outline` of `[mesh.voronoi]` times
+        the domain extent.
+    h : SizeSampler
+        Target cell size sampler.
+    family_names : tuple[str, ...]
+        Family name of each family id.
+    merge : float, optional
+        Distance in m under which two vertices are one, from `[mesh.touch]`.
+    pairs : PairNumbers
+        Numbers of `[mesh.mirror_pairs]`.
+    line_numbers : LineNumbers
+        Numbers of `[mesh.lines]`.
+    cover : object
+        Domain buffered by `boundary_tol`, for the chord tests.
+    lines : list[CanonicalLine], optional
+        Canonical lines.
+    seeds : SeedTable, optional
+        Table of the constraint seeds.
+    chains : list[RiverChain], optional
+        River chains.
+    vertices : np.ndarray, optional
+        Face line vertices, (n, 2), in m.
+    radius : np.ndarray, optional
+        Radius R_v of each vertex, (n,), in m.
+    vertex_intact : np.ndarray, optional
+        False once a seed at the vertex was removed, (n,).
+    segment_nodes : np.ndarray, optional
+        Two vertex ids of each face segment, (m, 2).
+    segment_line : np.ndarray, optional
+        Line of each segment, (m,).
+    segment_index : np.ndarray, optional
+        Position of each segment in its line, (m,).
+    segment_family : np.ndarray, optional
+        Family of each segment, (m,).
+    segment_length : np.ndarray, optional
+        Length of each segment, (m,), in m.
+    segment_conformal : np.ndarray, optional
+        False once the segment lost its mirror pair, (m,).
+    segment_seeds : np.ndarray, optional
+        Seed ids of the pair of each segment, (m, 2), side 0 left of the segment direction, -1 when
+        none.
+    crossings : list[RiverCrossing], optional
+        River crossings.
+    boundary_end_vertices : list[int], optional
+        Free line ends that lie on the domain boundary.
+    shared : list[SharedStretch], optional
+        Shared stretches.
+    shared_segment : np.ndarray, optional
+        Segments of the shared stretches, (k,).
+    shared_family : np.ndarray, optional
+        Family of each shared segment, (k,).
+    shared_reversed : np.ndarray, optional
+        True where the stretch runs against the segment direction, (k,).
+    ring_areas : dict[int, object], optional
+        Cache of the closed line polygons by line id.
     """
 
     domain: object
@@ -565,22 +952,67 @@ class ConstraintState:
         shapely.prepare(self.cover)
 
     def incident(self, vertex: int) -> np.ndarray:
-        """The segments of one face vertex."""
+        """The segments of one face vertex.
+
+        Parameters
+        ----------
+        vertex : int
+            Id of a face vertex, its index in the vertex array.
+
+        Returns
+        -------
+        np.ndarray
+            Ids of the segments that touch the vertex.
+        """
         return np.flatnonzero(
             (self.segment_nodes[:, 0] == vertex) | (self.segment_nodes[:, 1] == vertex)
         )
 
     def degree(self) -> np.ndarray:
-        """Number of face segments at each face vertex."""
+        """Number of face segments at each face vertex.
+
+        Returns
+        -------
+        np.ndarray
+            Number of segments of each vertex, (n,).
+        """
         return np.bincount(self.segment_nodes.ravel(), minlength=len(self.vertices))
 
     def crossing_of(self, segment: int) -> RiverCrossing | None:
-        """The active crossing a face segment carries, if any."""
+        """The active crossing a face segment carries, if any.
+
+        Parameters
+        ----------
+        segment : int
+            Id of a face segment, its index in the segment arrays.
+
+        Returns
+        -------
+        RiverCrossing | None
+            Active crossing on the segment, None when there is none.
+        """
         return next((c for c in self.crossings if c.active and c.segment == segment), None)
 
 
 def chords_inside_domain(state: ConstraintState, start: np.ndarray, stop: np.ndarray) -> np.ndarray:
-    """Whether each chord ``start[i] -> stop[i]`` lies in the domain."""
+    """Whether each chord ``start[i] -> stop[i]`` lies in the domain.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    start : np.ndarray
+        Start points (n, 2) of the chords in the local frame, in m. From `ConstraintState.seeds`.
+    stop : np.ndarray
+        End points (n, 2) of the chords in the local frame, in m. From `ConstraintState.seeds`.
+
+    Returns
+    -------
+    np.ndarray
+        One flag per chord, (n,), tested against the domain buffered by `boundary_tol`.
+    """
     import shapely
 
     chords = shapely.linestrings(np.stack([start, stop], axis=1))
@@ -588,7 +1020,17 @@ def chords_inside_domain(state: ConstraintState, start: np.ndarray, stop: np.nda
 
 
 def remap_chain(state: ConstraintState, chain: RiverChain) -> None:
-    """Map the chain on the seeds that hold its cells, without removed seeds or repeats."""
+    """Map the chain on the seeds that hold its cells, without removed seeds or repeats.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    chain : RiverChain
+        River chain updated in place.
+    """
     resolved = state.seeds.resolved(chain.ids)
     own = chain.own & (resolved == chain.ids)
     alive = state.seeds.alive[resolved]
@@ -598,17 +1040,52 @@ def remap_chain(state: ConstraintState, chain: RiverChain) -> None:
 
 
 def unit_vector(vector: np.ndarray) -> np.ndarray:
-    """The vector over its length."""
+    """The vector over its length.
+
+    Parameters
+    ----------
+    vector : np.ndarray
+        Plane vector (x, y), not zero. Set in `mesh.voronoi_constraints._end_neighbours` or
+        `mesh.voronoi_lines._open_crossing`.
+
+    Returns
+    -------
+    np.ndarray
+        Vector of length 1 with the same direction.
+    """
     return vector / np.hypot(*vector)
 
 
 def cross_product_z(a: np.ndarray, b: np.ndarray) -> float:
-    """z of the cross product of two plane vectors."""
+    """z of the cross product of two plane vectors.
+
+    Parameters
+    ----------
+    a : np.ndarray
+        First plane vector (x, y).
+    b : np.ndarray
+        Second plane vector (x, y).
+
+    Returns
+    -------
+    float
+        Value a_x b_y - a_y b_x, positive when `b` lies counterclockwise from `a`.
+    """
     return float(a[0] * b[1] - a[1] * b[0])
 
 
 def _undo_crossing(state: ConstraintState, crossing: RiverCrossing) -> None:
-    """Put a crossing back: the chain and the seeds it absorbed return."""
+    """Put a crossing back: the chain and the seeds it absorbed return.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    crossing : RiverCrossing
+        Active crossing, set inactive in place. From `ConstraintState.crossing_of`.
+    """
     chain = state.chains[crossing.chain]
     chain.ids, chain.own = crossing.before_ids, crossing.before_own
     state.seeds.alive[crossing.absorbed] = True
@@ -616,7 +1093,22 @@ def _undo_crossing(state: ConstraintState, crossing: RiverCrossing) -> None:
 
 
 def drop_segment_pair(state: ConstraintState, segment: int) -> bool:
-    """A segment loses its pair (a shared sector seed stays for its other segment)."""
+    """A segment loses its pair (a shared sector seed stays for its other segment).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    segment : int
+        Id of a face segment, its index in the segment arrays.
+
+    Returns
+    -------
+    bool
+        True when the state changed.
+    """
     crossing = state.crossing_of(segment)
     if crossing is not None:
         _undo_crossing(state, crossing)
@@ -634,7 +1126,24 @@ def drop_segment_pair(state: ConstraintState, segment: int) -> bool:
 
 
 def remove_seed(state: ConstraintState, seed: int, winner: int) -> bool:
-    """Remove one constraint seed after a conflict; a chain seed hands its cell to `winner`."""
+    """Remove one constraint seed after a conflict; a chain seed hands its cell to `winner`.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    seed : int
+        Id of the seed to remove.
+    winner : int
+        Id of the seed that takes the cell of a chain or boundary seed, -1 for none.
+
+    Returns
+    -------
+    bool
+        True when the state changed. A mirror seed removes the pairs of its segments.
+    """
     seeds = state.seeds
     role = SeedRole(int(seeds.role[seed]))
     if role is SeedRole.MIRROR:
@@ -650,7 +1159,20 @@ def remove_seed(state: ConstraintState, seed: int, winner: int) -> bool:
 
 
 def conformal_vertices(state: ConstraintState) -> np.ndarray:
-    """Face vertices whose segments all keep their pair and whose circle is complete."""
+    """Face vertices whose segments all keep their pair and whose circle is complete.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    np.ndarray
+        Ids of these face vertices.
+    """
     if not len(state.segment_nodes):
         return np.empty(0, dtype=np.int64)
     broken = np.zeros(len(state.vertices), dtype=bool)
@@ -661,7 +1183,17 @@ def conformal_vertices(state: ConstraintState) -> np.ndarray:
 
 
 def place_chain_seeds(state: ConstraintState, cell_lines: list[CanonicalLine]) -> None:
-    """Step 2: one seed per node of the cell lines; thalwegs closer than `shared_river` share one."""
+    """Step 2: one seed per node of the cell lines; thalwegs closer than `shared_river` share one.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    cell_lines : list[CanonicalLine]
+        Canonical lines of the `cell` families, from `mesh.voronoi_lines.canonical_lines`.
+    """
     if not cell_lines:
         return
     coords = np.vstack([line.coords for line in cell_lines])
@@ -696,6 +1228,15 @@ def _share_thalwegs(state: ConstraintState, ids: np.ndarray) -> None:
     """Merge the chain seeds that lie closer than `shared_river` of the size, along a domain chord.
 
     The thalweg is one line there, and two lines half a cell apart would cross their cells.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    ids : np.ndarray
+        Contiguous ids of the chain seeds just added, from `SeedTable.add`.
     """
     from scipy.spatial import cKDTree
 
@@ -735,10 +1276,20 @@ def _share_thalwegs(state: ConstraintState, ids: np.ndarray) -> None:
 
 @dataclass
 class _FaceLine:
-    """A face line being edited by a river crossing: its vertices (no closing repeat) and which are fixed.
+    """A face line being edited by a river crossing.
 
     `fixed` marks the vertices a crossing cannot absorb: shared with another
     line, on a river, on the domain boundary, or an end of an open line.
+
+    Parameters
+    ----------
+    line : CanonicalLine
+        Canonical face line being edited.
+    points : list[np.ndarray]
+        Vertices of the line, without the closing repeat.
+    fixed : list[bool]
+        True for a vertex a crossing cannot absorb, shared with another line, on a river, on the
+        domain boundary or end of an open line.
     """
 
     line: CanonicalLine
@@ -756,6 +1307,21 @@ def open_river_crossings(
     local size apart, at `x ± 0.5 h t̂` with `t̂` the mean unit tangent of the
     line at the node, so the river crosses the line through a face segment of
     its own. Returns the crossings found.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    face_lines : list[CanonicalLine]
+        Canonical lines of the `face` families, from `mesh.voronoi_lines.canonical_lines`. Their
+        `coords` are edited in place.
+
+    Returns
+    -------
+    list[RiverCrossing]
+        Crossings found, not yet joined to their chains.
     """
     import shapely
 
@@ -813,7 +1379,24 @@ def open_river_crossings(
 
 
 def _seed_of(state: ConstraintState, chain: RiverChain, xy: np.ndarray) -> int:
-    """The own chain seed at the vertex key of `xy`, -1 when the chain has none there."""
+    """The own chain seed at the vertex key of `xy`, -1 when the chain has none there.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    chain : RiverChain
+        River chain to search. Set in `mesh.voronoi_lines.open_river_crossings`.
+    xy : np.ndarray
+        Point (x, y) in the local frame, in m. Set in `mesh.voronoi_lines.open_river_crossings`.
+
+    Returns
+    -------
+    int
+        Seed id, or -1.
+    """
     key = int(vertex_keys(xy, state.merge)[0])
     keys = vertex_keys(state.seeds.xy[chain.ids], state.merge)
     match = np.flatnonzero((keys == key) & chain.own)
@@ -823,7 +1406,28 @@ def _seed_of(state: ConstraintState, chain: RiverChain, xy: np.ndarray) -> int:
 def _open_crossing(
     state: ConstraintState, face: _FaceLine, key: int, before: np.ndarray, after: np.ndarray
 ) -> tuple[bool, tuple[int, int]] | None:
-    """Open one crossing in `face`; returns (upstream on the left, the two new vertex keys)."""
+    """Open one crossing in `face`; returns (upstream on the left, the two new vertex keys).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    face : _FaceLine
+        Face line to edit in place. Set in `mesh.voronoi_lines.open_river_crossings`.
+    key : int
+        Vertex key of the river node, from `grid.vertex_keys`.
+    before : np.ndarray
+        River point before the node, (x, y) in m. Set in `mesh.voronoi_lines.open_river_crossings`.
+    after : np.ndarray
+        River point after the node, (x, y) in m. Set in `mesh.voronoi_lines.open_river_crossings`.
+
+    Returns
+    -------
+    tuple[bool, tuple[int, int]] | None
+        Flag and keys of the two new vertices, None when the crossing cannot be opened.
+    """
     import shapely
 
     points = face.points
@@ -887,7 +1491,17 @@ def _open_crossing(
 
 
 def join_crossing_pairs(state: ConstraintState, crossings: list[RiverCrossing]) -> None:
-    """Step 6: put the pair of each crossing segment into its river chain, upstream side first."""
+    """Step 6: put the pair of each crossing segment into its river chain, upstream side first.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    crossings : list[RiverCrossing]
+        Crossings to join, from `mesh.voronoi_lines.open_river_crossings`.
+    """
     if not crossings:
         return
     node_of = {int(k): i for i, k in enumerate(vertex_keys(state.vertices, state.merge).tolist())}
@@ -931,5 +1545,20 @@ def join_crossing_pairs(state: ConstraintState, crossings: list[RiverCrossing]) 
 
 
 def _count_in_chains(state: ConstraintState, seed: int) -> int:
-    """How many chains hold the seed."""
+    """How many chains hold the seed.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, built by
+        `mesh.voronoi_constraints.place_constraints`. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    seed : int
+        Id of a constraint seed. Set in `mesh.voronoi_lines.join_crossing_pairs`.
+
+    Returns
+    -------
+    int
+        Total number of occurrences in all chains.
+    """
     return sum(int(np.count_nonzero(chain.ids == seed)) for chain in state.chains)

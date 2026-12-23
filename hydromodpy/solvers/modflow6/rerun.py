@@ -75,6 +75,26 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
     its values: `sim` keeps its heads, its means and its files on disk, but `spent` marks
     it and a rerun from a spent Sim is refused, because the objects no longer hold the
     values of `sim`.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run whose files and flopy objects are reused.
+    model : Model
+        Model with the changed values.
+    call : Call
+        Bounds and working folder of this run.
+
+    Returns
+    -------
+    Sim | None
+        Sim of the rerun, with its input files written and not yet solved, or None when `solve` has
+        to build.
+
+    Raises
+    ------
+    SolverError
+        When a rerun already took the flopy objects of `sim`.
     """
     native, options = sim.native, sim.options
     if native.get("spent", False):
@@ -135,7 +155,22 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
 
 
 def changed_packages(after: Model, moved: set[str], options: Options) -> dict[str, dict]:
-    """The flopy packages the moved fields reach, with their new data, by package name."""
+    """The flopy packages the moved fields reach, with their new data, by package name.
+
+    Parameters
+    ----------
+    after : Model
+        Model with the new values.
+    moved : set[str]
+        Names of the Model fields that changed. Set in `solvers.modflow6.rerun.rerun`.
+    options : Options
+        Options of the flow solver, from `[solver]`.
+
+    Returns
+    -------
+    dict[str, dict]
+        New data of each package to rewrite, by package name then by flopy argument.
+    """
     packages = {}
     if moved & {"K", "K33", "K22", "angles"}:
         packages["NPF"] = {
@@ -163,6 +198,16 @@ def recharge_form(rates: np.ndarray | None) -> tuple | None:
     `areal_rates` writes only the periods whose values differ from the period before, and
     one number when a period is the same everywhere, so a rerun may rewrite RCHA only when
     this does not change: steady or by period, by cell or uniform.
+
+    Parameters
+    ----------
+    rates : np.ndarray | None
+        Recharge rates of a Model, None without recharge. From `Model.recharge`.
+
+    Returns
+    -------
+    tuple | None
+        Shape, periods that are written and uniform flag of each period, None without recharge.
     """
     if rates is None:
         return None
@@ -179,6 +224,18 @@ def drains_only(before: tuple, after: tuple) -> bool:
 
     Same kinds in the same order, and for each drain the same layers, cells, elevations
     and periods. Any other difference in `boundaries` needs a new build.
+
+    Parameters
+    ----------
+    before : tuple
+        Boundaries of the Model of the earlier run. From `Model.boundaries`.
+    after : tuple
+        Boundaries of the new Model. From `Model.boundaries`.
+
+    Returns
+    -------
+    bool
+        True when only the conductance of the drains differs.
     """
     if len(before) != len(after):
         return False
@@ -202,7 +259,21 @@ def drains_only(before: tuple, after: tuple) -> bool:
 
 
 def same_boundary(a, b) -> bool:
-    """Whether two boundary rows of another kind than a drain are equal, arrays by value."""
+    """Whether two boundary rows of another kind than a drain are equal, arrays by value.
+
+    Parameters
+    ----------
+    a : boundary
+        First boundary row, of a kind other than a drain. Set in
+        `solvers.modflow6.rerun.drains_only`.
+    b : boundary
+        Second boundary row. Set in `solvers.modflow6.rerun.drains_only`.
+
+    Returns
+    -------
+    bool
+        True when both have the same kind and equal fields.
+    """
     if type(a) is not type(b):
         return False
     for f in dataclasses.fields(a):
@@ -221,6 +292,15 @@ def link_run_files(source: Path, folder: Path, skip: frozenset[str]) -> None:
     `skip` names the inputs of the packages rewritten in `folder`, they are written fresh
     there. An output is never linked: MODFLOW 6 truncates it in place, so a link would let
     the new run write into the files of the old one.
+
+    Parameters
+    ----------
+    source : Path
+        Folder of the solved run. From `Sim.folder`.
+    folder : Path
+        Folder of the rerun. From `solvers.work_folder`.
+    skip : frozenset[str]
+        Names of the input files that the rerun writes again. Set in `solvers.modflow6.rerun.rerun`.
     """
     bring(
         (
@@ -239,6 +319,16 @@ def write_package(package, folder: Path, arrays: dict) -> None:
 
     Its file is unlinked first, so a rewritten input can never stay linked to the folder of
     the run it comes from.
+
+    Parameters
+    ----------
+    package : flopy package
+        Package to update and write. From `Sim.native` or set in `solvers.modflow6.rerun.rerun`.
+    folder : Path
+        Folder of the rerun. From `solvers.work_folder`.
+    arrays : dict
+        New data by the name of the package attribute, empty to only write the package. Set in
+        `solvers.modflow6.rerun.rerun`.
     """
     for name, values in arrays.items():
         getattr(package, name).set_data(values)

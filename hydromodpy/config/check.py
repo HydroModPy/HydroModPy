@@ -14,7 +14,24 @@ from hydromodpy.solvers import module_of
 
 
 def refuse_windows(run, transport, initial, solver) -> str | None:
-    """A run cut in windows (`[run] chunk`) is transient, has dates, no transport, and a solver that can start from the state of another run."""
+    """A run cut in windows (`[run] chunk`) is transient, has dates, no transport, and a solver that can start from the state of another run.
+
+    Parameters
+    ----------
+    run : RunOptions
+        The [run] section.
+    transport : Mapping
+        Transport options by label, from the [transport.<name>] tables.
+    initial : InitialOptions
+        The [model.initial] section.
+    solver : Options
+        The [solver] section.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the rule holds.
+    """
     if run.chunk is None:
         return None
     name = "[run] chunk"
@@ -30,7 +47,13 @@ def refuse_windows(run, transport, initial, solver) -> str | None:
 
 
 def rules_between_sections() -> list[Rule]:
-    """The rules on several sections, each with the sections it reads and its sentence."""
+    """The rules on several sections, each with the sections it reads and its sentence.
+
+    Returns
+    -------
+    list[Rule]
+        Rules on several sections of the solvers, the model and the run.
+    """
     found = []
     for sections, rule in (SOLVER_RULES | MODEL_RULES | RULES).values():
         first = (rule.__doc__ or "").split("\n\n")[0]
@@ -40,7 +63,18 @@ def rules_between_sections() -> list[Rule]:
 
 
 def problems(project: BaseModel) -> list[str]:
-    """One sentence per broken rule, empty when the project holds together."""
+    """One sentence per broken rule, empty when the project holds together.
+
+    Parameters
+    ----------
+    project : BaseModel
+        Project to check. Set in `config.load.project_of`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per broken rule.
+    """
     out = []
     # Solver rules first: a trait the solver ignores is named before any pair of sections.
     for sections, rule in (SOLVER_RULES | MODEL_RULES | RULES).values():
@@ -51,7 +85,20 @@ def problems(project: BaseModel) -> list[str]:
 
 
 def _section(project: BaseModel, path: str):
-    """A section by its dotted name, `model.recharge_estimates` for instance."""
+    """A section by its dotted name, `model.recharge_estimates` for instance.
+
+    Parameters
+    ----------
+    project : BaseModel
+        Project to read. Set in `config.load.project_of`.
+    path : str
+        Dotted name of a section. Set in `config.check.problems`.
+
+    Returns
+    -------
+    Any
+        The section.
+    """
     at = project
     for part in path.split("."):
         at = getattr(at, part)
@@ -65,6 +112,22 @@ def check(project: BaseModel) -> BaseModel:
     not after the solve. The rules
     between sections wait when there is a [sites]: the campaign checks the project of each site, once
     the columns of the table are laid over it.
+
+    Parameters
+    ----------
+    project : BaseModel
+        Project to check, placed by `config.schema.ProjectBase.placed`. Set in
+        `config.load.project_of`.
+
+    Returns
+    -------
+    BaseModel
+        The same project.
+
+    Raises
+    ------
+    ConfigError
+        When a rule between sections is broken.
     """
     for request in project.export:
         check_export(request, project.root)
@@ -75,7 +138,18 @@ def check(project: BaseModel) -> BaseModel:
 
 
 def refuse_one_field_for_two(transport) -> str | None:
-    """Two transports of one run have names that stay different in plain letters, since each one names a field."""
+    """Two transports of one run have names that stay different in plain letters, since each one names a field.
+
+    Parameters
+    ----------
+    transport : Mapping
+        Transport options by label, from the [transport.<name>] tables.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the rule holds.
+    """
     seen: dict[str, str] = {}
     for label in transport:
         other = seen.setdefault(solute_slug(label), label)

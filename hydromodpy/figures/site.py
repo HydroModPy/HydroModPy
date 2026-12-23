@@ -63,6 +63,31 @@ def site_map(
     Every map carries the catchment outline, the mapped streams, the stations by kind,
     the outlet and a scale bar, and a small locator of the region when the site was cut
     from a larger DEM (`site.routed`).
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    show : Show, optional
+        What the map shows, "relief", "geology" or "streams".
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+    options : Overview, optional
+        What the figures of the overview show, from `[figures.overview]`.
+
+    Returns
+    -------
+    Figure
+        One map of the site.
+
+    Raises
+    ------
+    DisplayError
+        When the map is unknown or its data is absent.
     """
     if show not in SHOWS:
         raise DisplayError(f"no map {show!r}{nearest(show, SHOWS)}", code="E701")
@@ -85,6 +110,24 @@ def site_card(
 
     The table gets the height its rows need whatever the shape of the domain: beside the map
     when the catchment is as tall as wide, under it when the map is wide.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+    options : Overview, optional
+        What the figures of the overview show, from `[figures.overview]`.
+
+    Returns
+    -------
+    Figure
+        Relief map with the table of numbers of the catchment.
     """
     rows = _card_rows(site, data, options)
     left, bottom, right, top = site.bounds
@@ -99,7 +142,27 @@ def site_card(
 
 
 def _map_on(ax: Axes, site: Site, data: Data, show: str, smallest_unit: float) -> None:
-    """The base layer of `show`, then what every map carries."""
+    """The base layer of `show`, then what every map carries.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map, from `figures.theme.new_figure`.
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    show : str
+        Base layer, "relief", "geology" or "streams".
+    smallest_unit : float
+        Share of the catchment below which a geological unit is grouped into Other, from
+        `[figures.overview]`.
+
+    Raises
+    ------
+    DisplayError
+        When there is no stream or no geology to draw.
+    """
     if show == "relief":
         ramp = colour_map("relief", theme.style_of(ax).ramps)
         drawn = _raster_on(ax, site.dem, site.transform, ramp)
@@ -122,7 +185,17 @@ def _map_on(ax: Axes, site: Site, data: Data, show: str, smallest_unit: float) -
 
 
 def _common_on(ax: Axes, site: Site, data: Data) -> None:
-    """The outline, the mapped streams, the stations by kind, the outlet, the scale bar."""
+    """The outline, the mapped streams, the stations by kind, the outlet, the scale bar.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map, from `figures.theme.new_figure`.
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    """
     style = theme.style_of(ax)
     left, bottom, right, top = site.bounds
     ax.set_xlim(left, right)
@@ -176,7 +249,28 @@ def _common_on(ax: Axes, site: Site, data: Data) -> None:
 def _raster_on(
     ax: Axes, values: np.ndarray, transform: tuple, cmap: Any, *, interpolation: str = "bilinear"
 ) -> Any:
-    """A raster at its own resolution, NaN left in the no-data colour of the map."""
+    """A raster at its own resolution, NaN left in the no-data colour of the map.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.site._card_figure` or `figures.theme.new_figure`.
+    values : np.ndarray
+        Pixels, (rows, columns), NaN where there is no data. From `Site.dem` or set in
+        `figures.site._geology_on`.
+    transform : tuple
+        Affine transform in rasterio order (a, b, c, d, e, f). From `Site.transform` or set in
+        `figures.site._geology_on`.
+    cmap : Any
+        Colour map. From `figures.quantities.colour_map` or set in `figures.site._geology_on`.
+    interpolation : str, optional
+        Interpolation passed to `Axes.imshow`.
+
+    Returns
+    -------
+    Any
+        Image drawn, to which the colour bar is attached.
+    """
     style = theme.style_of(ax)
     a, _, c, _, e, f = transform
     rows, cols = values.shape
@@ -192,7 +286,19 @@ def _raster_on(
 
 
 def _shade_on(ax: Axes, values: np.ndarray, transform: tuple, *, grey: bool = False) -> None:
-    """The hillshade of the DEM, black-and-white over colours or grey on its own."""
+    """The hillshade of the DEM, black-and-white over colours or grey on its own.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.site._card_figure` or `figures.theme.new_figure`.
+    values : np.ndarray
+        Elevations of the DEM, (rows, columns). From `Site.dem`.
+    transform : tuple
+        Affine transform in rasterio order (a, b, c, d, e, f). From `Site.transform`.
+    grey : bool, optional
+        True draws the grey hillshade alone, False black and white over colours.
+    """
     a, _, c, _, e, f = transform
     rows, cols = values.shape
     altitude = np.where(np.isfinite(values), values, np.nan)
@@ -219,7 +325,17 @@ def _shade_on(ax: Axes, values: np.ndarray, transform: tuple, *, grey: bool = Fa
 
 
 def _locator(ax: Axes, site: Site, below: float) -> None:
-    """A small map of the whole DEM the site was cut from, with the site as a rectangle."""
+    """A small map of the whole DEM the site was cut from, with the site as a rectangle.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the site map, from `figures.theme.new_figure`.
+    site : Site
+        Site of the project, no locator is drawn without its `routed` DEM.
+    below : float
+        Share of the DEM under which the site gets a locator, from `[figures.overview]`.
+    """
     style = theme.style_of(ax)
     routed = site.routed
     left, bottom, right, top = site.bounds
@@ -264,6 +380,23 @@ def _geology_on(ax: Axes, site: Site, data: Data, smallest_unit: float) -> None:
     unit that fills the hole of another is not painted over. A raster unit is one colour per
     class whatever their number, the no-data colour for the pixels that hold no class, and
     no interpolation (a bilinear blend of class codes invents classes at the edges).
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map, from `figures.theme.new_figure`.
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    smallest_unit : float
+        Share of the catchment below which a unit of the vector map is grouped into Other, from
+        `[figures.overview]`.
+
+    Raises
+    ------
+    DisplayError
+        When no geology is loaded, or its raster holds no class.
     """
     style = theme.style_of(ax)
     geology = data.get("geology")
@@ -318,7 +451,18 @@ def _geology_on(ax: Axes, site: Site, data: Data, smallest_unit: float) -> None:
 
 
 def _polygon_parts(geometry: Any) -> list[Any]:
-    """The polygons of a geometry, a single one included."""
+    """The polygons of a geometry, a single one included.
+
+    Parameters
+    ----------
+    geometry : Any
+        Geometry of shapely, possibly None or empty. Set in `figures.site._geology_on`.
+
+    Returns
+    -------
+    list[Any]
+        Its polygons.
+    """
     import shapely
 
     if geometry is None or shapely.is_empty(geometry):
@@ -333,6 +477,20 @@ def _polygon_patch(poly: Any, colour: str, edge: str) -> PathPatch:
 
     `orient` winds the exterior counter-clockwise and the holes clockwise, the two windings
     the nonzero fill rule of matplotlib needs to cut the holes.
+
+    Parameters
+    ----------
+    poly : Any
+        Polygon with its holes, from `figures.site._polygon_parts`.
+    colour : str
+        Fill colour. Set in `figures.site._geology_on`.
+    edge : str
+        Edge colour. From `Colours.paper`.
+
+    Returns
+    -------
+    PathPatch
+        Patch of all the rings, whose fill leaves the holes out.
     """
     import shapely
 
@@ -361,6 +519,21 @@ def _geology_units(
     The label is the description of `GeologyLoaded.values` when it has one, else the code.
     The geometry is the whole unit, holes included, the share reads its part inside the
     catchment.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    geology : Loaded
+        Loaded geology with vector features. Set in `figures.site._geology_on` or
+        `figures.site._geology_row`.
+    smallest_unit : float
+        Share of the catchment below which a unit is grouped into Other, from `[figures.overview]`.
+
+    Returns
+    -------
+    list[tuple[str, float, Any]]
+        Tuples (label, share of the catchment, geometry), the largest first and Other last.
     """
     import shapely
 
@@ -392,7 +565,22 @@ def _geology_units(
 
 
 def _raster_units(site: Site, geology: Loaded, smallest_unit: float) -> list[tuple[str, float]]:
-    """The classes of a raster geology with their share of the pixels inside the catchment."""
+    """The classes of a raster geology with their share of the pixels inside the catchment.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    geology : Loaded
+        Loaded geology with a raster of classes. Set in `figures.site._geology_row`.
+    smallest_unit : float
+        Share of the catchment below which a unit is grouped into Other, from `[figures.overview]`.
+
+    Returns
+    -------
+    list[tuple[str, float]]
+        Tuples (label, share of the pixels in the catchment), the largest first and Other last.
+    """
     raster = geology.rasters[0]
     codes = classes_of(raster)
     values = np.asarray(raster.values, dtype=float)
@@ -410,7 +598,21 @@ def _raster_units(site: Site, geology: Loaded, smallest_unit: float) -> list[tup
 
 
 def _grouped(units: list[tuple[str, float]], smallest_unit: float) -> list[tuple[str, float]]:
-    """The units above the small share, the smaller ones grouped into Other."""
+    """The units above the small share, the smaller ones grouped into Other.
+
+    Parameters
+    ----------
+    units : list[tuple[str, float]]
+        Tuples (label, share) of the units. Set in `figures.site._geology_row` or
+        `figures.site._raster_units`.
+    smallest_unit : float
+        Share below which a unit is grouped into Other, from `[figures.overview]`.
+
+    Returns
+    -------
+    list[tuple[str, float]]
+        Units at or above the share, then Other when some are below.
+    """
     kept = [row for row in units if row[1] >= smallest_unit]
     rest = [row for row in units if row[1] < smallest_unit]
     if rest:
@@ -419,7 +621,20 @@ def _grouped(units: list[tuple[str, float]], smallest_unit: float) -> list[tuple
 
 
 def _streams_of(site: Site, data: Data) -> Any:
-    """The mapped streams of [data.hydrography], else the network drawn from the DEM."""
+    """The mapped streams of [data.hydrography], else the network drawn from the DEM.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+
+    Returns
+    -------
+    Any
+        Stream lines in the CRS of the site, None when there is none.
+    """
     hydrography = data.get("hydrography")
     lines = hydrography.features if hydrography is not None else None
     if lines is None:
@@ -452,6 +667,31 @@ def records(
     is drawn with dots and no line. The unit is on the axis. The intermittence of the
     streams (`flow_state`, ONDE) draws the state of each visit as a coloured dot; the water
     quality draws one panel per parameter.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    variable : Variable
+        Record variable to draw, such as discharge, groundwater_level or flow_state.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+    options : Overview, optional
+        What the figures of the overview show, from `[figures.overview]`.
+
+    Returns
+    -------
+    Figure
+        Figure of the records of the variable.
+
+    Raises
+    ------
+    DisplayError
+        When no record of the variable is loaded.
     """
     found = _records_of(data, variable)
     if not found:
@@ -466,8 +706,20 @@ def records(
 
 
 def _record_names(found: tuple[Record, ...]) -> list[str]:
-    """The legend name of each record: its station id, and its source too when two records
-    share one id."""
+    """Name each record for the legend.
+
+    The name is the station id, with its source too when two records share one id.
+
+    Parameters
+    ----------
+    found : tuple[Record, ...]
+        Records of one variable, from `figures.site._records_of`.
+
+    Returns
+    -------
+    list[str]
+        One name per record.
+    """
     ids = [str(r.station_id) for r in found]
     return [
         station if ids.count(station) == 1 else f"{station} ({rec.source})"
@@ -482,7 +734,26 @@ def _series_figure(
     options: OverviewFigures,
     style: theme.Style,
 ) -> Figure:
-    """One record per line on one panel, or one panel per record above `max_lines` records."""
+    """One record per line on one panel, or one panel per record above `max_lines` records.
+
+    Parameters
+    ----------
+    found : tuple[Record, ...]
+        Records of one variable, from `figures.site._records_of`.
+    variable : str
+        Name of the record variable.
+    width : theme.Width
+        Width on the page, "single", "medium" or "double".
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+    style : theme.Style
+        Look of the figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Figure of the series.
+    """
     names = _record_names(found)
     unit = next((r.unit for r in found if r.unit), "")
     rows = 1 if len(found) <= options.max_lines else len(found)
@@ -509,7 +780,21 @@ def _series_figure(
 
 
 def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: OverviewFigures) -> None:
-    """One record on an axis: a line that breaks at its gaps, or dots when it is scattered."""
+    """One record on an axis: a line that breaks at its gaps, or dots when it is scattered.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes that receive the record, from `figures.theme.new_figure`.
+    rec : Record
+        Record to draw. Set in `figures.site._series_figure`.
+    colour : str
+        Colour of the record. Set in `figures.site._series_figure`.
+    label : str
+        Name in the legend. Set in `figures.site._series_figure`.
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+    """
     style = theme.style_of(ax)
     stamps, values = _series_of_record(rec, options.gap_factor)
     if _is_scattered(rec, options):
@@ -523,7 +808,24 @@ def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: Overview
 def _states_figure(
     found: tuple[Record, ...], width: theme.Width, options: OverviewFigures, style: theme.Style
 ) -> Figure:
-    """The ONDE flow state of each visit as a coloured dot, one panel per record."""
+    """The ONDE flow state of each visit as a coloured dot, one panel per record.
+
+    Parameters
+    ----------
+    found : tuple[Record, ...]
+        Records of flow states, from `figures.site._records_of`.
+    width : theme.Width
+        Width on the page, "single", "medium" or "double".
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+    style : theme.Style
+        Look of the figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        One panel of coloured visits per record.
+    """
     names = _record_names(found)
     fig, axes = theme.new_figure(width, 0.3, len(found), 1, sharex=True, style=style)
     panels = [ax for ax in axes.flat if ax.get_visible()]
@@ -551,7 +853,24 @@ def _states_figure(
 def _quality_figure(
     found: tuple[Record, ...], width: theme.Width, options: OverviewFigures, style: theme.Style
 ) -> Figure:
-    """The water quality, one panel per parameter, one record per line on each panel."""
+    """The water quality, one panel per parameter, one record per line on each panel.
+
+    Parameters
+    ----------
+    found : tuple[Record, ...]
+        Water quality records, from `figures.site._records_of`.
+    width : theme.Width
+        Width on the page, "single", "medium" or "double".
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+    style : theme.Style
+        Look of the figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        One panel per parameter.
+    """
     names = _record_names(found)
     by_param: dict[str, list[tuple[Record, str]]] = {}
     for rec, name in zip(found, names, strict=True):
@@ -595,9 +914,26 @@ def _quality_figure(
 def _series_of_record(
     rec: Record, gap_factor: float | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The stamps and values of a record as (dates, floats), NaN where it has no value. With
-    `gap_factor`, one NaN point is inserted at each gap wider than this times the usual step, so
-    a line breaks there."""
+    """Read the stamps and values of a record.
+
+    A value that is not finite is NaN. With `gap_factor`, one NaN point is inserted at each gap
+    wider than this times the usual step, so a line breaks there.
+
+    Parameters
+    ----------
+    rec : Record
+        Record to read.
+    gap_factor : float | None, optional
+        Gap, in usual steps, above which the line breaks, None to insert nothing. From
+        `OverviewFigures.gap_factor`.
+
+    Returns
+    -------
+    stamps : np.ndarray
+        Dates of the samples.
+    values : np.ndarray
+        Values as floats, in the unit of the record.
+    """
     stamps = pd.to_datetime(np.asarray(rec.stamps)).to_numpy()
     raw = np.asarray(rec.values, dtype=float)
     values = np.where(np.isfinite(raw), raw, np.nan)
@@ -611,8 +947,22 @@ def _series_of_record(
 
 
 def _is_scattered(rec: Record, options: OverviewFigures) -> bool:
-    """Whether a record is scattered samples: a usual step above `scatter_step` days, or gaps all
-    over."""
+    """Say whether a record is made of scattered samples.
+
+    It is when its usual step is above `scatter_step` days, or its gaps are all over.
+
+    Parameters
+    ----------
+    rec : Record
+        Record to read. Set in `figures.site._quality_figure` or `figures.site._series_figure`.
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+
+    Returns
+    -------
+    bool
+        True when the record is drawn with dots.
+    """
     stamps = pd.to_datetime(np.asarray(rec.stamps)).to_numpy()
     if stamps.size < 2:
         return True
@@ -624,6 +974,21 @@ def _is_scattered(rec: Record, options: OverviewFigures) -> bool:
 
 
 def _axis_label(variable: str, unit: str) -> str:
+    """Write the label of an axis, the variable with its unit.
+
+    Parameters
+    ----------
+    variable : str
+        Name of the variable.
+    unit : str
+        Unit of the records, empty for none. Set in `figures.site._quality_figure` or
+        `figures.site._series_figure`.
+
+    Returns
+    -------
+    str
+        Label of the axis.
+    """
     name = variable.replace("_", " ").capitalize()
     return f"{name} ({written_unit(unit)})" if unit else name
 
@@ -640,6 +1005,27 @@ def climate_summary(
     else the total over the months the records cover, with their names.
     Both come from the records or the grids of [data.precipitation] and [data.pet], averaged
     over their stations or cells.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Bars of the monthly precipitation and potential evapotranspiration.
+
+    Raises
+    ------
+    DisplayError
+        When neither precipitation nor PET is loaded.
     """
     rain = monthly_of(data.get("precipitation"))
     pet = monthly_of(data.get("pet"))
@@ -674,6 +1060,18 @@ def _total_text(monthly: np.ndarray, label: str) -> str:
     """The total of a year from the mean daily rate of each month, in mm.
 
     A yearly total needs the twelve months; with fewer the text says which months it covers.
+
+    Parameters
+    ----------
+    monthly : np.ndarray
+        Mean daily rate of each month, NaN for a month without data, from `figures.site.monthly_of`.
+    label : str
+        Name of the quantity, such as P or PET.
+
+    Returns
+    -------
+    str
+        Total in mm with the months it covers when they are not all there.
     """
     monthly = np.asarray(monthly, dtype=float)
     present = np.isfinite(monthly)
@@ -691,7 +1089,18 @@ def _total_text(monthly: np.ndarray, label: str) -> str:
 
 
 def monthly_of(loaded: Loaded | None) -> np.ndarray | None:
-    """The mean of each month over the series of `loaded`, each with the same weight, in its unit."""
+    """The mean of each month over the series of `loaded`, each with the same weight, in its unit.
+
+    Parameters
+    ----------
+    loaded : Loaded | None
+        Loaded variable, None when not loaded. Set in `figures.site.climate_summary`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Mean of each of the twelve months, in the unit of the variable, None without a value.
+    """
     if loaded is None:
         return None
     series = _series_of(loaded)
@@ -703,12 +1112,34 @@ def monthly_of(loaded: Loaded | None) -> np.ndarray | None:
 
 
 def yearly_total(monthly: np.ndarray) -> float:
-    """The sum over the known months of a mean daily rate, in mm for a rate in mm/day."""
+    """The sum over the known months of a mean daily rate, in mm for a rate in mm/day.
+
+    Parameters
+    ----------
+    monthly : np.ndarray
+        Mean daily rate of each of the twelve months, in mm/day. Set in `figures.site._total_text`.
+
+    Returns
+    -------
+    float
+        Sum over the known months, in mm.
+    """
     return float(np.nansum(np.asarray(monthly) * np.asarray(DAYS_OF_MONTH)))
 
 
 def _series_of(loaded: Loaded) -> list[pd.Series]:
-    """Every series of a loaded variable: one per record, one per grid averaged over space."""
+    """Every series of a loaded variable: one per record, one per grid averaged over space.
+
+    Parameters
+    ----------
+    loaded : Loaded
+        Loaded variable with its records and gridded fields. Set in `figures.site.climate_summary`.
+
+    Returns
+    -------
+    list[pd.Series]
+        One series per record and per grid averaged over space.
+    """
     out = [
         pd.Series(v, index=s) for s, v in (_series_of_record(r) for r in loaded.records) if len(s)
     ]
@@ -723,7 +1154,18 @@ def _series_of(loaded: Loaded) -> list[pd.Series]:
 
 
 def _unit_of(loaded: Loaded | None) -> str:
-    """The unit a loaded variable is held in."""
+    """The unit a loaded variable is held in.
+
+    Parameters
+    ----------
+    loaded : Loaded | None
+        Loaded variable, None when not loaded. Set in `figures.site.climate_summary`.
+
+    Returns
+    -------
+    str
+        Unit of the variable, empty when none is known.
+    """
     if loaded is None:
         return ""
     if loaded.records:
@@ -737,13 +1179,25 @@ def _unit_of(loaded: Loaded | None) -> str:
 
 
 def stations(site: Site, data: Data) -> pd.DataFrame:
-    """One row per station record of every variable: kind, id, name, x, y, first and last
-    day, number of values, share missing, source.
+    """List the station records of every variable.
 
-    `name` is the parameter of a water-quality record, else the station id. The coordinates
-    are in the CRS of the site. The share missing is counted on days for a record sampled once
-    a day or more: the days of the span without a finite value over the days of the span.
-    A sparser record is irregular and its share is NaN.
+    One row per record with its kind, id, name, x, y, first and last day, number of values, share
+    missing and source. `name` is the parameter of a water-quality record, else the station id. The
+    coordinates are in the CRS of the site. The share missing is counted on days for a record
+    sampled once a day or more: the days of the span without a finite value over the days of the
+    span. A sparser record is irregular and its share is NaN.
+
+    Parameters
+    ----------
+    site : Site
+        Site whose CRS the coordinates take.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table of the station records.
     """
     rows = []
     for kind in sorted(data):
@@ -779,6 +1233,17 @@ def _missing_share(rec: Record) -> float:
 
     Counted only for a record whose usual step is a day or less; a sparser record is
     irregular and gets NaN. A single sample has no step, so NaN too.
+
+    Parameters
+    ----------
+    rec : Record
+        Record to read. Set in `figures.site.stations`.
+
+    Returns
+    -------
+    float
+        Share between 0 and 1 of the days of the span without a finite value, NaN for a sparse or
+        single sample record.
     """
     stamps = np.asarray(rec.stamps)
     if stamps.size < 2:
@@ -795,7 +1260,22 @@ def _missing_share(rec: Record) -> float:
 
 
 def _card_rows(site: Site, data: Data, options: OverviewFigures) -> list[tuple[str, str]]:
-    """The numbers of the card: name, area, altitude, slope, streams, geology, stations, period."""
+    """The numbers of the card: name, area, altitude, slope, streams, geology, stations, period.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        Rows (label, value) of the card.
+    """
     outline = site.polygons.get("watershed") or site.outline
     if outline is None:  # a site always has an outline, but the card still reads without one
         import shapely
@@ -839,8 +1319,25 @@ def _card_rows(site: Site, data: Data, options: OverviewFigures) -> list[tuple[s
 
 
 def _geology_row(site: Site, data: Data, options: OverviewFigures) -> str:
-    """The geology of the card: one wrapped line per unit with its share, and how many units
-    are left out. Reads the vector map and the raster classes alike."""
+    """Write the geology of the card.
+
+    One wrapped line per unit with its share, and how many units are left out. Reads the vector map
+    and the raster classes alike.
+
+    Parameters
+    ----------
+    site : Site
+        Site of the project.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    options : OverviewFigures
+        What the figures of the overview show, from `[figures.overview]`.
+
+    Returns
+    -------
+    str
+        Text of the card, "not loaded" without geology.
+    """
     geology = data.get("geology")
     if geology is None or (geology.features is None and not geology.rasters):
         return "not loaded"
@@ -859,7 +1356,24 @@ def _geology_row(site: Site, data: Data, options: OverviewFigures) -> str:
 
 
 def _pixels_in(transform: tuple, shape: tuple[int, int], outline: Any) -> np.ndarray:
-    """The pixels of a raster whose centre is inside a polygon."""
+    """The pixels of a raster whose centre is inside a polygon.
+
+    Parameters
+    ----------
+    transform : tuple
+        Affine transform in rasterio order (a, b, c, d, e, f). From `Loaded.rasters` or
+        `Site.transform`.
+    shape : tuple[int, int]
+        Number of rows and of columns of the raster. From `Loaded.rasters` or `Site.shape`.
+    outline : Any
+        Polygon in the CRS of the raster. Set in `figures.site._card_rows` or
+        `figures.site._raster_units`.
+
+    Returns
+    -------
+    np.ndarray
+        Mask (rows, columns) of the pixels whose centre is inside.
+    """
     import shapely
 
     a, _, c, _, e, f = transform
@@ -880,6 +1394,20 @@ def id_card(
     The streams are the mapped ones when the run holds them, else the network routed on the
     DEM, and the lakes are drawn too. The table gets the height its rows need whatever the
     shape of the domain.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose card is drawn.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Ground map with the numbers of the run.
     """
     back = _card_backdrop(run)
     ground = run.field("ground_altitude").values.astype(float)
@@ -903,7 +1431,18 @@ def id_card(
 
 
 def _card_backdrop(run: Run) -> Any:
-    """The backdrop of the id card: the observed streams, else the routed network, and the lakes."""
+    """The backdrop of the id card: the observed streams, else the routed network, and the lakes.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose streams and lakes are read.
+
+    Returns
+    -------
+    Any
+        Backdrop of the map.
+    """
     back = backdrop_of(run)
     if back.streams is None and "stream_network" in run.tables():
         back = backdrop_of(run, streams=run.table("stream_network"))
@@ -911,7 +1450,18 @@ def _card_backdrop(run: Run) -> Any:
 
 
 def _fact_rows(run: Run) -> list[tuple[str, str]]:
-    """Solver, period, steps, cells, layers, K, Sy, thickness, mean recharge, budget error, scores."""
+    """Solver, period, steps, cells, layers, K, Sy, thickness, mean recharge, budget error, scores.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose numbers are read.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        Rows (label, value) of the card.
+    """
     data = run.dataset()
     facts = run.manifest()["facts"]
     starts, ends, dated = time_bounds_of(run)
@@ -957,6 +1507,18 @@ def _param_text(run: Run, name: str) -> str:
     A parameter given as a map has no value in the table parameters, its numbers are the
     field of the run, and the card says it is a map with its range. A unit of "1" is not
     printed.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `parameters` and fields are read.
+    name : str
+        Name of the parameter, such as K, Sy or thickness.
+
+    Returns
+    -------
+    str
+        One value with its unit, the range of its zones or of its map, or "-".
     """
     params = run.table("parameters") if "parameters" in run.tables() else None
     if params is None or not len(params):
@@ -988,7 +1550,18 @@ def _param_text(run: Run, name: str) -> str:
 
 
 def _recharge_text(run: Run) -> str:
-    """The mean recharge over the catchment and the run, mm/day."""
+    """The mean recharge over the catchment and the run, mm/day.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose recharge is read.
+
+    Returns
+    -------
+    str
+        Mean recharge over the catchment and the run, in mm/day, or "-".
+    """
     try:
         rate = catchment_recharge(run)
     except HmpError:
@@ -998,7 +1571,18 @@ def _recharge_text(run: Run) -> str:
 
 
 def _budget_error_text(run: Run) -> str:
-    """The largest closure error of the water over the periods, as the solver gives it."""
+    """The largest closure error of the water over the periods, as the solver gives it.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `mass_balance` is read.
+
+    Returns
+    -------
+    str
+        Largest closure error of the water in %, or "-".
+    """
     if "mass_balance" not in run.tables():
         return "-"
     balance = run.table("mass_balance")
@@ -1010,7 +1594,18 @@ def _budget_error_text(run: Run) -> str:
 
 
 def _n_lines(rows: list[tuple[str, str]]) -> int:
-    """The lines the card table draws, one per row at least."""
+    """The lines the card table draws, one per row at least.
+
+    Parameters
+    ----------
+    rows : list[tuple[str, str]]
+        Rows (label, value) of a card. From `figures.site._card_rows` or `figures.site._fact_rows`.
+
+    Returns
+    -------
+    int
+        Number of lines the card draws.
+    """
     return sum(str(value).count("\n") + 1 for _label, value in rows)
 
 
@@ -1022,6 +1617,29 @@ def _card_figure(
     Beside the map when the domain is as tall as wide (the figure grows until the table fits),
     under the map when the domain is wide. The last value says whether `theme.fit_the_map` may
     still resize the figure, which it may not when the table sits under the map.
+
+    Parameters
+    ----------
+    width : theme.Width
+        Width on the page, "single", "medium" or "double".
+    n_lines : int
+        Number of lines of the card, from `figures.site._n_lines`.
+    map_aspect : float
+        Height of the domain over its width. Set in `figures.site.id_card` or
+        `figures.site.site_card`.
+    style : theme.Style
+        Look of the figure, from `[figures.style]`.
+
+    Returns
+    -------
+    fig : Figure
+        Figure.
+    map_ax : Axes
+        Axes of the map.
+    card_ax : Axes
+        Axes of the table.
+    fitted : bool
+        True when `theme.fit_the_map` may still resize the figure.
     """
     across = getattr(style, f"{width}_width") * theme.MM
     table_h = style.card_row_height * n_lines + style.card_title_height
@@ -1048,8 +1666,21 @@ def _card_figure(
 
 
 def _card_on(ax: Axes, rows: list[tuple[str, str]], title: str) -> None:
-    """A two-column table of (label, value) rows beside or under a map, one share of the height
-    per line a value wraps to."""
+    """Draw the card table of (label, value) rows.
+
+    The table has two columns, beside or under a map, with one share of the height per line a value
+    wraps to.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the table, from `figures.site._card_figure`.
+    rows : list[tuple[str, str]]
+        Rows (label, value) of the card. From `figures.site._card_rows` or
+        `figures.site._fact_rows`.
+    title : str
+        Title of the table. From `Run.name` or `Site.name`.
+    """
     style = theme.style_of(ax)
     ax.set_axis_off()
     ax.set_title(title, loc="left", fontsize=style.title_size, pad=4)
@@ -1071,12 +1702,44 @@ def _card_on(ax: Axes, rows: list[tuple[str, str]], title: str) -> None:
 
 
 def _records_of(data: Data, variable: str) -> tuple[Record, ...]:
+    """Give the records of a variable.
+
+    Parameters
+    ----------
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    variable : str
+        Name of the variable.
+
+    Returns
+    -------
+    tuple[Record, ...]
+        Its records, empty when it is not loaded.
+    """
     loaded = data.get(variable)
     return loaded.records if loaded is not None else ()
 
 
 def _xy_in(site: Site, rec: Record) -> tuple[float, float] | None:
-    """The (x, y) of a record in the CRS of the site, None when it has none."""
+    """The (x, y) of a record in the CRS of the site, None when it has none.
+
+    Parameters
+    ----------
+    site : Site
+        Site whose CRS the point takes.
+    rec : Record
+        Record with its x, y and CRS. Set in `figures.site._common_on` or `figures.site.stations`.
+
+    Returns
+    -------
+    tuple[float, float] | None
+        Point (x, y) in the CRS of the site, None when the record has none.
+
+    Raises
+    ------
+    DisplayError
+        When the CRS of the record cannot be read.
+    """
     if rec.x is None or rec.y is None:
         return None
     if rec.crs is not None and str(rec.crs) != str(site.crs):

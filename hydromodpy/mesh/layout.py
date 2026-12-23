@@ -43,6 +43,16 @@ def cell_family_names(grid: Grid) -> tuple[str, ...]:
     """Family names of the cell bit field: chain families first, then face families.
 
     A name met twice owns one bit.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Names in the order of the bits.
     """
     names = {c.family: None for c in grid.chains}
     if grid.faces is not None:
@@ -51,11 +61,39 @@ def cell_family_names(grid: Grid) -> tuple[str, ...]:
 
 
 def edge_family_names(grid: Grid) -> tuple[str, ...]:
-    """Family names of the edge bit field: the names of the face table."""
+    """Family names of the edge bit field: the names of the face table.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Names in the order of the bits.
+    """
     return () if grid.faces is None else _checked(grid.faces.names)
 
 
 def _checked(names: tuple[str, ...]) -> tuple[str, ...]:
+    """Refuse more family names than a bit field holds.
+
+    Parameters
+    ----------
+    names : tuple[str, ...]
+        Family names.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Same names.
+
+    Raises
+    ------
+    MeshError
+        When there are more than `MAX_FAMILIES` names.
+    """
     if len(names) > MAX_FAMILIES:
         raise MeshError(
             f"a mesh holds at most {MAX_FAMILIES} families in a bit field, got {len(names)}: "
@@ -65,7 +103,18 @@ def _checked(names: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _cell_family_bits(grid: Grid) -> np.ndarray:
-    """The int32 family bit field of every cell."""
+    """The int32 family bit field of every cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+
+    Returns
+    -------
+    np.ndarray
+        Bit field of each cell, int32.
+    """
     bits = np.zeros(grid.n_cells, dtype=np.int32)
     for k, name in enumerate(cell_family_names(grid)):
         bits[grid.family(name)] |= np.int32(1 << k)
@@ -73,7 +122,23 @@ def _cell_family_bits(grid: Grid) -> np.ndarray:
 
 
 def face_row_edges(grid: Grid) -> np.ndarray:
-    """For every row of the face table, the rank of its mesh edge (index in `edge_nodes`)."""
+    """For every row of the face table, the rank of its mesh edge (index in `edge_nodes`).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+
+    Returns
+    -------
+    np.ndarray
+        Edge index of each face row.
+
+    Raises
+    ------
+    MeshError
+        When a face row joins nodes that are not a mesh edge.
+    """
     table = grid.faces
     if table is None or table.family.size == 0:
         return np.empty(0, dtype=np.int64)
@@ -90,7 +155,18 @@ def face_row_edges(grid: Grid) -> np.ndarray:
 
 
 def _edge_family_bits(grid: Grid) -> np.ndarray:
-    """The int32 family bit field of every mesh edge."""
+    """The int32 family bit field of every mesh edge.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+
+    Returns
+    -------
+    np.ndarray
+        Bit field of each edge, int32.
+    """
     bits = np.zeros(geometry(grid).edge_nodes.shape[0], dtype=np.int32)
     table = grid.faces
     if table is None or table.family.size == 0:
@@ -105,6 +181,21 @@ def cf_flag_meanings(names: tuple[str, ...]) -> str:
     """The CF `flag_meanings` string of family names.
 
     CF allows letters, digits and `_.+@-` in a meaning, any other character becomes `_`.
+
+    Parameters
+    ----------
+    names : tuple[str, ...]
+        Family names. From `mesh.layout.cell_family_names` or `mesh.layout.edge_family_names`.
+
+    Returns
+    -------
+    str
+        Meanings separated by spaces.
+
+    Raises
+    ------
+    MeshError
+        When two names become equal once made CF-safe.
     """
     meanings = tuple(_NOT_CF_NAME.sub("_", name) for name in names)
     if len(set(meanings)) != len(meanings):
@@ -117,6 +208,23 @@ def ugrid(grid: Grid, *, crs_variable: bool = False) -> dict[str, np.ndarray]:
 
     `face_zone` is present only when the grid has zones. `crs_variable` adds the scalar
     `crs`.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+    crs_variable : bool, optional
+        Whether to add the scalar `crs` variable.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Arrays by name.
+
+    Raises
+    ------
+    MeshError
+        When the node or cell count does not fit int32.
     """
     geo = geometry(grid)
     xy = np.asarray(grid.vertices, dtype=np.float64)
@@ -143,8 +251,23 @@ def ugrid(grid: Grid, *, crs_variable: bool = False) -> dict[str, np.ndarray]:
 
 
 def ugrid_attrs(grid: Grid, *, crs_variable: bool = False) -> dict[str, dict[str, object]]:
-    """The attributes of each array of `ugrid`, and under `mesh` those of the group, which
-    hold what the grid knows (`engine`, `crs`, `engine_seed`, `structured_shape`, sizes)."""
+    """Give the attributes of each array of `ugrid`.
+
+    The attributes of the group sit under `mesh` and hold what the grid knows (`engine`, `crs`,
+    `engine_seed`, `structured_shape`, sizes).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Prepared.model`.
+    crs_variable : bool, optional
+        Whether the arrays point to a `crs` variable. Set in `pipeline.fields._write_mesh`.
+
+    Returns
+    -------
+    dict[str, dict[str, object]]
+        Attributes by array name.
+    """
     geo = geometry(grid)
     cell_names, edge_names = cell_family_names(grid), edge_family_names(grid)
     group: dict[str, object] = {"engine": grid.engine}
@@ -220,6 +343,21 @@ def ugrid_attrs(grid: Grid, *, crs_variable: bool = False) -> dict[str, dict[str
 
 
 def _family_attrs(names: tuple[str, ...], long_name: str) -> dict[str, object]:
+    """Give the CF flag attributes of a family bit field.
+
+    Parameters
+    ----------
+    names : tuple[str, ...]
+        Family names in the order of the bits. From `mesh.layout.cell_family_names` or
+        `mesh.layout.edge_family_names`.
+    long_name : str
+        Value of the `long_name` attribute.
+
+    Returns
+    -------
+    dict[str, object]
+        Attributes of the array.
+    """
     return {
         "long_name": long_name,
         "flag_masks": [1 << k for k in range(len(names))],
@@ -229,8 +367,20 @@ def _family_attrs(names: tuple[str, ...], long_name: str) -> dict[str, object]:
 
 
 def face_family_rows(grid: Grid):
-    """Table `mesh_face_families`: one row per row of the face table,
-    with its edge id and its zones as names."""
+    """Build the table `mesh_face_families`.
+
+    It has one row per row of the face table, with its edge id and its zones as names.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run, from `Model.grid`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per face row.
+    """
     import pandas as pd
 
     table = grid.faces
@@ -259,8 +409,21 @@ def face_family_rows(grid: Grid):
 
 
 def cell_family_rows(grid: Grid):
-    """Table `mesh_cell_families`: one row per cell of every chain,
-    `position` counting from upstream, `offset_m` NaN where the chain gives none."""
+    """Build the table `mesh_cell_families`.
+
+    It has one row per cell of every chain. `position` counts from upstream and `offset_m` is NaN
+    where the chain gives none.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run, from `Model.grid`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per chain cell.
+    """
     import pandas as pd
 
     parts = [

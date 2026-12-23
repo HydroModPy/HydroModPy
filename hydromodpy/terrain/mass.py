@@ -25,7 +25,18 @@ from hydromodpy.terrain.engine import Engine
 
 
 def _pixel_centres(dem: Raster) -> np.ndarray:
-    """(rows * cols, 2) of the x, y of the centre of each pixel, row 0 at the north."""
+    """(rows * cols, 2) of the x, y of the centre of each pixel, row 0 at the north.
+
+    Parameters
+    ----------
+    dem : Raster
+        Raster whose pixel centres are computed. From `Engine.condition`.
+
+    Returns
+    -------
+    np.ndarray
+        (rows * columns, 2) array of x, y, row 0 at the north.
+    """
     a, _, c, _, e, f = dem.transform
     rows, cols = dem.shape
     xs = c + (np.arange(cols) + 0.5) * a
@@ -35,7 +46,20 @@ def _pixel_centres(dem: Raster) -> np.ndarray:
 
 
 def _pixel_of_points(dem: Raster, points: np.ndarray) -> np.ndarray:
-    """Flat pixel index of each (x, y) point, -1 outside the raster."""
+    """Flat pixel index of each (x, y) point, -1 outside the raster.
+
+    Parameters
+    ----------
+    dem : Raster
+        Raster that holds the pixels. From `Engine.condition`.
+    points : np.ndarray
+        Points (x, y) in the CRS of the raster, one per row. From `Grid.centres`.
+
+    Returns
+    -------
+    np.ndarray
+        Flat pixel index of each point, -1 outside the raster.
+    """
     a, _, c, _, e, f = dem.transform
     rows, cols = dem.shape
     pts = np.atleast_2d(np.asarray(points, dtype="float64"))[:, :2]
@@ -46,7 +70,18 @@ def _pixel_of_points(dem: Raster, points: np.ndarray) -> np.ndarray:
 
 
 def _valid_pixels(dem: Raster) -> np.ndarray:
-    """The pixels of the DEM that hold an elevation."""
+    """The pixels of the DEM that hold an elevation.
+
+    Parameters
+    ----------
+    dem : Raster
+        DEM raster. From `Engine.condition`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the pixels with an elevation.
+    """
     valid = np.isfinite(dem.values)
     if dem.nodata is not None:
         valid &= dem.values != dem.nodata
@@ -54,7 +89,20 @@ def _valid_pixels(dem: Raster) -> np.ndarray:
 
 
 def dem_cell_of_pixels(grid: Grid, dem: Raster) -> np.ndarray:
-    """The mesh cell under the centre of each DEM pixel, (rows, cols) int64, -1 outside the mesh."""
+    """The mesh cell under the centre of each DEM pixel, (rows, cols) int64, -1 outside the mesh.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh grid. From `Run.grid`.
+    dem : Raster
+        DEM raster. From `Engine.condition`.
+
+    Returns
+    -------
+    np.ndarray
+        Mesh cell of each pixel, (rows, columns) int64, -1 outside the mesh.
+    """
     return locate(grid, _pixel_centres(dem)).reshape(dem.shape)
 
 
@@ -66,6 +114,26 @@ def spread_on_dem(grid: Grid, dem: Raster, values: np.ndarray) -> Raster:
     whole value. Only the pixels that hold an elevation take a share, for the others route
     nothing, so the sum of the raster is the sum of `values`. A cell with a load and no such
     pixel is refused, its load would be lost.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh grid. From `Run.grid`.
+    dem : Raster
+        DEM on which the values are spread. From `Engine.condition`.
+    values : np.ndarray
+        One finite value per mesh cell. Set in `terrain.mass.downstream_loads`.
+
+    Returns
+    -------
+    Raster
+        Raster on the grid of the DEM, whose sum is the sum of `values`.
+
+    Raises
+    ------
+    TerrainError
+        When the size or a value of `values` is wrong, or a loaded cell has no DEM pixel with an
+        elevation.
     """
     values = np.asarray(values, dtype="float64")
     if values.shape != (grid.n_cells,):
@@ -119,6 +187,28 @@ def downstream_loads(
     conservative, with no decay and no loss on the way. The returned rasters hold, in
     each DEM cell, the load of the cell itself plus everything that drains through it,
     so the outlet cell of a catchment carries the sum of the loads of its cells.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh grid, from `runs.run.Run.grid`.
+    dem : Raster
+        DEM of the site. From `Run.raster`.
+    engine : Engine
+        Terrain engine that conditions the DEM and routes the loads.
+    discharge : np.ndarray
+        Discharge of each mesh cell, in m3/s. From `runs.downstream.downstream.at`.
+    mass : np.ndarray
+        Solute mass flow of each mesh cell, in mass/s. Set in `runs.downstream.downstream`.
+    work : Path
+        Folder where the engine writes its products. Set in `runs.downstream.downstream`.
+
+    Returns
+    -------
+    discharge : Raster
+        Discharge through each DEM cell, in m3/s.
+    mass : Raster
+        Mass flow through each DEM cell.
     """
     filled = engine.condition(dem, "fill", work)
     ones = Raster(np.ones(dem.shape), dem.transform, dem.crs, dem.nodata)
@@ -135,6 +225,23 @@ def stream_concentration(discharge: Raster, mass: Raster) -> Raster:
 
     NaN where the discharge is zero, there is no water and no mean concentration. Same
     transform, CRS and no-data as the discharge raster.
+
+    Parameters
+    ----------
+    discharge : Raster
+        Routed discharge raster, from `terrain.mass.downstream_loads`.
+    mass : Raster
+        Routed mass raster on the same grid, from `terrain.mass.downstream_loads`.
+
+    Returns
+    -------
+    Raster
+        Raster of mass over discharge, NaN where the discharge is zero.
+
+    Raises
+    ------
+    TerrainError
+        When the two rasters differ in shape.
     """
     q = np.asarray(discharge.values, dtype="float64")
     m = np.asarray(mass.values, dtype="float64")

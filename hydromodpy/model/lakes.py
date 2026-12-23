@@ -82,6 +82,33 @@ class Outlet:
     `mover_id` (0-based, -1 when `downstream_reach` leaves the reach to the stream step),
     `mover_type` and `mover_value`. The discharge of a SPECIFIED outlet is a series of its
     lake, `Lake.forcings[release_key(index)]`.
+
+    Parameters
+    ----------
+    index : int
+        Global outlet number, lakes in table order then the outlets of each.
+    lake : int
+        Index of the lake, from 0.
+    kind : str
+        `WEIR`, `MANNING` or `SPECIFIED`.
+    invert : float
+        Crest of a weir or bed of a channel, as an altitude in m, 0 for a specified outlet.
+    width : float
+        Width of the outlet across the flow in m, 0 for a specified outlet.
+    rough : float
+        Manning roughness of a channel in s/m^(1/3), 0 for the other outlets.
+    slope : float
+        Bed slope of a channel in m/m, 0 for the other outlets.
+    receiver : int
+        Index of the lake that receives the water, from 0, -1 when it leaves the model.
+    mover_receiver : str | None, optional
+        `lake` or `reach` for a mover outlet, None without mover.
+    mover_id : int | None, optional
+        Index of the receiver from 0, -1 when the reach at the dam foot is left to the stream step.
+    mover_type : str, optional
+        Rule of the transfer, such as `FACTOR`.
+    mover_value : float, optional
+        Amount the rule reads, a share for `FACTOR`, a discharge for the other rules.
     """
 
     index: int
@@ -110,6 +137,47 @@ class Lake:
     in m3/s, positive into the lake. `band_runoff_rate` is the overland runoff of the catchment in m/s,
     (nper,), that the emerged bed sheds to the pool at each step on top of
     `forcings["runoff"]`; None when the lake does not ask for it.
+
+    Parameters
+    ----------
+    id : str
+        Name of the lake in `[model.lakes]`.
+    cells : np.ndarray
+        Cell ids of the lake, ascending, (n,).
+    conn_layer : np.ndarray
+        Layer of each aquifer connection, (m,).
+    conn_cell : np.ndarray
+        Cell of each connection, (m,).
+    conn_kind : np.ndarray
+        `VERTICAL` through the bed or `HORIZONTAL` through the bank, (m,).
+    conn_bedleak : np.ndarray
+        Bed leakance of each connection in 1/s, (m,).
+    conn_belev : np.ndarray
+        Bottom altitude of each bank band in m, (m,), 0 on a bed row.
+    conn_telev : np.ndarray
+        Top altitude of each bank band in m, (m,), 0 on a bed row.
+    conn_len : np.ndarray
+        Flow length of each bank connection in m, (m,), 0 on a bed row.
+    conn_width : np.ndarray
+        Face width of each bank connection in m, (m,), 0 on a bed row.
+    table_stage : np.ndarray
+        Stages of the table in m, ascending, (k,).
+    table_volume : np.ndarray
+        Volume at each stage in m3, (k,).
+    table_sarea : np.ndarray
+        Surface area at each stage in m2, (k,).
+    start_stage : float
+        Stage at the start of the run in m.
+    surfdep : float | None
+        Depth under which the exchange by the bed fades out in m, None for the solver default.
+    outlets : tuple[Outlet, ...]
+        Outlets of the lake.
+    forcings : dict[str, np.ndarray]
+        Series of the lake by name, (nper,), rates in m/s and discharges in m3/s.
+    steady_hold : bool
+        True to hold the start stage during the steady periods.
+    band_runoff_rate : np.ndarray | None, optional
+        Overland runoff rate that the emerged bed sheds to the pool in m/s, (nper,), or None.
     """
 
     id: str
@@ -134,7 +202,20 @@ class Lake:
 
 
 def _cell_faces(grid: Grid, cell: int) -> list[tuple[int, int, int, float]]:
-    """Interior faces of one cell in vertex order: (neighbour, node_a, node_b, length)."""
+    """Interior faces of one cell in vertex order: (neighbour, node_a, node_b, length).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    cell : int
+        Cell id. Set in `model.lakes.lake_connections`.
+
+    Returns
+    -------
+    list[tuple[int, int, int, float]]
+        One (neighbour, node_a, node_b, length) tuple per interior face, length in m.
+    """
     geo = geometry(grid)
     row = geo.padded[cell]
     nodes = row[row >= 0].astype(np.int64)
@@ -153,7 +234,22 @@ def _cell_faces(grid: Grid, cell: int) -> list[tuple[int, int, int, float]]:
 
 
 def point_to_segment_distance(point: np.ndarray, seg_a: np.ndarray, seg_b: np.ndarray) -> float:
-    """Perpendicular distance from `point` to the supporting line of segment `(seg_a, seg_b)`."""
+    """Perpendicular distance from `point` to the supporting line of segment `(seg_a, seg_b)`.
+
+    Parameters
+    ----------
+    point : np.ndarray
+        Point (x, y). From `Grid.centres`.
+    seg_a : np.ndarray
+        First end (x, y) of the segment. From `Grid.vertices`.
+    seg_b : np.ndarray
+        Second end (x, y) of the segment. From `Grid.vertices`.
+
+    Returns
+    -------
+    float
+        Distance to the line of the segment.
+    """
     ab = seg_b - seg_a
     length_sq = float(ab[0] ** 2 + ab[1] ** 2)
     if length_sq == 0.0:
@@ -166,7 +262,24 @@ def point_to_segment_distance(point: np.ndarray, seg_a: np.ndarray, seg_b: np.nd
 def _first_active_layer_below(
     idomain: np.ndarray, cell_id: int, occupied_layers: int, nlay: int
 ) -> int | None:
-    """First active layer below the lake's occupied cap, or None."""
+    """First active layer below the lake's occupied cap, or None.
+
+    Parameters
+    ----------
+    idomain : np.ndarray
+        Activity flag of each cell, (nlay, n). From `Column.idomain`.
+    cell_id : int
+        Cell id. Set in `model.lakes.lake_connections`.
+    occupied_layers : int
+        Number of top layers the lake fills. Set in `model.lakes.lake_connections`.
+    nlay : int
+        Number of layers. From `Column.idomain`.
+
+    Returns
+    -------
+    int | None
+        Index of the layer, or None.
+    """
     for lay in range(occupied_layers, nlay):
         if int(idomain[lay, cell_id]) > 0:
             return lay
@@ -198,6 +311,29 @@ def _vertical_connection(
 
     Fixed-area carve: first active layer below the occupied cap. Dynamic-area carve:
     top active layer, whose top is the carved bed.
+
+    Parameters
+    ----------
+    idomain : np.ndarray
+        Activity flag of each cell, (nlay, n). From `Column.idomain`.
+    cell_id : int
+        Cell id. Set in `model.lakes.lake_connections`.
+    occupied_layers : int
+        Number of top layers the lake fills. Set in `model.lakes.lake_connections`.
+    dynamic_area : bool
+        True when the cell stays active with its top on the bed. Set in `model.lakes.lake_records`.
+    lake_index : int
+        Index of the lake, used in messages. Set in `model.lakes.lake_records`.
+
+    Returns
+    -------
+    tuple[int, int] | None
+        Layer and cell of the bed connection, or None.
+
+    Raises
+    ------
+    SolverError
+        When the column of a moving shore has no active layer (E405).
     """
     nlay = int(idomain.shape[0])
     if dynamic_area:
@@ -232,6 +368,40 @@ def _horizontal_rows(
 
     Emits one row per layer and shared face whose vertical overlap exceeds
     `thinnest_bank` (m), skipping faces sealed by a cutoff wall.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    idomain : np.ndarray
+        Activity flag of each cell, (nlay, n). From `Column.idomain`.
+    top : np.ndarray
+        Top altitude of the cells in m. From `Column.top`.
+    botm : np.ndarray
+        Bottom altitude of each layer in m, (nlay, n). From `Column.botm`.
+    cell_id : int
+        Lake cell. Set in `model.lakes.lake_connections`.
+    lake_cells : set[int]
+        Every cell of the lake. Set in `model.lakes.lake_connections`.
+    lake_top : float
+        Top altitude of the lake cell in m. From `Column.top`.
+    lake_bottom : float
+        Bottom altitude of the layers the lake fills on this cell, in m. From `Column.botm`.
+    bedleak : float
+        Bed leakance in 1/s. Set in `model.lakes.lake_records`.
+    dynamic_area : bool
+        True when the cell stays active with its top on the bed. Set in `model.lakes.lake_records`.
+    sealed_pairs : set[tuple[int, int]]
+        Cell pairs (smaller id first) closed by a cutoff wall. Set in
+        `model.lakes.lake_connections`.
+    thinnest_bank : float
+        Least height in m of a shared band for the bank to exchange water. From
+        `LakeTolerances.thinnest_bank`.
+
+    Returns
+    -------
+    list[tuple[int, int, str, float, float, float, float, float]]
+        One row (layer, cell, kind, bedleak, belev, telev, length, width) per bank connection.
     """
     nlay = int(botm.shape[0])
     vertices = np.asarray(grid.vertices, dtype=float)
@@ -291,6 +461,47 @@ def lake_connections(
 
     Per lake cell: one VERTICAL bed row, then (unless disabled on a dynamic-area bed) the
     HORIZONTAL bank rows to active non-lake neighbours.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model, after the bed carving and the lake mask. Set in `model.model.build`.
+    lake_index : int
+        Index of the lake, from 0. Set in `model.lakes.lake_records`.
+    lake_id : str
+        Name of the lake. Set in `model.lakes.lake_records`.
+    cells : Sequence[int]
+        Cell ids of the lake. Set in `model.lakes.lake_records`.
+    bedleak : float
+        Bed leakance in 1/s, the `bed_leakance` of the lake. Set in `model.lakes.lake_records`.
+    occupied_layers : int, optional
+        Number of top layers the lake fills. Set in `model.lakes.lake_records`.
+    occupied_layers_by_cell : Mapping[int, int] | None, optional
+        Number of layers per cell id, which wins over `occupied_layers`. Set in
+        `model.lakes.lake_records`.
+    dynamic_area : bool, optional
+        True when the cells stay active with their top on the bed. Set in
+        `model.lakes.lake_records`.
+    bank_seepage : bool, optional
+        False drops the bank rows of a moving shore. Set in `model.lakes.lake_records`.
+    sealed_faces : Collection[tuple[int, int]] | None, optional
+        Cell pairs a cutoff wall closes, from `model.lake_wall.sealed_pairs`.
+    tolerances : LakeTolerances, optional
+        Heights under which two altitudes are the same. Set in `model.lakes.lake_records`.
+
+    Returns
+    -------
+    LakeConnections
+        Connection rows of the lake, one array per field.
+
+    Raises
+    ------
+    ConfigError
+        When the lake has no cell (E101).
+    SolverError
+        When the leakance is negative or no connection exists (E405).
     """
     if float(bedleak) < 0.0:
         raise SolverError(f"model.lakes bed_leakance must be >= 0, got {bedleak}.", code="E405")
@@ -349,7 +560,26 @@ def lake_connections(
 
 
 def _abacus_rows(lake_id: str, abacus: object) -> list[tuple[float, float, float]]:
-    """One abacus as `(stage, volume, sarea)` rows."""
+    """One abacus as `(stage, volume, sarea)` rows.
+
+    Parameters
+    ----------
+    lake_id : str
+        Name of the lake, used in messages. Set in `model.lakes.lake_records`.
+    abacus : object
+        Mapping of the `stage`, `volume` and `sarea` columns, or (stage, volume, sarea) rows. Set in
+        `model.lakes.lake_records`.
+
+    Returns
+    -------
+    list[tuple[float, float, float]]
+        One (stage, volume, sarea) row per level.
+
+    Raises
+    ------
+    ConfigError
+        When the abacus is missing or badly shaped (E101).
+    """
     where = f"model.lakes.{lake_id}.abacus"
     if abacus is None:
         raise ConfigError(f"{where} is required; declare [data] lake_abacus.", code="E101")
@@ -379,7 +609,31 @@ def _abacus_rows(lake_id: str, abacus: object) -> list[tuple[float, float, float
 
 
 def lake_table(lake_id: str, abacus: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sorted `(stage, volume, sarea)` arrays of one lake: stage & volume strictly rising, area non-decreasing."""
+    """Sort the stage, volume and sarea of one lake and refuse a bad table.
+
+    Stage and volume rise strictly, the area never decreases.
+
+    Parameters
+    ----------
+    lake_id : str
+        Name of the lake, used in messages. Set in `model.lakes.lake_records`.
+    abacus : object
+        Stage, volume and sarea of the lake, from `data.lakes.lake_abacus`.
+
+    Returns
+    -------
+    stage : np.ndarray
+        Stages in m.
+    volume : np.ndarray
+        Volume at each stage in m3.
+    sarea : np.ndarray
+        Surface area at each stage in m2.
+
+    Raises
+    ------
+    ConfigError
+        When the table has under 2 rows, a negative value or is not monotonic (E101).
+    """
     where = f"model.lakes.{lake_id}.abacus"
     rows = _abacus_rows(lake_id, abacus)
     if len(rows) < 2:
@@ -416,7 +670,24 @@ def lake_table(lake_id: str, abacus: object) -> tuple[np.ndarray, np.ndarray, np
 
 
 def _outlet_geometry(outlet: OutletOptions) -> tuple[float, float, float, float]:
-    """`(invert, width, rough, slope)` of one outlet in SI."""
+    """`(invert, width, rough, slope)` of one outlet in SI.
+
+    Parameters
+    ----------
+    outlet : OutletOptions
+        One entry of the `outlets` of a lake. Set in `model.lakes.lake_outlets`.
+
+    Returns
+    -------
+    invert : float
+        Crest or bed altitude in m.
+    width : float
+        Width in m.
+    rough : float
+        Manning roughness in s/m^(1/3).
+    slope : float
+        Bed slope in m/m.
+    """
     if isinstance(outlet, SpecifiedOutlet):
         return 0.0, 0.0, 0.0, 0.0
     if isinstance(outlet, ManningOutlet):
@@ -432,7 +703,26 @@ def _outlet_geometry(outlet: OutletOptions) -> tuple[float, float, float, float]
 def _mover_fields(
     outlet: OutletOptions, lake_index_by_id: Mapping[str, int]
 ) -> tuple[str | None, int | None, str, float]:
-    """Mover of one outlet as `(receiver kind, 0-based id, rule, amount)`."""
+    """Mover of one outlet as `(receiver kind, 0-based id, rule, amount)`.
+
+    Parameters
+    ----------
+    outlet : OutletOptions
+        One entry of the `outlets` of a lake. Set in `model.lakes.lake_outlets`.
+    lake_index_by_id : Mapping[str, int]
+        Index of each lake by name. Set in `model.lakes.lake_outlets`.
+
+    Returns
+    -------
+    receiver : str | None
+        `lake`, `reach` or None.
+    id : int | None
+        Index of the receiver from 0, -1 for the reach at the dam foot, or None.
+    rule : str
+        Rule of the transfer in capitals.
+    amount : float
+        Amount the rule reads.
+    """
     mover = outlet.mover
     if mover is None:
         return None, None, "FACTOR", 1.0
@@ -445,12 +735,35 @@ def _mover_fields(
 
 
 def release_key(outlet_index: int) -> str:
-    """The name of the discharge of one specified outlet among the series of its lake."""
+    """The name of the discharge of one specified outlet among the series of its lake.
+
+    Parameters
+    ----------
+    outlet_index : int
+        Global outlet number. Set in `model.lakes.lake_releases` or
+        `solvers.modflow6.lakes._lak_period_rows`.
+
+    Returns
+    -------
+    str
+        Key of the series in `Lake.forcings`.
+    """
     return f"release.{outlet_index}"
 
 
 def lake_outlets(lakes: Mapping[str, LakeOptions]) -> tuple[Outlet, ...]:
-    """The outlets of the lakes, in table order then outlet order."""
+    """The outlets of the lakes, in table order then outlet order.
+
+    Parameters
+    ----------
+    lakes : Mapping[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+
+    Returns
+    -------
+    tuple[Outlet, ...]
+        Every outlet with its global number.
+    """
     lake_index_by_id = {lake_id: idx for idx, lake_id in enumerate(lakes)}
     out: list[Outlet] = []
     for lake_index, options in enumerate(lakes.values()):
@@ -493,6 +806,26 @@ def lake_releases(
     """The discharge of each specified outlet of one lake, (nper,) in m3/s, by `release_key`.
 
     `outlets` are the resolved outlets of this lake, in the order of its `outlets` tables.
+
+    Parameters
+    ----------
+    options : LakeOptions
+        Options of the lake. Set in `model.lakes.lake_records`.
+    lake_id : str
+        Name of the lake. Set in `model.lakes.lake_records`.
+    outlets : Sequence[Outlet]
+        Resolved outlets of this lake. Set in `model.lakes.lake_records`.
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder`.
+    coverage_policy : str, optional
+        `refuse`, `warn` or `ignore` for a period a series does not cover. From `Given.policy`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Discharge of each specified outlet in m3/s, (nper,).
     """
     return {
         release_key(outlet.index): period_values(
@@ -514,9 +847,35 @@ def _refuse_reciprocal_weirs(
     """Refuse two weir outlets that spill into each other over the same crest.
 
     `same_crest` is the height (m) of each lake under which two crests are one.
+
+    Parameters
+    ----------
+    outlets : Sequence[Outlet]
+        Every outlet of the model. Set in `model.lakes.lake_outlets`.
+    lake_ids : Sequence[str]
+        Name of each lake, by index. From `Given.options`.
+    same_crest : Sequence[float]
+        Height in m of each lake under which two crests are one. Set in `model.lakes.lake_outlets`.
+
+    Raises
+    ------
+    ConfigError
+        When two weirs spill into each other over the same crest (E101).
     """
 
     def name(index: int) -> str:
+        """Return the name of a lake from its index.
+
+        Parameters
+        ----------
+        index : int
+            Index of the lake. Set in `model.lakes._refuse_reciprocal_weirs`.
+
+        Returns
+        -------
+        str
+            Name of the lake, or `lake<index>` out of range.
+        """
         return lake_ids[index] if 0 <= index < len(lake_ids) else f"lake{index}"
 
     weirs = [o for o in outlets if o.kind == "WEIR" and o.receiver >= 0]
@@ -552,6 +911,34 @@ def lake_forcings(
     An inflow or withdrawal both declared and loaded is refused: it would be counted once,
     from a source the user cannot see. Negative values are refused. Inflow and withdrawal
     are managed transfers, zero on the steady spin-up periods.
+
+    Parameters
+    ----------
+    options : LakeOptions
+        Options of the lake. Set in `model.lakes.lake_records`.
+    lake_id : str
+        Name of the lake. Set in `model.lakes.lake_records`.
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder`.
+    series_values : Mapping[str, Sequence[float]] | None, optional
+        Values per period of this lake by forcing name, from the records and the climate. Set in
+        `model.lakes.lake_records`.
+    coverage_policy : str, optional
+        `refuse`, `warn` or `ignore` for a period a series does not cover. From `Given.policy`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Values per period of each forcing, rates in m/s and discharges in m3/s, (nper,).
+
+    Raises
+    ------
+    ConfigError
+        When an inflow or withdrawal is both declared and loaded (E101).
+    SolverError
+        When a forcing has a negative value (E405).
     """
     out: dict[str, np.ndarray] = {}
     for keyword, kind in FORCING_KINDS.items():
@@ -600,6 +987,24 @@ def lake_runoff_areas(
     each take the ground whose D8 path meets them first, scaled down when these areas exceed
     `land_area`, so the runoff is never counted twice. Without a D8 pointer or a polygon per
     lake, `land_area` is split evenly.
+
+    Parameters
+    ----------
+    lake_ids : Sequence[str]
+        Names of the lakes. From `ModelOptions.lakes`.
+    land_area : float
+        Area of the basin without its lakes in m2. Set in `model.model.build`.
+    pointer : Raster | None
+        D8 pointer of the routed grid, from `Site.pointer`.
+    polygons : Mapping[str, object]
+        Footprint of each lake by id. From `LakeMeshLines.polygons`.
+    watershed : object | None
+        Catchment polygon. Set in `model.model.lake_climate_of`.
+
+    Returns
+    -------
+    dict[str, float]
+        Area that sends runoff to each lake in m2.
     """
     if len(lake_ids) == 1:
         return {lake_ids[0]: land_area}
@@ -627,6 +1032,24 @@ def catchment_lake_series(
     Rain and potential evaporation are rates in m/s on the lake surface. Runoff is
     `runoff_rate` (m/s) times the area of the lake in `runoff_areas` (m2), in m3/s; a lake
     with no area there gets no direct runoff.
+
+    Parameters
+    ----------
+    lake_ids : Sequence[str]
+        Names of the lakes. From `ModelOptions.lakes`.
+    rainfall : np.ndarray | None
+        Rain on the catchment in m/s, (nper,), from `model.climate.catchment_rate`.
+    evaporation : np.ndarray | None
+        Potential evaporation in m/s, (nper,), from `model.climate.catchment_rate`.
+    runoff_rate : np.ndarray | None
+        Overland runoff of the catchment in m/s, (nper,). From `Climate.runoff_rate`.
+    runoff_areas : Mapping[str, float]
+        Runoff area of each lake in m2, from `model.lakes.lake_runoff_areas`.
+
+    Returns
+    -------
+    dict[str, dict[str, np.ndarray]]
+        Series of each lake by name, rain and evaporation in m/s, runoff in m3/s.
     """
     out: dict[str, dict[str, np.ndarray]] = {}
     for lake_id in lake_ids:
@@ -640,7 +1063,20 @@ def catchment_lake_series(
 def _downstream_spillway_ref(
     options: LakeOptions, outlet_xy: tuple[float, float] | None
 ) -> tuple[float, float] | None:
-    """Dam-foot reference point of a lake with an auto spillway, else None."""
+    """Dam-foot reference point of a lake with an auto spillway, else None.
+
+    Parameters
+    ----------
+    options : LakeOptions
+        Options of the lake. Set in `model.lakes.spillway_seeds`.
+    outlet_xy : tuple[float, float] | None
+        Catchment outlet (x, y) in m, from `Site.outlet`.
+
+    Returns
+    -------
+    tuple[float, float] | None
+        Point of `discharge_at`, else the outlet, or None without a `downstream_reach` mover.
+    """
     for outlet in options.outlets:
         mover = outlet.mover
         if mover is not None and mover.downstream_reach:
@@ -658,8 +1094,36 @@ def spillway_seeds(
     wall_lines: Mapping[str, LineString] | None = None,
     outlet_xy: tuple[float, float] | None = None,
 ) -> dict[str, int]:
-    """Dam-foot seed cell of each lake with `downstream_reach = true`: lowest-top active
-    non-lake neighbour of the lake cell nearest the discharge point, downstream of any wall."""
+    """Find the dam-foot seed cell of each lake with `downstream_reach = true`.
+
+    The seed is the lowest-top active non-lake neighbour of the lake cell nearest the discharge
+    point, downstream of any wall.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Prepared.grid` or set in `pipeline.trial._of_trial`.
+    column : Column
+        Column of the model. Set in `model.model.build`.
+    cells_by_lake : Mapping[str, Sequence[int]]
+        Cells of each lake by id, from `model.lake_cells.lake_cells_of_lakes`.
+    lakes : Mapping[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+    wall_lines : Mapping[str, LineString] | None, optional
+        Snapped wall of each lake by id. From `model.model.dig_the_lakes`.
+    outlet_xy : tuple[float, float] | None, optional
+        Catchment outlet (x, y) in m, from `Site.outlet`.
+
+    Returns
+    -------
+    dict[str, int]
+        Seed cell of each lake, by id.
+
+    Raises
+    ------
+    ConfigError
+        When no active cell lies downstream of the wall on the shore (E101).
+    """
     from hydromodpy.model.lake_cells import downstream_of_wall
 
     seeds: dict[str, int] = {}
@@ -681,6 +1145,20 @@ def spillway_seeds(
             below = downstream_of_wall(wall, centroids, laying)
 
         def foot_cells(cell: int, below=below) -> list[int]:
+            """List the active non-lake neighbours of a cell, downstream of the wall.
+
+            Parameters
+            ----------
+            cell : int
+                Lake cell. Set in `model.lakes.spillway_seeds`.
+            below : np.ndarray | None, optional
+                Mask of the cells downstream of the wall, None without wall.
+
+            Returns
+            -------
+            list[int]
+                Ids of the neighbour cells.
+            """
             return [
                 int(nb)
                 for nb in neighbours(grid, cell)
@@ -710,7 +1188,24 @@ def _refuse_chd_connections(
     conn_cell: np.ndarray,
     chd_cells: Collection[tuple[int, int]],
 ) -> None:
-    """Refuse a lake connected to a constant-head cell."""
+    """Refuse a lake connected to a constant-head cell.
+
+    Parameters
+    ----------
+    lake_id : str
+        Name of the lake. Set in `model.lakes.lake_records`.
+    conn_layer : np.ndarray
+        Layer of each connection. From `LakeConnections.conn_layer`.
+    conn_cell : np.ndarray
+        Cell of each connection. From `LakeConnections.conn_cell`.
+    chd_cells : Collection[tuple[int, int]]
+        (layer, cell) pairs with a fixed head. From `model.model.held_cells`.
+
+    Raises
+    ------
+    SolverError
+        When a connection falls on a fixed head cell (E405).
+    """
     hit = sorted(
         {(int(lay), int(c)) for lay, c in zip(conn_layer, conn_cell, strict=True)} & set(chd_cells)
     )
@@ -740,12 +1235,46 @@ def lake_records(
 ) -> tuple[Lake, ...]:
     """Every declared lake as a frozen `Lake`, in table order.
 
-    `column` is the column after the bed carving and the lake mask, `cells_by_lake` the cells
-    of `lake_cells_of_lakes`, `abacus` the loaded columns of `[data] lake_abacus`, `beds` the
-    carved beds, `sealed_faces` the wall pairs of `lake_wall.sealed_pairs`, `series_values`
-    the per-period SI values of each lake from the records and the climate, `chd_cells` the
-    (layer, cell) pairs of a fixed head, `runoff_rate` the overland runoff of the catchment
-    per period in m/s, read by the lakes with `bed.exposed_band_runoff`.
+    Parameters
+    ----------
+    lakes : Mapping[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model, after the bed carving and the lake mask. Set in `model.model.build`.
+    cells_by_lake : Mapping[str, Sequence[int]]
+        Cells of each lake by id, from `model.lake_cells.lake_cells_of_lakes`.
+    abacus : Mapping[str, Mapping[str, list[float]]]
+        Columns of `[data] lake_abacus` by lake id, from `data.lakes.lake_abacus`.
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder`.
+    beds : Mapping[str, LakeBed] | None, optional
+        Carved bed of each lake by id, from `model.lake_bed.carve_lake_bed`.
+    sealed_faces : Mapping[str, Collection[tuple[int, int]]] | None, optional
+        Cell pairs each wall closes, by lake id, from `model.lake_wall.sealed_pairs`.
+    series_values : Mapping[str, Mapping[str, Sequence[float]]] | None, optional
+        Values per period of each lake in SI, from the records and the climate. From
+        `model.model.water_of_the_lakes`.
+    coverage_policy : str, optional
+        `refuse`, `warn` or `ignore` for a period a series does not cover. From `Given.policy`.
+    chd_cells : Collection[tuple[int, int]] | None, optional
+        (layer, cell) pairs with a fixed head. From `model.model.held_cells`.
+    runoff_rate : np.ndarray | None, optional
+        Overland runoff of the catchment per period in m/s, read with `bed.exposed_band_runoff`.
+        From `Climate.runoff_rate`.
+
+    Returns
+    -------
+    tuple[Lake, ...]
+        One `Lake` per declared lake, in table order.
+
+    Raises
+    ------
+    ConfigError
+        When a lake has no cell or lacks the runoff it asks for (E101).
     """
     all_outlets = lake_outlets(lakes)
     records: list[Lake] = []
@@ -997,7 +1526,18 @@ class LakeBedOptions(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """`bed = true` carves with the defaults."""
+        """`bed = true` carves with the defaults.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for the bed option.
+
+        Returns
+        -------
+        Any
+            Empty table for True, else the value unchanged.
+        """
         return {} if value is True else value
 
 

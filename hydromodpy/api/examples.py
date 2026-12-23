@@ -32,14 +32,33 @@ RELEASES = "https://github.com/HydroModPy/HydroModPy/archive/refs/tags/v{version
 
 
 def source() -> str:
-    """Where the examples come from: a folder, or the address of an archive."""
+    """Where the examples come from: a folder, or the address of an archive.
+
+    Returns
+    -------
+    str
+        Value of `HMP_EXAMPLES_SOURCE`, else the address of the archive of this release.
+    """
     from importlib.metadata import version
 
     return env("HMP_EXAMPLES_SOURCE") or RELEASES.format(version=version("hydromodpy"))
 
 
 def _unpacked(address: str, call: Call) -> Path:
-    """The folder of an archive in the cache, downloaded the first time."""
+    """The folder of an archive in the cache, downloaded the first time.
+
+    Parameters
+    ----------
+    address : str
+        Address of the archive, from `api.examples.source`.
+    call : Call
+        Bounds of the download. Set in `api.examples._projects`.
+
+    Returns
+    -------
+    Path
+        Folder of the unpacked archive in the cache.
+    """
     folder = cache_dir() / "examples" / sha256_value(address)[:16]
     if folder.is_dir():
         return folder
@@ -55,7 +74,23 @@ def _unpacked(address: str, call: Call) -> Path:
 
 
 def _projects(call: Call | None = None) -> dict[str, Path]:
-    """Name of each example -> its folder."""
+    """Name of each example -> its folder.
+
+    Parameters
+    ----------
+    call : Call | None, optional
+        Bounds of the download, None for a local call that allows every host and path.
+
+    Returns
+    -------
+    dict[str, Path]
+        Name of each example -> its folder.
+
+    Raises
+    ------
+    NotFoundError
+        When the source holds no `examples/projects` folder.
+    """
     where = source()
     root = (
         _unpacked(where, call or Call.local(cache_dir()))
@@ -75,6 +110,25 @@ def _projects(call: Call | None = None) -> dict[str, Path]:
 
 
 def _example(name: str, call: Call | None) -> Path:
+    """Give the folder of an example.
+
+    Parameters
+    ----------
+    name : str
+        Name of the example.
+    call : Call | None
+        Bounds of the download, None for a local call that allows every host and path.
+
+    Returns
+    -------
+    Path
+        Folder of the example.
+
+    Raises
+    ------
+    NotFoundError
+        When no example has this name.
+    """
     found = _projects(call)
     if name not in found:
         raise NotFoundError(
@@ -84,19 +138,54 @@ def _example(name: str, call: Call | None) -> Path:
 
 
 def _title_of(folder: Path) -> str:
-    """The first heading of the README of an example."""
+    """The first heading of the README of an example.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the example, from `api.examples._projects`.
+
+    Returns
+    -------
+    str
+        Text of the heading, empty when there is no README or no heading.
+    """
     readme = folder / "README.md"
     lines = readme.read_text(encoding="utf-8").splitlines() if readme.is_file() else []
     return next((line[2:].strip() for line in lines if line.startswith("# ")), "")
 
 
 def examples(call: Call | None = None) -> list[dict]:
-    """The name and the title of every example."""
+    """The name and the title of every example.
+
+    Parameters
+    ----------
+    call : Call | None, optional
+        Bounds of the download, None for a local call that allows every host and path.
+
+    Returns
+    -------
+    list[dict]
+        One dict per example, with the keys `name` and `title`.
+    """
     return [{"name": name, "title": _title_of(folder)} for name, folder in _projects(call).items()]
 
 
 def describe(name: str, call: Call | None = None) -> dict:
-    """What an example shows, and the files it holds."""
+    """What an example shows, and the files it holds.
+
+    Parameters
+    ----------
+    name : str
+        Name of the example.
+    call : Call | None, optional
+        Bounds of the download, None for a local call that allows every host and path.
+
+    Returns
+    -------
+    dict
+        Keys `name`, `title`, `files` (relative paths) and `bytes` (total size).
+    """
     folder = _example(name, call)
     files = sorted(p for p in folder.rglob("*") if p.is_file())
     return {
@@ -112,6 +201,25 @@ def install(name: str, folder: Path, call: Call | None = None) -> Path:
 
     The examples share the files of `examples/data`. The copy takes the ones it names in a `data`
     folder of its own, so it plays from anywhere.
+
+    Parameters
+    ----------
+    name : str
+        Name of the example.
+    folder : Path
+        Folder that receives the copy.
+    call : Call | None, optional
+        Bounds of the download, None for a local call that allows every host and path.
+
+    Returns
+    -------
+    Path
+        Folder of the copy, `folder` joined with `name`.
+
+    Raises
+    ------
+    StoreError
+        When the target folder exists.
     """
     target = Path(folder).expanduser() / name
     if target.exists():
@@ -129,7 +237,16 @@ def install(name: str, folder: Path, call: Call | None = None) -> Path:
 
 
 def _copy_data(file: Path, target: Path) -> None:
-    """Copy a shared file with the ones read beside it: the parts of a shapefile, the stations."""
+    """Copy a shared file with the ones read beside it: the parts of a shapefile, the stations.
+
+    Parameters
+    ----------
+    file : Path
+        Shared file or folder named by the example. Set in `api.examples.install`.
+    target : Path
+        Path of the copy under the `data` folder of the copied example. Set in
+        `api.examples.install`.
+    """
     if file.is_dir():
         shutil.copytree(file, target, dirs_exist_ok=True)
         return
@@ -139,7 +256,27 @@ def _copy_data(file: Path, target: Path) -> None:
 
 
 def starter(folder: Path, start: str = "synthetic") -> Path:
-    """Write one of the `STARTERS` as `project.toml` in `folder`. Never over an existing file."""
+    """Write one of the `STARTERS` as `project.toml` in `folder`. Never over an existing file.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the new project.
+    start : str, optional
+        Key of `STARTERS`. Set in `api.verbs.init`.
+
+    Returns
+    -------
+    Path
+        Path of the written project.toml.
+
+    Raises
+    ------
+    NotFoundError
+        When `start` is no key of `STARTERS`.
+    StoreError
+        When the file exists.
+    """
     if start not in STARTERS:
         raise NotFoundError(f"no starter named {start!r}{nearest(start, STARTERS)}", code="E002")
     target = Path(folder).expanduser() / PROJECT_FILE

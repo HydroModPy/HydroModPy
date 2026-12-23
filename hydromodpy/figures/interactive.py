@@ -61,7 +61,20 @@ SURFACES = ("ground_altitude", "water_table_altitude", "layer_bottom")
 
 
 def refuse_too_large(count: int, max_cells: int = 100_000) -> None:
-    """Refuse a mesh of more than `max_cells` cells, naming the count and the static figure."""
+    """Refuse a mesh of more than `max_cells` cells, naming the count and the static figure.
+
+    Parameters
+    ----------
+    count : int
+        Number of cells to draw. From `Run.grid` or set in `figures.interactive.interactive_map`.
+    max_cells : int, optional
+        Largest number of cells a page draws.
+
+    Raises
+    ------
+    DisplayError
+        When `count` is above `max_cells`.
+    """
     if count > max_cells:
         raise DisplayError(
             f"the mesh has {count:,} cells and an interactive figure draws up to {max_cells:,}: "
@@ -71,7 +84,24 @@ def refuse_too_large(count: int, max_cells: int = 100_000) -> None:
 
 
 def checked_layer(run: Run, variable: str, layer: int | None, solute: str | None = None) -> None:
-    """Refuse a layer the field does not have, naming the number of layers it has."""
+    """Refuse a layer the field does not have, naming the number of layers it has.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : str
+        Name of a field of the run, a key of `fields.FIELDS`.
+    layer : int | None
+        Layer asked for, 0 at the top, None for no check.
+    solute : str | None, optional
+        Solute of a concentration, when the run has several.
+
+    Raises
+    ------
+    DisplayError
+        When the field has no such layer.
+    """
     if layer is None:
         return
     sizes = run.field(variable, solute).sizes
@@ -84,10 +114,30 @@ def checked_layer(run: Run, variable: str, layer: int | None, solute: str | None
 
 
 def _fan(grid: Grid, cells: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """The triangles of the cells, each cell with its own vertices: the x and y of every vertex,
-    the triangles as an (n, 3) array of vertex numbers, and the vertices per cell k, so the
-    vertices of cell r are r * k to r * k + k - 1. A polygon with fewer corners than the widest
-    repeats its first corner, which gives an empty triangle."""
+    """Cut each cell into a fan of triangles.
+
+    Each cell has its own vertices, so the vertices of cell r are r * k to r * k + k - 1. A polygon
+    with fewer corners than the widest repeats its first corner, which gives an empty triangle.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the cells, from `runs.run.Run.grid`.
+    cells : np.ndarray
+        Indices of the cells to cut. Set in `figures.interactive.interactive_map` or
+        `figures.interactive.map_3d`.
+
+    Returns
+    -------
+    x : np.ndarray
+        x of every vertex.
+    y : np.ndarray
+        y of every vertex.
+    triangles : np.ndarray
+        (n, 3) vertex numbers of each triangle.
+    k : int
+        Number of vertices per cell.
+    """
     rings = grid.cells[cells]
     corners = np.where(rings >= 0, rings, rings[:, :1])
     n, k = corners.shape
@@ -101,7 +151,20 @@ def _fan(grid: Grid, cells: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndar
 
 
 def _plain(text: str) -> str:
-    """A matplotlib label with its mathtext unit as HTML: m$^3$ s$^{-1}$ becomes m<sup>3</sup> s<sup>-1</sup>."""
+    """Write the unit of a matplotlib label as HTML.
+
+    m$^3$ s$^{-1}$ becomes m<sup>3</sup> s<sup>-1</sup>.
+
+    Parameters
+    ----------
+    text : str
+        Label with a matplotlib mathtext unit.
+
+    Returns
+    -------
+    str
+        The label with the unit written in HTML.
+    """
     text = re.sub(r"\$(.*?)\$", r"\1", text)
     text = re.sub(r"\^\{(.*?)\}", r"<sup>\1</sup>", text)
     text = re.sub(r"\^(\d+)", r"<sup>\1</sup>", text)
@@ -109,9 +172,27 @@ def _plain(text: str) -> str:
 
 
 def _colouring(how: Any, norm: Any, style: theme.Style) -> tuple[Any, dict]:
-    """The colours of a quantity for plotly: the intensity to send for some values, and the style of
-    the trace. A log scale sends the log10 of the values and writes the values on its bar. A category
-    has one flat band per class, with its name."""
+    """Build the colours of a quantity for plotly.
+
+    A log scale sends the log10 of the values and writes the values on its bar. A category has one
+    flat band per class, with its name.
+
+    Parameters
+    ----------
+    how : Any
+        How the quantity is drawn, from `figures.quantities.shown`.
+    norm : Any
+        Colour normalisation, from `figures.quantities.norm_of`.
+    style : theme.Style
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    intensity : Any
+        Function that turns values into the intensity to send.
+    scaled : dict
+        Style of the trace, its colour scale, limits and colour bar.
+    """
     bar: dict[str, Any] = {"title": _plain(how.title)}
     if how.classes:
         colours, bands = class_colours(how, style)
@@ -148,6 +229,18 @@ def _colouring(how: Any, norm: Any, style: theme.Style) -> tuple[Any, dict]:
     bar |= {"tickvals": ticks.tolist(), "ticktext": [f"{10.0**tick:.3g}" for tick in ticks]}
 
     def decimal(values: np.ndarray) -> np.ndarray:
+        """Take the log10 of the positive values.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Values to colour, one per cell.
+
+        Returns
+        -------
+        np.ndarray
+            Their log10, NaN where a value is not positive.
+        """
         return np.log10(np.where(values > 0, values, np.nan))
 
     return decimal, {"colorscale": scale, "cmin": low, "cmax": high, "colorbar": bar}
@@ -165,6 +258,25 @@ def _scene(
 
     The elevations stay in metres on the z axis; `exaggeration` only stretches the z axis of the
     scene, as `exaggeration * z_span / max(x_span, y_span)` against the x and y axes.
+
+    Parameters
+    ----------
+    crs : Any
+        CRS of the mesh, from `Grid.crs`, or None.
+    span : tuple[float, float]
+        Extent of the mesh along x and y, in m. Set in `figures.interactive.interactive_map` or
+        `figures.interactive.map_3d`.
+    top : bool, optional
+        True for a map seen from above with an orthographic camera.
+    z_span : float, optional
+        Range of the elevations, in m. Set in `figures.interactive.map_3d`.
+    exaggeration : float, optional
+        Vertical stretch of the z axis, 1 for the true proportions.
+
+    Returns
+    -------
+    dict
+        Settings of the plotly 3D scene.
     """
     size = max(span)
     z_ratio = 0.01 if top else exaggeration * max(z_span, 1.0) / size
@@ -192,13 +304,39 @@ def _scene(
 
 
 def _active(run: Run) -> np.ndarray:
-    """The cells of the model, one bool per cell."""
+    """The cells of the model, one bool per cell.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    np.ndarray
+        One bool per cell, True when a layer of the cell is active.
+    """
     active = np.asarray(run.field("cell_activity").values) > 0
     return active.any(axis=0) if active.ndim == 2 else active
 
 
 def _at_time(run: Run, name: str, period: int) -> np.ndarray:
-    """A field of the run at one saved period, or as it is when it does not vary in time."""
+    """A field of the run at one saved period, or as it is when it does not vary in time.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    name : str
+        Name of the field, a key of `fields.FIELDS`.
+    period : int
+        Rank of the saved period. From `Run.period`.
+
+    Returns
+    -------
+    np.ndarray
+        The field at this period, or as it is when it does not vary in time.
+    """
     field = run.field(name)
     return field.isel(time=period) if "time" in field.dims else field
 
@@ -228,6 +366,44 @@ def _surface(
     middle of the scale, so its triangles go to a second trace in the colour of no data. A plain
     surface takes no `intensity`: plotly ignores the flat colour when an intensity is set. Only the
     trace with `showscale` carries the colour bar.
+
+    Parameters
+    ----------
+    go : Any
+        The module `plotly.graph_objects`.
+    x : np.ndarray
+        x of every vertex. From `figures.interactive._fan`.
+    y : np.ndarray
+        y of every vertex. From `figures.interactive._fan`.
+    triangles : np.ndarray
+        (n, 3) vertex numbers of each triangle. From `figures.interactive._fan`.
+    k : int
+        Number of vertices per cell. From `figures.interactive._fan`.
+    z : np.ndarray
+        One elevation per cell, repeated on its vertices.
+    hover : list[str]
+        One hover text per cell. Set in `figures.interactive.interactive_map` or
+        `figures.interactive.map_3d`.
+    colour : str | None, optional
+        Flat colour of the surface, None to colour by `intensity`. Set in
+        `figures.interactive.map_3d`.
+    opacity : float, optional
+        Opacity of the flat surface, 0 to 1. Set in `figures.interactive.map_3d`.
+    intensity : np.ndarray | None, optional
+        One value per cell that the colour scale reads, NaN for a cell without data. Set in
+        `figures.interactive.interactive_map` or `figures.interactive.map_3d`.
+    scaled : dict | None, optional
+        Style of the trace, its colour scale, limits and colour bar, from
+        `figures.interactive._colouring`.
+    no_data : str, optional
+        Colour of the cells without an intensity.
+    showscale : bool, optional
+        True when this trace carries the colour bar.
+
+    Returns
+    -------
+    list[Any]
+        One or two `Mesh3d` traces.
     """
     shared: dict[str, Any] = {
         "x": x.astype("float32"),
@@ -241,6 +417,18 @@ def _surface(
     }
 
     def corners(kept: np.ndarray) -> dict:
+        """Give the triangle corners as plotly reads them.
+
+        Parameters
+        ----------
+        kept : np.ndarray
+            (n, 3) vertex numbers of the triangles to draw. From `figures.interactive._fan`.
+
+        Returns
+        -------
+        dict
+            Arrays `i`, `j` and `k` of the trace.
+        """
         return {name: kept[:, n].astype("int32") for n, name in enumerate("ijk")}
 
     if colour is not None:
@@ -272,7 +460,22 @@ def _surface(
 
 
 def _hover_of(value: float, label: str, unit: str) -> str:
-    """The line of a value in a hover, "dry" when the cell holds none."""
+    """The line of a value in a hover, "dry" when the cell holds none.
+
+    Parameters
+    ----------
+    value : float
+        Value of the cell, not finite for a dry cell.
+    label : str
+        Name of the quantity.
+    unit : str
+        Unit written after the value.
+
+    Returns
+    -------
+    str
+        One line of hover text.
+    """
     if not np.isfinite(value):
         return f"{label}: dry"
     return f"{label}: {value:.4g} {unit}"
@@ -299,6 +502,32 @@ def interactive_map(
     Each cell is a fan of triangles with its own vertices, so the hover text of a cell carries its
     own numbers, and a cell without water says dry. The colours are the ones of `maps.map` at the
     same `limits`, so the two figures compare. The page is saved as HTML by `request.write`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Name of a field of the run, a key of `fields.FIELDS`.
+    time : Instant, optional
+        Date, "first", "last" or the rank of a period.
+    layer : Layer, optional
+        Layer, 0 at the top. None takes the first active one, or their sum for a flow.
+    solute : Solute, optional
+        Solute of a concentration, when the run has several.
+    limits : Limits, optional
+        Ends of the colour scale, in the unit the figure shows.
+    scale : Scale, optional
+        "linear" or "log" colour scale, None for the usual one of the variable.
+    max_cells : MaxCells, optional
+        Largest number of cells the page draws, about 0.6 kB of browser memory each.
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Any
+        The plotly figure.
     """
     import plotly.graph_objects as go
 
@@ -369,6 +598,24 @@ def interactive_series(
     A value of the run covers a whole period, so the line is a step held from the start to the end
     of its period, the last period included; the measure is drawn at the middle of the period it
     was averaged over. The page is saved as HTML by `request.write`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable
+        Name of the series of the run.
+    station : str | None, optional
+        Station of the series, None for the only one.
+    scale : Literal['linear', 'log'], optional
+        "linear" or "log" scale of the values.
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Any
+        The plotly figure.
     """
     import plotly.graph_objects as go
 
@@ -447,6 +694,41 @@ def map_3d(
     by the drawn layers, in the unit the figures show. The elevations stay in metres on the z axis
     and in the hover; `exaggeration` only stretches the z axis of the scene, and the title says by
     how much. The page is saved as HTML by `request.write`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Name of a field. A name of `figures.interactive.SURFACES` draws the surfaces, any other
+        colours the layers.
+    time : Instant, optional
+        Date, "first", "last" or the rank of a period.
+    exaggeration : Exaggeration, optional
+        Vertical stretch of the 3D block, 1 for the true proportions.
+    layer : Layer, optional
+        Layer, 0 at the top. None takes the first active one, or their sum for a flow.
+    solute : Solute, optional
+        Solute of a concentration, when the run has several.
+    limits : Limits, optional
+        Ends of the colour scale, in the unit the figure shows.
+    scale : Scale, optional
+        "linear" or "log" colour scale, None for the usual one of the variable.
+    max_cells : MaxCells, optional
+        Largest number of cells the page draws.
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Any
+        The plotly figure.
+
+    Raises
+    ------
+    DisplayError
+        When an option does not fit the variable, `exaggeration` is not positive or the mesh is too
+        large.
     """
     import plotly.graph_objects as go
 

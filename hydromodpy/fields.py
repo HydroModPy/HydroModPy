@@ -36,7 +36,45 @@ DIMENSIONS = {
 
 @dataclass(frozen=True)
 class Field:
-    """One stored or derived field: units, axes, CF attributes, and spatial reduction."""
+    """One stored or derived field: units, axes, CF attributes, and spatial reduction.
+
+    Parameters
+    ----------
+    units : str
+        Unit of the values (UDUNITS).
+    shape : str
+        Name of the axes of the array, a key of `fields.DIMENSIONS`.
+    long_name : str
+        Descriptive name, written as the CF `long_name` attribute.
+    quantity : str
+        Kind of physical quantity, such as "head" or "cell_flow".
+    label : str
+        Short name shown on figures.
+    reduction : Reduction, optional
+        How the field reduces over space: "sum" for an extensive m3/s per cell, "mean" for an
+        intensive value, or "none".
+    standard_name : str, optional
+        CF standard name, empty when the field has none.
+    cell_methods : str, optional
+        CF `cell_methods` attribute, empty to write none.
+    derived_by : str, optional
+        Origin of the values: "solver", "read" or "core".
+    csdms : str, optional
+        CSDMS standard name, empty when the field has none.
+    sign : str | None, optional
+        Sign the values can take: "positive", "negative" or "both". None when not stated.
+    log : bool | None, optional
+        True when the field is drawn on a logarithmic scale, None to keep the default of its
+        quantity.
+    observed : str | None, optional
+        Variable of the observed data comparable with the field, None when there is none.
+    classes : tuple[tuple[int, str], ...], optional
+        Pairs (value, name) of the classes of a categorical field, empty otherwise.
+    stored_at : str, optional
+        Step of the run that stores the field, such as "extract" or "prepare_solver".
+    grid_mapping : str, optional
+        Name of the CF grid mapping variable, empty to write none.
+    """
 
     units: str
     shape: str
@@ -58,7 +96,32 @@ class Field:
 
 @dataclass(frozen=True)
 class Series:
-    """One station series of `tables/timeseries.parquet` (no Zarr array)."""
+    """One station series of `tables/timeseries.parquet` (no Zarr array).
+
+    Parameters
+    ----------
+    long_name : str
+        Descriptive name of the series.
+    units : str
+        Unit of the values (UDUNITS).
+    quantity : str
+        Kind of physical quantity, such as "flow" or "head".
+    label : str
+        Short name shown on figures.
+    shape : str, optional
+        Axes of the series, "time" by default.
+    standard_name : str, optional
+        CF standard name, empty when the series has none.
+    sign : str | None, optional
+        Sign the values can take: "positive", "negative" or "both". None when not stated.
+    log : bool | None, optional
+        True when the series is drawn on a logarithmic scale, None to keep the default of its
+        quantity.
+    observed : str | None, optional
+        Variable of the observed data comparable with the series, None when there is none.
+    classes : tuple[tuple[int, str], ...], optional
+        Pairs (value, name) of the classes of a categorical series, empty otherwise.
+    """
 
     long_name: str
     units: str
@@ -73,7 +136,23 @@ class Series:
 
 
 def solute_slug(name: str) -> str:
-    """Lowercase alphanumeric identifier of a solute name, for `concentration_<slug>`."""
+    """Lowercase alphanumeric identifier of a solute name, for `concentration_<slug>`.
+
+    Parameters
+    ----------
+    name : str
+        Name of the solute, converted to a string.
+
+    Returns
+    -------
+    str
+        Name in lowercase, each run of other characters replaced by `_`.
+
+    Raises
+    ------
+    ValueError
+        When the name has no letter or digit.
+    """
     slug = re.sub(r"[^A-Za-z0-9]+", "_", str(name).strip()).strip("_").lower()
     if not slug:
         raise ValueError(f"solute name {name!r} has no alphanumeric character")
@@ -81,7 +160,18 @@ def solute_slug(name: str) -> str:
 
 
 def cf_attributes(name: str) -> dict[str, object]:
-    """The CF-1.11 / UGRID-1.0 attributes of a field written on its Zarr array."""
+    """The CF-1.11 / UGRID-1.0 attributes of a field written on its Zarr array.
+
+    Parameters
+    ----------
+    name : str
+        Name of the field, a key of `fields.FIELDS`.
+
+    Returns
+    -------
+    dict[str, object]
+        Attributes of the Zarr array, by attribute name.
+    """
     f = FIELDS[name]
     attrs: dict[str, object] = {"long_name": f.long_name, "units": f.units}
     if f.standard_name:

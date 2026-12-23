@@ -45,7 +45,27 @@ SAME_BOUNDS_M = 1e-9
 
 @dataclass(frozen=True)
 class Prepared:
-    """A project and what its steps made. A step not played yet leaves None."""
+    """A project and what its steps made. A step not played yet leaves None.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of the run.
+    call : Call
+        What the run may touch.
+    site : Site
+        Site of the run.
+    step : DataStep | None, optional
+        Result of the data step.
+    ground : Ground | None, optional
+        Result of the ground step.
+    soil : SoilProduct | None, optional
+        Daily soil balance, None without `[model.soil]`.
+    grid : Grid | None, optional
+        Mesh of the run.
+    model : Model | None, optional
+        Model of the run.
+    """
 
     project: ProjectBase
     call: Call
@@ -58,7 +78,27 @@ class Prepared:
 
 
 def prepare(project: ProjectBase, call: Call | None = None, *, until: str = "model") -> Prepared:
-    """Play the steps of a project up to one of `STEPS`, and give what each one made."""
+    """Play the steps of a project up to one of `STEPS`, and give what each one made.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to prepare.
+    call : Call | None, optional
+        What the run may touch, the one of the project when None.
+    until : str, optional
+        Last step to play: "site", "data", "mesh" or "model".
+
+    Returns
+    -------
+    Prepared
+        What each step played made.
+
+    Raises
+    ------
+    UsageError
+        When `until` names no step.
+    """
     if until not in STEPS:
         raise UsageError(f"no step {until!r}, the steps are {', '.join(STEPS)}", code="E001")
     prepared = prepare_inputs(project, project.call(call), until)
@@ -66,7 +106,22 @@ def prepare(project: ProjectBase, call: Call | None = None, *, until: str = "mod
 
 
 def prepare_inputs(project: ProjectBase, call: Call, until: str = "data") -> Prepared:
-    """The steps that read files and sources: the site, then the data."""
+    """The steps that read files and sources: the site, then the data.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to prepare.
+    call : Call
+        What the run may touch.
+    until : str, optional
+        "site" to stop after the site step, else the data step is played too.
+
+    Returns
+    -------
+    Prepared
+        Project with its site and, unless stopped, its data.
+    """
     with doing(call, "site"):
         prepared = Prepared(project, call, site_of(project.site, project.data, call))
         area = area_of(prepared.site)
@@ -79,7 +134,20 @@ def prepare_inputs(project: ProjectBase, call: Call, until: str = "data") -> Pre
 
 
 def prepare_model(prepared: Prepared, until: str = "model") -> Prepared:
-    """The steps that compute: the ground, the mesh, then the Model."""
+    """The steps that compute: the ground, the mesh, then the Model.
+
+    Parameters
+    ----------
+    prepared : Prepared
+        Project with its site and data, from `pipeline.prepare.prepare_inputs`.
+    until : str, optional
+        "mesh" to stop before the Model.
+
+    Returns
+    -------
+    Prepared
+        Copy with the ground, the grid and, unless stopped, the Model.
+    """
     project, call, step = prepared.project, prepared.call, prepared.step
     check_stop(call)
     with doing(call, "mesh"):
@@ -96,7 +164,19 @@ def prepare_model(prepared: Prepared, until: str = "model") -> Prepared:
 
 
 def model_step(prepared: Prepared) -> Prepared:
-    """The last step: the soil and the Model, on a mesh that is there."""
+    """The last step: the soil and the Model, on a mesh that is there.
+
+    Parameters
+    ----------
+    prepared : Prepared
+        Project with its site, data, ground and grid. Set in `pipeline.prepare.prepare_model` or
+        `pipeline.trial.record_trial`.
+
+    Returns
+    -------
+    Prepared
+        Copy with the soil and the Model.
+    """
     project, call, step, site = prepared.project, prepared.call, prepared.step, prepared.site
     with doing(call, "model"):
         options = project.model.soil
@@ -118,7 +198,20 @@ def model_step(prepared: Prepared) -> Prepared:
 
 
 def solver_of(project: ProjectBase) -> tuple[str, BaseModel]:
-    """The name of the flow solver and its options, with what the transports of the run read."""
+    """The name of the flow solver and its options, with what the transports of the run read.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to read.
+
+    Returns
+    -------
+    name : str
+        Name of the flow solver.
+    options : BaseModel
+        Options of the flow solver.
+    """
     options = project.solver
     for _, transport, _ in transports_of(project):
         if hasattr(transport, "flow_options"):
@@ -127,7 +220,18 @@ def solver_of(project: ProjectBase) -> tuple[str, BaseModel]:
 
 
 def transports_of(project: ProjectBase) -> list[tuple[str, ModuleType, BaseModel]]:
-    """The transports of the run in their order: label, solver module and options."""
+    """The transports of the run in their order: label, solver module and options.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to read. From `Prepared.project`.
+
+    Returns
+    -------
+    list[tuple[str, ModuleType, BaseModel]]
+        Label, solver module and options of each transport, in order.
+    """
     known = known_solvers("transport")
     return [(label, known[o.solver], o) for label, o in project.transport.items()]
 
@@ -136,7 +240,23 @@ def transports_of(project: ProjectBase) -> list[tuple[str, ModuleType, BaseModel
 
 
 def time_of(run_options: RunOptions) -> TimeAxis:
-    """The period axis of the run."""
+    """The period axis of the run.
+
+    Parameters
+    ----------
+    run_options : RunOptions
+        Section `[run]`.
+
+    Returns
+    -------
+    TimeAxis
+        Period axis of the run.
+
+    Raises
+    ------
+    ConfigError
+        When the axis cannot be built from `[run]`.
+    """
     try:
         return axis_of(run_options)
     except ValueError as error:
@@ -149,6 +269,18 @@ def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
     A raster already on the DEM grid is used as it is. A finer raster in the same CRS is
     averaged onto the DEM cells, because each DEM cell covers several source pixels; any
     other raster is warped bilinearly.
+
+    Parameters
+    ----------
+    raster : Raster
+        Map to put on the DEM grid. Set in `pipeline.prepare.surfaces_of`.
+    site : Site
+        Site whose DEM gives the grid. From `pipeline.prepare.model_site_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Values on the DEM grid, NaN where there is no data.
     """
     from rasterio.enums import Resampling
     from rasterio.transform import Affine
@@ -175,6 +307,23 @@ def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
     )
 
     def over(bounds: tuple[float, float, float, float], rows: int, cols: int) -> Affine:
+        """Give the north-up transform of an extent cut into cells.
+
+        Parameters
+        ----------
+        bounds : tuple[float, float, float, float]
+            Extent (xmin, ymin, xmax, ymax). From `Site.bounds` or set in
+            `pipeline.prepare._on_dem_grid`.
+        rows : int
+            Number of rows. Set in `pipeline.prepare._on_dem_grid`.
+        cols : int
+            Number of columns. Set in `pipeline.prepare._on_dem_grid`.
+
+        Returns
+        -------
+        Affine
+            Affine transform.
+        """
         xmin, ymin, xmax, ymax = bounds
         return Affine((xmax - xmin) / cols, 0.0, xmin, 0.0, (ymin - ymax) / rows, ymax)
 
@@ -196,7 +345,23 @@ def _on_dem_grid(raster: Raster, site: Site) -> np.ndarray:
 def surfaces_of(
     model: ModelOptions, loaded: dict[str, Loaded], site: Site
 ) -> dict[str, np.ndarray]:
-    """The maps the column reads (aquifer thickness or bottom, layer bases), on the DEM grid."""
+    """The maps the column reads (aquifer thickness or bottom, layer bases), on the DEM grid.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        Section `[model]`, read for the names of its maps. From `Prepared.project` or
+        `config.load.project_of`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, read for the maps. From `DataStep.loaded`.
+    site : Site
+        Site whose DEM gives the grid. From `pipeline.prepare.model_site_of`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Maps by name, on the DEM grid.
+    """
     names = model.map_names
     if not names:
         return {}
@@ -204,9 +369,23 @@ def surfaces_of(
 
 
 def model_site_of(site: Site, ground: Ground) -> Site:
-    """The site the Model reads: on the regularized bed when the bed was fitted, so the
-    model top and the stream bed never rise downstream. The routing, the catchment and
-    the stored rasters keep the notched ground."""
+    """Give the site the Model reads.
+
+    It is on the regularized bed when the bed was fitted, so the model top and the stream bed never
+    rise downstream. The routing, the catchment and the stored rasters keep the notched ground.
+
+    Parameters
+    ----------
+    site : Site
+        Site after the ground step. From `Prepared.site` or set in `pipeline.trial._of_trial`.
+    ground : Ground
+        Result of the ground step. From `Prepared.ground` or set in `pipeline.trial._of_trial`.
+
+    Returns
+    -------
+    Site
+        Site with its DEM replaced when the bed was fitted.
+    """
     if ground.bed is None:
         return site
     dem = np.where(np.isfinite(site.dem), window_of(ground.bed, site), np.nan)
@@ -226,6 +405,29 @@ def model_of(
 
     `before` is a Model of this site and this mesh, for what does not depend on its properties.
     `soil` is the balance of the `[model.soil]` of this project, when it is computed already.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of the run. From `Prepared.project` or `config.load.project_of`.
+    call : Call
+        What the run may touch. From `Prepared.call` or set in `pipeline.trial.play_trial`.
+    site : Site
+        Site the Model reads, from `pipeline.prepare.model_site_of`.
+    grid : Grid
+        Mesh of the run. From `Prepared.grid` or set in `pipeline.trial._of_trial`.
+    step : DataStep
+        Result of the data step. From `Prepared.step` or set in `pipeline.trial._of_trial`.
+    before : Model | None, optional
+        Model of the same site and mesh, for what does not depend on its properties, None for none.
+        From `Prepared.model`.
+    soil : SoilProduct | None, optional
+        Daily soil balance, None without a soil. Set in `pipeline.prepare.model_step`.
+
+    Returns
+    -------
+    Model
+        Model of the run.
     """
     options = project.model
     prior = None

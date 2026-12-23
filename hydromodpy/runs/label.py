@@ -28,14 +28,33 @@ Name = Literal["failed", "exploratory", "calibrated", "evaluated"]
 
 @dataclass(frozen=True)
 class Label:
-    """The label of a run, and why it has it."""
+    """The label of a run, and why it has it.
+
+    Parameters
+    ----------
+    name : Name
+        One of "failed", "exploratory", "calibrated" or "evaluated".
+    reason : str
+        Why the run has this label, in words.
+    """
 
     name: Name
     reason: str
 
 
 def label(run: Run) -> Label:
-    """The label of a run today."""
+    """The label of a run today.
+
+    Parameters
+    ----------
+    run : Run
+        Run to label.
+
+    Returns
+    -------
+    Label
+        Label and its reason, with the budget and bound remarks.
+    """
     if not sealed(run.path):
         why = run.outcome()["error"]
         return Label("failed", f"the run is {run.status}" + (f": {why}" if why else ""))
@@ -45,7 +64,18 @@ def label(run: Run) -> Label:
 
 
 def _known_defect(run: Run) -> Label | None:
-    """`exploratory` when the version of the run wrote wrong numbers in something it holds."""
+    """`exploratory` when the version of the run wrote wrong numbers in something it holds.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    Label | None
+        Label, None when no known defect touches what the run holds.
+    """
     if not run.changes.defects:
         return None
     version = run.provenance()["hydromodpy"]["version"]
@@ -62,6 +92,16 @@ def _from_calibration(run: Run) -> Label:
 
     The fact `calibration` of the seal reads `{session, status, windows: [[first, last]...], cost,
     at_bounds: [names]}`, with ISO dates.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    Label
+        Label given by the calibration of its parameters and by its scores.
     """
     facts = run.manifest()["facts"]
     made = facts.get("calibration")
@@ -88,7 +128,18 @@ def _from_calibration(run: Run) -> Label:
 
 
 def _scored(run: Run) -> list[tuple[date, date]]:
-    """The windows a score of the run was computed on."""
+    """The windows a score of the run was computed on.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    list[tuple[date, date]]
+        First and last day of each scored window, sorted.
+    """
     if "metrics" not in run.tables():
         return []
     rows = run.table("metrics")
@@ -98,7 +149,18 @@ def _scored(run: Run) -> list[tuple[date, date]]:
 
 
 def budget_error(run: Run) -> float | None:
-    """The largest error of the water budget over the run, %, None when no solver gave one."""
+    """The largest error of the water budget over the run, %, None when no solver gave one.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `checks` table is read.
+
+    Returns
+    -------
+    float | None
+        Largest absolute percent discrepancy, in %, None when no solver gave one.
+    """
     if "checks" not in run.tables():
         return None
     rows = run.table("checks")
@@ -107,12 +169,35 @@ def budget_error(run: Run) -> float | None:
 
 
 def _limit_of(run: Run) -> float:
-    """`[run] budget_warning` of the project the run played, %."""
+    """`[run] budget_warning` of the project the run played, %.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose configuration is read.
+
+    Returns
+    -------
+    float
+        Budget warning limit, in %.
+    """
     written = run.config().get("run", {}).get("budget_warning")
     return RunOptions.model_fields["budget_warning"].default if written is None else float(written)
 
 
 def _budget(run: Run) -> str | None:
+    """Say that the water budget is off.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    str | None
+        Sentence, None when the error is within the limit or unknown.
+    """
     error = budget_error(run)
     if error is None or error <= _limit_of(run):
         return None
@@ -120,5 +205,17 @@ def _budget(run: Run) -> str | None:
 
 
 def _bounds(run: Run) -> str | None:
+    """Say which parameters ended on a calibration bound.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    str | None
+        Sentence, None when no parameter did.
+    """
     stuck = run.manifest()["facts"].get("calibration", {}).get("at_bounds")
     return f"{', '.join(stuck)} ended on a bound of the calibration" if stuck else None

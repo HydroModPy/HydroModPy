@@ -132,6 +132,21 @@ def daily_pieces(series: pd.Series, max_gap_days: int, shortest: int) -> list[pd
     """Split a daily series at gaps > `max_gap_days`, linearly filling shorter internal gaps.
 
     A piece with fewer than `shortest` days of record is left out.
+
+    Parameters
+    ----------
+    series : pd.Series
+        Dated record of discharge or groundwater level.
+    max_gap_days : int
+        Longest gap in days that is filled by a straight line. From `GapRules.discharge_gap` or
+        `GapRules.head_gap`.
+    shortest : int
+        Fewest days of record a piece must hold. From `GapRules.shortest_piece`.
+
+    Returns
+    -------
+    list[pd.Series]
+        Daily pieces in date order.
     """
     import pandas as pd
 
@@ -162,7 +177,21 @@ def daily_pieces(series: pd.Series, max_gap_days: int, shortest: int) -> list[pd
 
 
 def annual_totals(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
-    """Annual sums (mm) scaled to full years, for the years covered on `covered_share`."""
+    """Annual sums (mm) scaled to full years, for the years covered on `covered_share`.
+
+    Parameters
+    ----------
+    daily : pd.Series
+        Daily series in mm.
+    gaps : GapRules, optional
+        Coverage a year needs to have a total. From `RechargeEstimatesOptions.gaps` or set in
+        `pipeline.estimates.soil_report`.
+
+    Returns
+    -------
+    pd.Series
+        Total of each covered year in mm, indexed by year.
+    """
     import pandas as pd
 
     daily = daily.dropna()
@@ -181,14 +210,38 @@ def annual_totals(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
 
 
 def turc(precipitation_mm: np.ndarray, temperature_c: np.ndarray) -> np.ndarray:
-    """Annual effective rainfall (mm) from precipitation (mm) and temperature (degC, Turc 1954)."""
+    """Annual effective rainfall (mm) from precipitation (mm) and temperature (degC, Turc 1954).
+
+    Parameters
+    ----------
+    precipitation_mm : np.ndarray
+        Annual precipitation, in mm.
+    temperature_c : np.ndarray
+        Annual mean air temperature, in degC.
+
+    Returns
+    -------
+    np.ndarray
+        Annual effective rainfall in mm, NaN where the capacity L is not positive.
+    """
     capacity = 300.0 + 25.0 * temperature_c + 0.05 * temperature_c**3
     safe = np.where(capacity > 0, capacity, np.nan)  # L <= 0 below ~ -10 degC
     return precipitation_mm * (1.0 - 1.0 / np.sqrt(0.9 + (precipitation_mm / safe) ** 2))
 
 
 def guttman_zuckerman(precipitation_mm: np.ndarray) -> np.ndarray:
-    """Annual recharge (mm) by the three-segment relation of Guttman and Zuckerman (1995)."""
+    """Annual recharge (mm) by the three-segment relation of Guttman and Zuckerman (1995).
+
+    Parameters
+    ----------
+    precipitation_mm : np.ndarray
+        Annual precipitation, in mm.
+
+    Returns
+    -------
+    np.ndarray
+        Annual recharge in mm, never negative.
+    """
     p = np.asarray(precipitation_mm, dtype=np.float64)
     recharge = np.where(
         p < 600.0, 0.45 * (p - 180.0), np.where(p < 1000.0, 0.88 * (p - 410.0), 0.97 * (p - 463.0))
@@ -197,7 +250,19 @@ def guttman_zuckerman(precipitation_mm: np.ndarray) -> np.ndarray:
 
 
 def kessler_correction(cpr: float) -> float:
-    """Signed percentage correction to the Jan-Apr rainfall share (Kessler 1967)."""
+    """Signed percentage correction to the Jan-Apr rainfall share (Kessler 1967).
+
+    Parameters
+    ----------
+    cpr : float
+        Relative anomaly of the September to December rain of the previous year. Set in
+        `model.estimates.kessler`.
+
+    Returns
+    -------
+    float
+        Signed correction in percentage points.
+    """
     for bound, step in KESSLER_STEPS:
         if abs(cpr) < bound:
             return float(np.sign(cpr)) * step
@@ -207,7 +272,22 @@ def kessler_correction(cpr: float) -> float:
 def kessler(
     precipitation_mm: np.ndarray, january_april_mm: np.ndarray, september_december_mm: np.ndarray
 ) -> np.ndarray:
-    """Annual recharge (mm) from Jan-Apr share corrected by prior Sep-Dec anomaly (Kessler 1967)."""
+    """Annual recharge (mm) from Jan-Apr share corrected by prior Sep-Dec anomaly (Kessler 1967).
+
+    Parameters
+    ----------
+    precipitation_mm : np.ndarray
+        Precipitation of consecutive years, in mm.
+    january_april_mm : np.ndarray
+        January to April precipitation of each year, in mm.
+    september_december_mm : np.ndarray
+        September to December precipitation of each year, in mm.
+
+    Returns
+    -------
+    np.ndarray
+        Annual recharge in mm, NaN for the first year.
+    """
     autumn_mean = float(np.mean(september_december_mm))
     recharge = np.full(len(precipitation_mm), np.nan)
     for j in range(1, len(precipitation_mm)):
@@ -224,7 +304,31 @@ def weather_estimate(
     temperature: pd.Series | None,
     gaps: GapRules = GapRules(),
 ) -> pd.Series:
-    """Annual recharge or effective rainfall (mm) for weather formula `name` on daily series."""
+    """Annual recharge or effective rainfall (mm) for weather formula `name` on daily series.
+
+    Parameters
+    ----------
+    name : str
+        Weather formula, `turc`, `guttman_zuckerman` or `kessler`.
+    precipitation : pd.Series | None
+        Daily precipitation in mm, from `model.climate.on_each_day`.
+    temperature : pd.Series | None
+        Daily air temperature in degC, from `model.climate.on_each_day`, read by `turc` only.
+    gaps : GapRules, optional
+        Coverage a year needs to have a total. From `RechargeEstimatesOptions.gaps`.
+
+    Returns
+    -------
+    pd.Series
+        Value of each year in mm, indexed by year.
+
+    Raises
+    ------
+    DataError
+        When a series is missing, or Kessler has fewer than two consecutive years (E206).
+    ValueError
+        When the name is not a weather estimator.
+    """
     import pandas as pd
 
     if name not in WEATHER_ESTIMATORS:
@@ -254,7 +358,15 @@ def weather_estimate(
 
 @dataclass(frozen=True)
 class SteadyRecharge:
-    """Constant recharge `Record` (mm/day) and the annual values (mm) averaged to build it."""
+    """Constant recharge `Record` (mm/day) and the annual values (mm) averaged to build it.
+
+    Parameters
+    ----------
+    record : Record
+        Constant recharge in mm/day over the window.
+    yearly : pd.Series
+        Annual values in mm that were averaged.
+    """
 
     record: Record
     yearly: pd.Series
@@ -267,12 +379,49 @@ def computed_recharge(
     window: tuple,
     gaps: GapRules = GapRules(),
 ) -> SteadyRecharge:
-    """Compute steady recharge `Record` (mm/day) over `window` as `mean(yearly) / 365.25`."""
+    """Compute steady recharge `Record` (mm/day) over `window` as `mean(yearly) / 365.25`.
+
+    Parameters
+    ----------
+    formula : str
+        Weather formula, from `[data.recharge]`.
+    precipitation : pd.Series | None
+        Daily precipitation in mm, from `model.climate.on_each_day`.
+    temperature : pd.Series | None
+        Daily air temperature in degC, from `model.climate.on_each_day`, None if not loaded.
+    window : tuple
+        Start and end dates of the recharge. Set in `pipeline.data._formula_recharge`.
+    gaps : GapRules, optional
+        Coverage a year needs to have a total.
+
+    Returns
+    -------
+    SteadyRecharge
+        Constant recharge and its annual values.
+
+    Raises
+    ------
+    DataError
+        When the formula does not read the weather or the window has no complete year (E201), or a
+        series is missing (E206).
+    """
     import pandas as pd
 
     start, end = (pd.Timestamp(t) for t in window)
 
     def cut(series: pd.Series | None) -> pd.Series | None:
+        """Cut a series to the window.
+
+        Parameters
+        ----------
+        series : pd.Series | None
+            Daily series, None when not loaded. From `model.climate.on_each_day`.
+
+        Returns
+        -------
+        pd.Series | None
+            Samples inside the window, None for None.
+        """
         if series is None:
             return None
         return series[(series.index >= start.normalize()) & (series.index <= end)]
@@ -308,6 +457,20 @@ def chapman_maxwell(discharge: np.ndarray, k: float, first_days: int) -> np.ndar
     """Baseflow (mm/day) by the one-parameter recursive filter of Chapman and Maxwell (1996).
 
     It starts from the lowest discharge of the `first_days`.
+
+    Parameters
+    ----------
+    discharge : np.ndarray
+        Daily specific discharge, in mm/day, without gaps.
+    k : float
+        Daily recession constant.
+    first_days : int
+        Days whose lowest discharge starts the baseflow.
+
+    Returns
+    -------
+    np.ndarray
+        Daily baseflow in mm/day.
     """
     q = np.asarray(discharge, dtype=np.float64)
     baseflow = np.empty_like(q)
@@ -321,6 +484,22 @@ def eckhardt(discharge: np.ndarray, k: float, bfi_max: float, first_days: int) -
     """Baseflow (mm/day) by the two-parameter recursive filter of Eckhardt (2005).
 
     It starts from the lowest discharge of the `first_days`.
+
+    Parameters
+    ----------
+    discharge : np.ndarray
+        Daily specific discharge, in mm/day, without gaps.
+    k : float
+        Daily recession constant.
+    bfi_max : float
+        Largest baseflow index the filter may give.
+    first_days : int
+        Days whose lowest discharge starts the baseflow.
+
+    Returns
+    -------
+    np.ndarray
+        Daily baseflow in mm/day.
     """
     q = np.asarray(discharge, dtype=np.float64)
     baseflow = np.empty_like(q)
@@ -335,7 +514,22 @@ def eckhardt(discharge: np.ndarray, k: float, bfi_max: float, first_days: int) -
 
 
 def recession_constant(discharge: np.ndarray, *, min_days: int, skip_days: int) -> float:
-    """Daily recession constant k = exp(mean(d ln Q / dt)) from falling stretches, or NaN."""
+    """Daily recession constant k = exp(mean(d ln Q / dt)) from falling stretches, or NaN.
+
+    Parameters
+    ----------
+    discharge : np.ndarray
+        Daily specific discharge, without gaps. Set in `model.estimates._baseflow_rows`.
+    min_days : int
+        Fewest days of a fall for it to be read. Set in `model.estimates._baseflow_rows`.
+    skip_days : int
+        First days of each fall left out. Set in `model.estimates._baseflow_rows`.
+
+    Returns
+    -------
+    float
+        Recession constant, NaN when no fall is long enough.
+    """
     q = np.asarray(discharge, dtype=np.float64)
     falling = np.diff(q) < 0
     slopes: list[float] = []
@@ -355,7 +549,30 @@ def recession_constant(discharge: np.ndarray, *, min_days: int, skip_days: int) 
 def wallingford_baseflow(
     gauge: pd.Series, gaps: GapRules = GapRules()
 ) -> tuple[list[pd.Series], pd.Series, pd.Series]:
-    """Return `(pieces, baseflow, yearly_bfi)` using the Wallingford filter (Gustard et al. 1992)."""
+    """Return `(pieces, baseflow, yearly_bfi)` using the Wallingford filter (Gustard et al. 1992).
+
+    Parameters
+    ----------
+    gauge : pd.Series
+        Daily discharge in mm/day, from `model.climate.gauge_mm_per_day`.
+    gaps : GapRules, optional
+        Gap and coverage rules of the record. From `RechargeEstimatesOptions.gaps` or set in
+        `pipeline.estimates.soil_report`.
+
+    Returns
+    -------
+    pieces : list[pd.Series]
+        Daily pieces of the gauge record.
+    baseflow : pd.Series
+        Daily baseflow in mm/day.
+    yearly_bfi : pd.Series
+        Baseflow index of each covered year.
+
+    Raises
+    ------
+    DataError
+        When the gauge has no long enough stretch (E206).
+    """
     import pandas as pd
 
     pieces = daily_pieces(gauge, gaps.discharge_gap, gaps.shortest_piece)
@@ -374,7 +591,28 @@ def wallingford_baseflow(
 def gauge_infiltration_ratio(
     gauge: pd.Series, gaps: GapRules = GapRules()
 ) -> tuple[float, pd.Series]:
-    """Suggested infiltration ratio (minimum yearly Wallingford BFI, rounded to 0.01) and indices."""
+    """Suggested infiltration ratio (minimum yearly Wallingford BFI, rounded to 0.01) and indices.
+
+    Parameters
+    ----------
+    gauge : pd.Series
+        Daily discharge in mm/day, from `model.climate.gauge_mm_per_day`.
+    gaps : GapRules, optional
+        Gap and coverage rules of the record. From `RechargeEstimatesOptions.gaps` or set in
+        `pipeline.estimates.soil_report`.
+
+    Returns
+    -------
+    ratio : float
+        Smallest yearly baseflow index, rounded to 0.01.
+    yearly : pd.Series
+        Baseflow index of each covered year.
+
+    Raises
+    ------
+    DataError
+        When no year of the gauge is covered enough or has a long enough stretch (E206).
+    """
     yearly = wallingford_baseflow(gauge, gaps)[2].dropna()
     if yearly.empty:
         raise DataError(
@@ -388,6 +626,25 @@ def closing_factor(gauge: pd.Series, water: pd.Series, common_days: int) -> floa
     """Scale factor `mean(gauge) / mean(water)` over their shared days (Abhervé 2022, eq. 12).
 
     It is refused under `common_days` of them.
+
+    Parameters
+    ----------
+    gauge : pd.Series
+        Daily discharge in mm/day, from `model.climate.gauge_mm_per_day`.
+    water : pd.Series
+        Daily recharge plus runoff of the run, in mm/day.
+    common_days : int
+        Fewest days the two series must share, from `[model.recharge_estimates.gaps]`.
+
+    Returns
+    -------
+    float
+        Scale factor, dimensionless.
+
+    Raises
+    ------
+    DataError
+        When the series share too few days (E206).
     """
     water = water.dropna()
     common = water.index.intersection(gauge.dropna().index)
@@ -402,6 +659,20 @@ def closing_factor(gauge: pd.Series, water: pd.Series, common_days: int) -> floa
 
 
 def _recessions(h: np.ndarray, tolerance: float) -> list[tuple[int, int]]:
+    """Find the falls of a daily head series.
+
+    Parameters
+    ----------
+    h : np.ndarray
+        Daily heads in m, without gaps.
+    tolerance : float
+        Daily rise in m that does not end a fall. From `RecessionSearch.head_noise`.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        Index of the first and last day of each fall.
+    """
     spans: list[tuple[int, int]] = []
     t = 1
     while t < h.size - 1:
@@ -430,6 +701,22 @@ def wtf(
     `correction='none'` computes RISE (`1000 * Sy * max(dh, 0)`). `correction='recession'`
     fits an exponential decay to daily declines (datum-independent) and adds back the missed
     decline between each recession and the next peak.
+
+    Parameters
+    ----------
+    head_m : np.ndarray
+        Daily groundwater head, in m, without gaps.
+    specific_yield : float
+        Specific yield at the piezometer.
+    correction : str, optional
+        `recession` to add back the missed decline, `none` for the rises only.
+    recession : RecessionSearch, optional
+        How the falls of the water table are found and fitted.
+
+    Returns
+    -------
+    np.ndarray
+        Daily recharge in mm.
     """
     h = np.asarray(head_m, dtype=np.float64)
     rises = np.zeros_like(h)
@@ -461,7 +748,21 @@ def wtf(
 
 
 def monthly_sums(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
-    """Monthly sums (mm) of the months covered on `covered_share` of their days."""
+    """Monthly sums (mm) of the months covered on `covered_share` of their days.
+
+    Parameters
+    ----------
+    daily : pd.Series
+        Daily series in mm. From `model.estimates.estimate_recharge.cut` or set in
+        `model.estimates.estimate_recharge`.
+    gaps : GapRules, optional
+        Coverage a month needs to have a total. From `RechargeEstimatesOptions.gaps`.
+
+    Returns
+    -------
+    pd.Series
+        Total of each covered month in mm.
+    """
     daily = daily.dropna()
     if daily.empty:
         return daily
@@ -473,6 +774,30 @@ def monthly_sums(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
 
 
 def _row(method, quantity, value, *, year=None, month=None, station=None, unit="mm") -> dict:
+    """Build one row of the comparison.
+
+    Parameters
+    ----------
+    method : str
+        Name of the method.
+    quantity : str
+        Name of the quantity.
+    value : float
+        Value of the row, in `unit`.
+    year : int | None, optional
+        Year of the value, None when it has none.
+    month : int | None, optional
+        Month of the value, None when it has none. Set in `model.estimates._monthly_rows`.
+    station : str | None, optional
+        Station of the value, None when it has none. Set in `model.estimates._wtf_rows`.
+    unit : str, optional
+        Unit of the value.
+
+    Returns
+    -------
+    dict
+        Row with method, station, year, month, quantity, value and unit.
+    """
     return {
         "method": method,
         "station": station,
@@ -485,16 +810,75 @@ def _row(method, quantity, value, *, year=None, month=None, station=None, unit="
 
 
 def _yearly_rows(method: str, quantity: str, yearly: pd.Series, station=None) -> list[dict]:
+    """Build one row per year.
+
+    Parameters
+    ----------
+    method : str
+        Name of the method.
+    quantity : str
+        Name of the quantity.
+    yearly : pd.Series
+        Values in mm indexed by year. From `model.estimates.annual_totals` or
+        `model.estimates.weather_estimate`.
+    station : str | None, optional
+        Station of the values, None for the basin. Set in `model.estimates._wtf_rows`.
+
+    Returns
+    -------
+    list[dict]
+        One row per year.
+    """
     return [_row(method, quantity, v, year=y, station=station) for y, v in yearly.items()]
 
 
 def _monthly_rows(method: str, quantity: str, daily: pd.Series, gaps: GapRules) -> list[dict]:
+    """Build one row per covered month.
+
+    Parameters
+    ----------
+    method : str
+        Name of the method.
+    quantity : str
+        Name of the quantity.
+    daily : pd.Series
+        Daily series in mm. From `model.estimates.estimate_recharge.cut` or set in
+        `model.estimates.estimate_recharge`.
+    gaps : GapRules
+        Coverage a month needs, from `[model.recharge_estimates.gaps]`.
+
+    Returns
+    -------
+    list[dict]
+        One row per covered month.
+    """
     sums = monthly_sums(daily, gaps)
     return [_row(method, quantity, v, year=m.year, month=m.month) for m, v in sums.items()]
 
 
 def _baseflow_rows(name: str, options: RechargeEstimatesOptions, gauge: pd.Series) -> list[dict]:
-    """Yearly baseflow of the filter `name`, with the parameters it used."""
+    """Yearly baseflow of the filter `name`, with the parameters it used.
+
+    Parameters
+    ----------
+    name : str
+        Baseflow filter, `wallingford`, `chapman_maxwell` or `eckhardt`. Set in
+        `model.estimates.estimate_recharge`.
+    options : RechargeEstimatesOptions
+        Table `[model.recharge_estimates]`. From `pipeline.data.estimates_of`.
+    gauge : pd.Series
+        Daily discharge in mm/day, from `model.climate.gauge_mm_per_day`.
+
+    Returns
+    -------
+    list[dict]
+        Rows of the yearly recharge and of the parameters used.
+
+    Raises
+    ------
+    DataError
+        When the record is too short, or `k` or `bfi_max` cannot be read from it (E206).
+    """
     import pandas as pd
 
     gaps = options.gaps
@@ -533,7 +917,30 @@ def _baseflow_rows(name: str, options: RechargeEstimatesOptions, gauge: pd.Serie
 
 
 def _wtf_rows(options: WtfOptions, piezometry: Loaded | None, cut, gaps: GapRules) -> list[dict]:
-    """Yearly water-table-fluctuation recharge of each piezometer."""
+    """Yearly water-table-fluctuation recharge of each piezometer.
+
+    Parameters
+    ----------
+    options : WtfOptions
+        Table `[model.recharge_estimates.wtf]`. From `RechargeEstimatesOptions.wtf`.
+    piezometry : Loaded | None
+        Loaded `[data.groundwater_level]`, None when not loaded. Set in
+        `model.estimates.estimate_recharge`.
+    cut : Callable
+        Function that cuts a series to the run window.
+    gaps : GapRules
+        Gap and coverage rules, from `[model.recharge_estimates.gaps]`.
+
+    Returns
+    -------
+    list[dict]
+        One row per year and piezometer.
+
+    Raises
+    ------
+    DataError
+        When no groundwater level is loaded (E206).
+    """
     import pandas as pd
 
     if piezometry is None or not piezometry.records:
@@ -577,19 +984,81 @@ def estimate_recharge(
     method "run" and read by the closing factor. `rain_minus_etr` (a soil run) gives the
     monthly rain minus ETR beside the gauge (Abherve 2022, section 2.2.3). `compared`
     holds the daily water of soil laws and set-aside products, written yearly and monthly.
+
+    Parameters
+    ----------
+    options : RechargeEstimatesOptions
+        Table `[model.recharge_estimates]`. From `pipeline.data.estimates_of`.
+    loaded : dict[str, Loaded]
+        Loaded data by variable. From `DataStep.loaded`.
+    area_km2 : float | None
+        Catchment area in km2, None when unknown. From `pipeline.data.area_of`.
+    outline : object | None
+        Watershed polygon over which gridded data are averaged, from `Site.polygons`.
+    window : tuple | None
+        Start and end of the run, None to keep the whole series, from `[run]`.
+    run_water : tuple[pd.Series, pd.Series] | None
+        Daily basin recharge and runoff of the run in mm/day, None when it has none. Set in
+        `pipeline.estimates.estimates_report`.
+    rain_minus_etr : pd.Series | None, optional
+        Daily rain minus ETR of a soil run, in mm, None otherwise. Set in
+        `pipeline.estimates.estimates_report`.
+    compared : dict[str, tuple[pd.Series, pd.Series]] | None, optional
+        Daily recharge and runoff of soil laws and set-aside products, by name. Set in
+        `pipeline.estimates.estimates_report`.
+
+    Returns
+    -------
+    rows : list[dict]
+        Long rows of the comparison.
+    skipped : dict[str, str]
+        Reason why a method gave no row, by method.
     """
     import pandas as pd
 
     def cut(series):
+        """Cut a series to the run window.
+
+        Parameters
+        ----------
+        series : pd.Series | None
+            Dated series.
+
+        Returns
+        -------
+        pd.Series | None
+            Series inside the window, unchanged without a window.
+        """
         if series is None or window is None:
             return series
         start, end = (pd.Timestamp(t).normalize() for t in window)
         return series[(series.index >= start) & (series.index <= end)]
 
     def gauge():
+        """Read the outlet gauge in mm/day over the run window.
+
+        Returns
+        -------
+        pd.Series
+            Daily discharge in mm/day.
+        """
         return cut(gauge_mm_per_day(loaded.get("discharge"), area_km2))
 
     def weather(variable, unit="mm/day"):
+        """Read one daily basin weather series over the run window.
+
+        Parameters
+        ----------
+        variable : str
+            Name of the loaded variable.
+        unit : str | None, optional
+            Unit to convert station records to, None to keep their values.
+
+        Returns
+        -------
+        pd.Series | None
+            Daily series of the basin, None when not loaded.
+        """
         return cut(on_each_day(basin_series(loaded.get(variable), outline, unit=unit)))
 
     gaps = options.gaps
@@ -792,13 +1261,25 @@ class RechargeEstimatesOptions(Options):
         return list(dict.fromkeys(laws))
 
     def selected(self) -> tuple[str, ...]:
-        """The methods to run; "all" leaves wtf out when no specific yield is given."""
+        """The methods to run; "all" leaves wtf out when no specific yield is given.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Names of the methods to run.
+        """
         if self.methods == "all":
             return tuple(n for n in ESTIMATORS if n != "wtf" or self.wtf is not None)
         return tuple(n for n in ESTIMATORS if n in self.methods)
 
     def laws(self) -> tuple[str, ...]:
-        """The soil laws to compare with the run."""
+        """The soil laws to compare with the run.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Names of the soil laws.
+        """
         if self.soil_methods == "all":
             return tuple(LAWS)
         return tuple(n for n in LAWS if n in self.soil_methods)

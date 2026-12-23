@@ -59,7 +59,20 @@ _STATS = ("mean", "median", "min", "max", "p10", "p25")
 
 
 def face_rows(grid: Grid, family: str) -> np.ndarray:
-    """Boolean mask over the rows of the face table that belong to one family."""
+    """Boolean mask over the rows of the face table that belong to one family.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    family : str
+        Name of a face family.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean per face row, empty without a face table.
+    """
     table = grid.faces
     if table is None:
         return np.zeros(0, dtype=bool)
@@ -75,6 +88,23 @@ def side_cells(grid: Grid, side: str) -> np.ndarray:
     its generators a fixed head belongs on the boundary, so the side takes the cells whose
     centre lies on it, within `grid.touch.side_centre`, and falls back to the cells with a
     face on the side, with a warning, when no centre lies there.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid` or set in `pipeline.mesh.mesh_of`.
+    side : str
+        Side id, one of `SIDE_IDS`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cell ids.
+
+    Raises
+    ------
+    MeshError
+        When the side id is unknown.
     """
     if side not in SIDE_IDS:
         raise MeshError(f"unsupported side id {side!r}, use one of {SIDE_IDS}", code="E303")
@@ -93,12 +123,42 @@ def side_cells(grid: Grid, side: str) -> np.ndarray:
 
 
 def _box_edge(grid: Grid, side: str) -> tuple[int, float]:
+    """Locate one side of the vertex box.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid` or set in `pipeline.mesh.mesh_of`.
+    side : str
+        Side id, one of `SIDE_IDS`.
+
+    Returns
+    -------
+    axis : int
+        0 for x, 1 for y.
+    edge : float
+        Coordinate of the side on this axis, in m.
+    """
     axis = 0 if side in ("west_side", "east_side") else 1
     column = np.asarray(grid.vertices, dtype=float)[:, axis]
     return axis, float(column.min() if side in ("west_side", "south_side") else column.max())
 
 
 def _cells_centred_on_side(grid: Grid, side: str) -> np.ndarray:
+    """List the cells whose centre lies on one side.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid` or set in `pipeline.mesh.mesh_of`.
+    side : str
+        Side id, one of `SIDE_IDS`.
+
+    Returns
+    -------
+    np.ndarray
+        Cell ids.
+    """
     axis, edge = _box_edge(grid, side)
     size = np.sqrt(geometry(grid).areas)
     tolerance = np.maximum(_CENTRE_TOLERANCE_ABS_M, grid.touch.side_centre * size)
@@ -106,7 +166,18 @@ def _cells_centred_on_side(grid: Grid, side: str) -> np.ndarray:
 
 
 def stream_cells(grid: Grid) -> np.ndarray:
-    """Sorted ids of the river cells: both sides of every `rivers` face, else its chains."""
+    """Sorted ids of the river cells: both sides of every `rivers` face, else its chains.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cell ids.
+    """
     rows = face_rows(grid, RIVERS)
     if rows.any():
         cells = np.concatenate([grid.faces.cell_a[rows], grid.faces.cell_b[rows]])
@@ -120,6 +191,19 @@ def label_cells(grid: Grid, label: str) -> np.ndarray:
 
     `stream` and `river` give the river cells, a side id the cells of that side, and
     `boundary:<name>` every cell with a face in that boundary family.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    label : str
+        Support label, such as `stream`, a side id or `boundary:<name>`. Set in
+        `model.boundaries.resolve_cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cell ids.
     """
     text = str(label).strip()
     if text in _RIVER_LABELS:
@@ -132,7 +216,18 @@ def label_cells(grid: Grid, label: str) -> np.ndarray:
 
 
 def side_center_offset_m(grid: Grid) -> np.ndarray:
-    """Distance [m] from the centre of each side cell to its side, on the four box sides."""
+    """Distance [m] from the centre of each side cell to its side, on the four box sides.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. Set in `pipeline.mesh.mesh_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Distances in m, one per side cell.
+    """
     distances = []
     for side in SIDE_IDS:
         cells = side_cells(grid, side)
@@ -144,7 +239,20 @@ def side_center_offset_m(grid: Grid) -> np.ndarray:
 
 
 def annotate_side_cells(grid: Grid, statement: str) -> Grid:
-    """The grid with the engine's side statement added to its notes."""
+    """The grid with the engine's side statement added to its notes.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells, from the engine.
+    statement : str
+        Sentence of the engine on the side cells.
+
+    Returns
+    -------
+    Grid
+        Grid with the note.
+    """
     return amend(grid, notes=(*grid.notes, statement))
 
 
@@ -153,7 +261,23 @@ def annotate_side_cells(grid: Grid, statement: str) -> Grid:
 
 @dataclass(frozen=True)
 class ZonalTop:
-    """Per-cell top from a DEM, with its provenance."""
+    """Per-cell top from a DEM, with its provenance.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Top of each cell, (n_cells,), the zonal value where trusted, else the centre sample.
+    n_pixels : np.ndarray
+        Finite DEM pixels inside each cell, (n_cells,).
+    n_channel_pixels : np.ndarray
+        Finite channel pixels inside each cell, (n_cells,).
+    is_channel : np.ndarray
+        Whether the cell holds a channel pixel, (n_cells,) bool.
+    used_zonal : np.ndarray
+        Whether the cell took a zonal value, (n_cells,) bool.
+    info : dict[str, float]
+        Counts of cells and lowering depths in m.
+    """
 
     top: np.ndarray  # (n_cells,) zonal where trusted, centroid sample elsewhere
     n_pixels: np.ndarray  # (n_cells,) finite DEM pixels inside each cell
@@ -168,6 +292,21 @@ def rasterize_cell_ids(grid: Grid, *, transform, out_shape: tuple[int, int]) -> 
 
     A pixel belongs to the cell whose polygon contains its centre. `transform` is the
     rasterio order (a, b, c, d, e, f).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells.
+    transform : affine.Affine or tuple
+        Affine transform of the raster in rasterio order (a, b, c, d, e, f). From
+        `ChannelTree.transform` or `Site.transform`.
+    out_shape : tuple[int, int]
+        Rows and columns of the raster. From `ChannelTree.link` or `Site.dem`.
+
+    Returns
+    -------
+    np.ndarray
+        Cell id of each pixel, -1 outside the mesh.
     """
     from rasterio import Affine
     from rasterio.features import rasterize
@@ -190,6 +329,27 @@ def _grouped_reduce(labels: np.ndarray, values: np.ndarray, *, n_cells: int, sta
     """Per-cell statistic over the pixels whose label is the cell id (NaN if empty).
 
     Only pixels with a finite value and `0 <= label < n_cells` contribute.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        Cell id of each pixel, -1 for none. Set in `mesh.cells.zonal_top`.
+    values : np.ndarray
+        Value of each pixel. Set in `mesh.cells.zonal_top`.
+    n_cells : int
+        Number of cells. Set in `mesh.cells.zonal_top`.
+    stat : str
+        Statistic, one of `_STATS`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Statistic of each cell, NaN without pixels.
+
+    Raises
+    ------
+    MeshError
+        When the statistic is unknown.
     """
     if stat not in _STATS:
         raise MeshError(f"unsupported zonal stat {stat!r}, use one of {_STATS}", code="E303")
@@ -217,6 +377,20 @@ def _grouped_reduce(labels: np.ndarray, values: np.ndarray, *, n_cells: int, sta
 
 
 def _pixel_counts(labels: np.ndarray, n_cells: int) -> np.ndarray:
+    """Count the pixels of each cell.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        Cell id of each pixel, -1 for none. Set in `mesh.cells.zonal_top`.
+    n_cells : int
+        Number of cells. Set in `mesh.cells.zonal_top`.
+
+    Returns
+    -------
+    np.ndarray
+        Count per cell.
+    """
     lab = np.asarray(labels, dtype=np.int64).reshape(-1)
     keep = (lab >= 0) & (lab < n_cells)
     return np.bincount(lab[keep], minlength=n_cells)[:n_cells]
@@ -250,6 +424,55 @@ def zonal_top(
     spike guard on hillslope cells. `active` leaves the other cells on `centroid_top`.
     `min_thickness_m` keeps a lowered top above `bottom`. Pixels come from `labels`, or
     from `grid` burned on the DEM grid.
+
+    Parameters
+    ----------
+    grid : Grid | None, optional
+        Mesh of the model cells, burned on the DEM grid when `labels` is None.
+    labels : np.ndarray | None, optional
+        Cell id of each DEM pixel, -1 outside, None to burn `grid`. From
+        `model.column.regular_pixel_cells`.
+    active : np.ndarray | None, optional
+        Cells that may take a zonal value, None for all. Set in `model.column._lower_crossing_cells`
+        or `model.column._zonal_regular_top`.
+    dem : np.ndarray
+        Elevations in m, (rows, columns), from `Site.dem`.
+    transform : affine.Affine or tuple
+        Affine transform of the DEM in rasterio order, from `Site.transform`.
+    out_shape : tuple[int, int]
+        Rows and columns of the DEM. From `Site.dem`.
+    centroid_top : np.ndarray
+        Top of each cell from one sample at its centre, in m. From `model.surface.sample_bilinear`
+        or set in `model.column._surfaces_on_cells`.
+    nodata : float, optional
+        No-data value of the DEM, from `Site.nodata`.
+    channel_mask : np.ndarray | None, optional
+        Boolean per pixel, True on a channel, None for no channel. Set in
+        `model.column._lower_crossing_cells` or `model.column._zonal_top`.
+    hillslope_stat : str, optional
+        Statistic of the cells without a channel pixel, such as "median". From
+        `TopOptions.statistic`.
+    channel_stat : str, optional
+        Statistic of the cells with a channel pixel, such as "min".
+    min_pixels : int, optional
+        Fewest pixels for a zonal value on a hillslope cell. From `TopOptions.min_pixels`.
+    spike_guard_tol_m : float, optional
+        Largest gap to the centre sample on a hillslope cell, in m, 0 for no guard. From
+        `TopOptions.spike_guard`.
+    bottom : np.ndarray | None, optional
+        Bottom of each cell in m, None without one. Set in `model.column._surfaces_on_cells`.
+    min_thickness_m : float, optional
+        Least thickness kept above `bottom`, in m. From `TopOptions.min_thickness`.
+
+    Returns
+    -------
+    ZonalTop
+        Top of each cell with its provenance.
+
+    Raises
+    ------
+    MeshError
+        When neither `grid` nor `labels` is given or a statistic is unknown.
     """
     dem = np.asarray(dem, dtype=float)
     centroid_top = np.asarray(centroid_top, dtype=float).reshape(-1)
@@ -333,7 +556,27 @@ def zonal_top(
 
 
 def _in_grid_crs(geometries, grid_crs: str | None, geometry_crs) -> list:
-    """The non-empty geometries in the CRS of the grid, both CRS being mandatory."""
+    """The non-empty geometries in the CRS of the grid, both CRS being mandatory.
+
+    Parameters
+    ----------
+    geometries : iterable of shapely geometry
+        Geometries of one layer.
+    grid_crs : str | None
+        CRS of the grid, from `Grid.crs`.
+    geometry_crs : str or CRS
+        CRS of the geometries.
+
+    Returns
+    -------
+    list
+        Non-empty geometries in the CRS of the grid.
+
+    Raises
+    ------
+    MeshError
+        When one of the two CRS is missing.
+    """
     from pyproj import CRS, Transformer
     from shapely.ops import transform
 
@@ -367,6 +610,31 @@ def vector_cell_mask(
     cells whose centre the geometry contains. `distance_m` widens the touch test to every
     cell within that distance, and is refused with the centroid rule. `polygons` is
     `cell_polygons(grid.vertices, grid.cells)` when the caller already holds it.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells.
+    geometries : iterable of shapely geometry
+        Geometries of the layer.
+    geometry_crs : str or CRS
+        CRS of the geometries.
+    distance_m : float, optional
+        Distance by which the touch test is widened, in m.
+    rule : str, optional
+        "touch" or "centroid".
+    polygons : np.ndarray | None, optional
+        Cell polygons from `grid.cell_polygons`, None to build them.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean per cell.
+
+    Raises
+    ------
+    MeshError
+        When the rule is unknown, a distance goes with the centroid rule or a CRS is missing.
     """
     from shapely.strtree import STRtree
 
@@ -408,6 +676,20 @@ def watershed_cell_mask(grid: Grid, watershed, *, geometry_crs) -> np.ndarray:
     The catchment series of a run and the discharge of its calibration trial are summed
     over these cells, so a run and its trial read one support. `watershed` is the polygon
     (or polygons) of the delineated catchment, in `geometry_crs`.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells.
+    watershed : iterable of shapely geometry
+        Polygons of the delineated catchment.
+    geometry_crs : str or CRS
+        CRS of the polygons.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean per cell.
     """
     return vector_cell_mask(grid, watershed, geometry_crs=geometry_crs, rule="centroid")
 
@@ -419,6 +701,23 @@ def cell_area_fraction(
 
     A cell the layer contains gets 1, a cell it misses gets 0, and a cell its outline
     crosses gets the area of the intersection over the area of the cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Run.grid` or set in `model.descent.descent_of`.
+    geometries : iterable of shapely geometry
+        Areal geometries of the layer. Set in `model.descent.descent_of` or
+        `runs.export._zone_shares`.
+    geometry_crs : str or CRS
+        CRS of the geometries. From `Site.crs` or set in `runs.export._zone_shares`.
+    polygons : np.ndarray | None, optional
+        Cell polygons from `grid.cell_polygons`, None to build them.
+
+    Returns
+    -------
+    np.ndarray
+        Share of each cell, (n_cells,).
     """
     import shapely
 
@@ -454,7 +753,17 @@ def cell_area_fraction(
 
 @dataclass(frozen=True)
 class LineCrossingMask:
-    """The cells a linework crosses, and how many line parts needed the fallback."""
+    """The cells a linework crosses, and how many line parts needed the fallback.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean per cell, True where a line crosses.
+    n_fallback_parts : int
+        Line parts marked by the fallback.
+    n_outside_parts : int
+        Line parts that mark no cell.
+    """
 
     mask: np.ndarray
     n_fallback_parts: int
@@ -462,11 +771,39 @@ class LineCrossingMask:
 
 
 def _line_parts(geometries) -> list:
-    """The lines of non-zero length of geometries, multi-part ones opened. A non-line is refused."""
+    """The lines of non-zero length of geometries, multi-part ones opened. A non-line is refused.
+
+    Parameters
+    ----------
+    geometries : iterable of shapely geometry
+        Lines, possibly multi-part, None entries skipped. From `mesh.cells._in_grid_crs`.
+
+    Returns
+    -------
+    list
+        LineStrings.
+    """
     from shapely.geometry import LineString
     from shapely.geometry.base import BaseMultipartGeometry
 
     def open_up(items):
+        """Yield the LineStrings of nested geometries.
+
+        Parameters
+        ----------
+        items : iterable of shapely geometry
+            Geometries to open. From `mesh.cells._in_grid_crs`.
+
+        Yields
+        ------
+        shapely.geometry.LineString
+            Each non-empty line.
+
+        Raises
+        ------
+        MeshError
+            When a geometry is not a line.
+        """
         for item in items:
             if item is None:
                 continue
@@ -499,6 +836,24 @@ def line_crossing_cell_mask(
     neither Bresenham nor all-touched. Ties are conservative: a crossing on an edge marks
     both cells. A line part that crosses no segment marks the cell holding its midpoint,
     and a part that enters no usable cell marks nothing. `active` is applied last.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `NetworkGround.grid` or set in `mesh.regular._chain_of_line`.
+    geometries : iterable of shapely geometry
+        Lines of the layer. Set in `mesh.regular._chain_of_line` or `runs.network.prepare_network`.
+    geometry_crs : str or CRS
+        CRS of the lines. From `Grid.crs` or set in `runs.network.prepare_network`.
+    active : np.ndarray | None, optional
+        Boolean per cell applied to the mask, None for all cells.
+    polygons : np.ndarray | None, optional
+        Cell polygons from `grid.cell_polygons`, None to build them.
+
+    Returns
+    -------
+    LineCrossingMask
+        Mask with the counts of fallback and outside parts.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -573,6 +928,20 @@ def _face_graph_segments(grid: Grid, centres: np.ndarray, *, usable: np.ndarray)
 
     One segment per pair of usable cells sharing an edge, plus, for an edge no other usable
     cell shares, the half segment from the centre to the edge midpoint.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `NetworkGround.grid` or set in `mesh.regular._chain_of_line`.
+    centres : np.ndarray
+        Cell centres (n_cells, 2), in m. From `Grid.centres`.
+    usable : np.ndarray
+        Boolean per cell, False to leave a cell out. Set in `mesh.cells.line_crossing_cell_mask`.
+
+    Returns
+    -------
+    np.ndarray
+        Array of shapely LineStrings.
     """
     import shapely
 
@@ -625,6 +994,17 @@ class BarrierFace:
 
     `cell_a < cell_b` are the two cells sharing the face, `s` is the normalised position
     [0, 1] of the crossing along the line and `length` the face length [m].
+
+    Parameters
+    ----------
+    cell_a : int
+        Cell of the face with the smaller id.
+    cell_b : int
+        Other cell of the face.
+    s : float
+        Normalized position of the crossing along the line, in [0, 1].
+    length : float, optional
+        Length of the face, in m.
     """
 
     cell_a: int
@@ -638,6 +1018,20 @@ def barrier_faces_from_line(grid: Grid, line, *, exact_faces: bool) -> list[Barr
 
     They are the faces of `barrier_edges`. `s` is the edge midpoint's normalised position
     along the line, ties in edge order.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    line : shapely.geometry.LineString
+        Barrier line, from `model.barriers.barrier_line`.
+    exact_faces : bool
+        Whether the engine cuts the mesh along its lines, from `mesh.quality.DECLARATIONS`.
+
+    Returns
+    -------
+    list[BarrierFace]
+        Faces ordered along the line.
     """
     import shapely
 
@@ -668,6 +1062,21 @@ def barrier_edges(grid: Grid, line, *, exact_faces: bool) -> np.ndarray:
     they are the faces of the `barriers` family that lie on `line`, plus the faces `line`
     crosses where no family face covers it. On a staircase engine they are the faces `line`
     crosses.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    line : shapely.geometry.LineString
+        Barrier line, in m.
+    exact_faces : bool
+        Whether the engine cuts the mesh along its lines. Set in `model.barriers.barrier_rows` or
+        `model.lake_wall.cutoff_wall_faces`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted edge ids.
     """
     import shapely
 
@@ -700,7 +1109,23 @@ def barrier_edges(grid: Grid, line, *, exact_faces: bool) -> np.ndarray:
 
 
 def _family_edges_on_line(grid: Grid, line, exact_faces: bool) -> np.ndarray:
-    """Interior edge ids of the barrier family faces that lie on `line`, sorted."""
+    """Interior edge ids of the barrier family faces that lie on `line`, sorted.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    line : shapely.geometry.LineString
+        Barrier line, in m.
+    exact_faces : bool
+        Whether the engine cuts the mesh along its lines, else no edge is returned. Set in
+        `model.barriers.barrier_rows` or `model.lake_wall.cutoff_wall_faces`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted edge ids.
+    """
     import shapely
 
     table = grid.faces
@@ -721,6 +1146,20 @@ def _uncovered(grid: Grid, line, edges: np.ndarray) -> list[tuple[float, float]]
 
     A face covers the stretch between the projections of its two nodes on the line.
     Stretches shorter than `grid.touch.barrier_gap` of the median face are dropped.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    line : shapely.geometry.LineString
+        Barrier line, in m.
+    edges : np.ndarray
+        Edge ids of the barrier faces on the line. From `mesh.cells._family_edges_on_line`.
+
+    Returns
+    -------
+    list[tuple[float, float]]
+        Stretches (start, end) in m along the line.
     """
     import shapely
 
@@ -748,6 +1187,18 @@ def crossed_edges(grid: Grid, line) -> np.ndarray:
     A line through cell centres lies along their segments and crosses none there, so it
     would bar nothing. It is then tested `grid.touch.centre_shift` of a link to its left, which
     bars the faces on that side of the centres.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid` or set in `mesh.regular.regular`.
+    line : shapely.geometry.LineString
+        Barrier line, in m.
+
+    Returns
+    -------
+    np.ndarray
+        Interior edge ids.
     """
     import shapely
     from shapely.strtree import STRtree
@@ -777,6 +1228,21 @@ def components_without(geo: Geometry, cut_a: np.ndarray, cut_b: np.ndarray) -> n
     The cut goes by cell pair: two cells that share several edges are split when their
     pair is cut, whatever edge the pair came from. Labels number the regions in the order
     of their first cell.
+
+    Parameters
+    ----------
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    cut_a : np.ndarray
+        First cell of each cut face. From `FamilyEdges.cell_a` or set in `mesh.voronoi.cell_zones`.
+    cut_b : np.ndarray
+        Second cell of each cut face, -1 on the boundary. From `FamilyEdges.cell_b` or set in
+        `mesh.voronoi.cell_zones`.
+
+    Returns
+    -------
+    np.ndarray
+        Region label of each cell.
     """
     n_cells = geo.n_cells
     interior = geo.edge_cells[:, 1] >= 0
@@ -793,6 +1259,18 @@ def family_regions(grid: Grid, family: str) -> np.ndarray:
     """The region label of every cell once the faces of `family` are cut.
 
     The cut goes by edge: two cells that share an edge outside the family stay in one region.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model cells. From `Given.grid`.
+    family : str
+        Name of the face family that cuts.
+
+    Returns
+    -------
+    np.ndarray
+        Region label of each cell, int64.
     """
     geo = geometry(grid)
     cut = np.zeros(geo.edge_nodes.shape[0], dtype=bool)
@@ -804,6 +1282,21 @@ def family_regions(grid: Grid, family: str) -> np.ndarray:
 
 
 def _components_across(geo: Geometry, cut: np.ndarray) -> np.ndarray:
+    """Label the connected cells once some edges are cut.
+
+    Parameters
+    ----------
+    geo : Geometry
+        Edge table of the mesh, from `grid.geometry`.
+    cut : np.ndarray
+        Boolean per edge, True for a cut edge. Set in `mesh.cells.components_without` or
+        `mesh.cells.family_regions`.
+
+    Returns
+    -------
+    np.ndarray
+        Region label of each cell.
+    """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 

@@ -26,7 +26,19 @@ from hydromodpy.time import TimeAxis
 
 @dataclass(frozen=True)
 class Well:
-    """One well: its 0-based layer, cell id, and rate per period in m3/s (negative pumps)."""
+    """One well: its 0-based layer, cell id, and rate per period in m3/s (negative pumps).
+
+    Parameters
+    ----------
+    name : str
+        Name of the well in `[model.wells]`.
+    layer : int
+        Layer of the well, counted from 0.
+    cell : int
+        Cell id of the well.
+    rate : np.ndarray
+        Rate per period in m3/s, float64 (nper,), negative when the well pumps.
+    """
 
     name: str
     layer: int
@@ -35,7 +47,32 @@ class Well:
 
 
 def well_cell(grid: Grid, column: Column, well_id: str, options: WellOptions) -> tuple[int, int]:
-    """Resolve the 0-based `(layer, cell)` of one well on `grid` and `column`."""
+    """Resolve the 0-based `(layer, cell)` of one well on `grid` and `column`.
+
+    Parameters
+    ----------
+    grid : Grid
+        Grid of the model. From `Prepared.grid` or set in `pipeline.trial._of_trial`.
+    column : Column
+        Layers and activity of each cell. Set in `model.model.build`.
+    well_id : str
+        Name of the well in `[model.wells]`. Set in `model.wells.build_wells`.
+    options : WellOptions
+        Place and layer of the well, from `[model.wells.<name>]`.
+
+    Returns
+    -------
+    layer : int
+        Layer of the well, counted from 0.
+    cell : int
+        Cell id of the well.
+
+    Raises
+    ------
+    ConfigError
+        When the address does not fit the mesh, or targets an inactive cell or a layer that does not
+        exist.
+    """
     where = f"model.wells.{well_id}"
     nlay, n = column.botm.shape[0], grid.n_cells
     if options.cell is not None:
@@ -85,7 +122,31 @@ def well_rates(
     folder: Path,
     coverage_policy: str = "refuse",
 ) -> np.ndarray:
-    """Rate of one well per period in m3/s, float64 `(nper,)` (negative pumps)."""
+    """Rate of one well per period in m3/s, float64 `(nper,)` (negative pumps).
+
+    Parameters
+    ----------
+    well_id : str
+        Name of the well in `[model.wells]`. Set in `model.wells.build_wells`.
+    options : WellOptions
+        Rate of the well, from `[model.wells.<name>]`.
+    time : TimeAxis
+        Period axis of the run. From `pipeline.prepare.time_of`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder`.
+    coverage_policy : str, optional
+        What to do with a period a record does not cover, from `[run] outside_record`.
+
+    Returns
+    -------
+    np.ndarray
+        Rate per period in m3/s, float64 (nper,), negative when the well pumps.
+
+    Raises
+    ------
+    ConfigError
+        When a rate is not finite.
+    """
     rates = period_values(
         options.rate,
         time,
@@ -107,7 +168,28 @@ def build_wells(
     folder: Path,
     coverage_policy: str = "refuse",
 ) -> tuple[Well, ...]:
-    """Build every well of `[model.wells]` in declaration order."""
+    """Build every well of `[model.wells]` in declaration order.
+
+    Parameters
+    ----------
+    wells : dict[str, WellOptions]
+        Options of each well by name, from `[model.wells]`.
+    grid : Grid
+        Grid of the model. From `Prepared.grid` or set in `pipeline.trial._of_trial`.
+    column : Column
+        Layers and activity of each cell. Set in `model.model.build`.
+    time : TimeAxis
+        Period axis of the run. From `pipeline.prepare.time_of`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder`.
+    coverage_policy : str, optional
+        What to do with a period a record does not cover, from `[run] outside_record`.
+
+    Returns
+    -------
+    tuple[Well, ...]
+        One well per entry of `wells`.
+    """
     return tuple(
         Well(
             name=well_id,
@@ -177,7 +259,26 @@ class WellOptions(Options):
 def well_point(
     options: WellOptions, west: float, south: float, east: float, north: float
 ) -> tuple[float, float] | None:
-    """The point of a well placed by coordinates or by shares of an extent, None for a cell."""
+    """The point of a well placed by coordinates or by shares of an extent, None for a cell.
+
+    Parameters
+    ----------
+    options : WellOptions
+        Place of the well, from `[model.wells.<name>]`.
+    west : float
+        West edge of the extent, in m. From `RasterGrid.xmin` or set in `model.wells.well_cell`.
+    south : float
+        South edge of the extent, in m. From `RasterGrid.ymin` or set in `model.wells.well_cell`.
+    east : float
+        East edge of the extent, in m. From `RasterGrid.xmax` or set in `model.wells.well_cell`.
+    north : float
+        North edge of the extent, in m. From `RasterGrid.ymax` or set in `model.wells.well_cell`.
+
+    Returns
+    -------
+    tuple[float, float] | None
+        Point (x, y) in m, None for a well placed by its cell.
+    """
     if options.at is not None:
         return options.at
     if options.share is None:
@@ -189,7 +290,20 @@ def well_point(
 
 
 def refuse_a_cell_address_on_an_irregular_mesh(model, mesh) -> str | None:
-    """Refuse `cell = [row, col]` on a mesh engine without rows and columns."""
+    """Refuse `cell = [row, col]` on a mesh engine without rows and columns.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        Section `[model]`, read for the cells of wells and stream reaches.
+    mesh : MeshOptions
+        Section `[mesh]`, read for its engine.
+
+    Returns
+    -------
+    str | None
+        Sentence of the refusal, None when nothing is wrong.
+    """
     if mesh.engine == "regular":
         return None
     addressed = [

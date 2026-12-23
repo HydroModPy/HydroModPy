@@ -41,12 +41,54 @@ from hydromodpy.terrain.streams import ACCUMULATION, active_channel
 class Descent:
     """The routing copy of the top and its receiver graph.
 
-    `receiver` is -1 at an outlet or off the graph. `base_level` holds the flood seeds
-    (the rim, the declared constant-head cells), `constant_head` the subset of them that
-    holds a fixed head. `stopping_receiver` follows the receivers through a constant-head
-    cell that has no lower neighbour. `lake_of` holds the 0-based lake number of each
-    cell, -1 off the lakes. `basin_rule` is the rule the outlet of the basin was found
-    by.
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Receiver of each cell, (n,), -1 at an outlet or off the graph.
+    surface : np.ndarray
+        Filled routing copy of the top, (n,).
+    base_level : np.ndarray
+        Flood seeds, the rim and the declared constant-head cells, (n,).
+    constant_head : np.ndarray
+        Seeds that hold a fixed head, (n,).
+    raised : np.ndarray
+        True where the flood raised the cell, (n,).
+    channel : np.ndarray
+        True on the channel cells, (n,).
+    pinned : np.ndarray
+        True on the channel cells whose receiver is their pin, (n,).
+    epsilon : float
+        Rise of the flood between a cell and its receiver, in m.
+    dam_foot : np.ndarray
+        Cells below the dams, (k,).
+    n_raised : int
+        Number of cells the flood raised.
+    max_raise_m : float
+        Largest raise, in m.
+    n_lake_flooded : int
+        Number of lake cells the flood raised.
+    max_lake_flood_m : float
+        Largest raise of a lake cell, in m.
+    n_pinned_raised : int
+        Number of pinned cells the flood raised.
+    max_pinned_raise_m : float
+        Largest raise of a pinned cell, in m.
+    basin : np.ndarray | None
+        Cells that drain through the outlet, (n,).
+    basin_outlet : int | None
+        Cell id of the outlet of the basin.
+    basin_rule : str
+        Rule that found the outlet, `near_point`, `within_polygon` or `largest_basin`.
+    basin_area_m2 : float | None
+        Area of the basin, in m2.
+    basin_seeded_at_outlet : bool
+        True when the flood was seeded at the outlet.
+    catchment_fraction : np.ndarray | None
+        Share of each cell area inside the watershed polygon, (n,), None without a catchment.
+    stopping_receiver : np.ndarray
+        Receiver that is -1 on constant head, where water leaves the model, (n,).
+    lake_of : np.ndarray
+        0-based lake number of each cell, (n,), -1 off the lakes.
     """
 
     receiver: np.ndarray  # int64 (n,)
@@ -78,6 +120,16 @@ def catchment_cells(descent: Descent | None) -> np.ndarray | None:
     """The cells that drain to the outlet, bool (n,), the support of what a gauge sees.
 
     None without a delineated catchment: the largest basin of a synthetic domain has no gauge.
+
+    Parameters
+    ----------
+    descent : Descent | None
+        Descent of the model, from `model.descent.descent_of`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Boolean mask (n,) of these cells, or None.
     """
     if descent is None or descent.basin is None or descent.basin_rule == "largest_basin":
         return None
@@ -89,6 +141,18 @@ def channel_exits_of(grid: Grid, site: Site) -> object | None:
 
     A is the active network, pruned when pruning is on, with its D8 pointer and its
     accumulation on the same DEM grid.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. Set in `model.descent.descent_of`.
+    site : Site
+        Site with its stream rasters and D8 pointer. From `pipeline.prepare.model_site_of`.
+
+    Returns
+    -------
+    object | None
+        Exits of the channel on the cells, or None.
     """
     from hydromodpy.mesh.cells import rasterize_cell_ids
 
@@ -111,7 +175,20 @@ def channel_exits_of(grid: Grid, site: Site) -> object | None:
 
 
 def _watershed_mask(grid: Grid, site: Site) -> np.ndarray | None:
-    """The cells whose centre the watershed polygon covers, None without one."""
+    """The cells whose centre the watershed polygon covers, None without one.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. Set in `model.descent.descent_of`.
+    site : Site
+        Site with its outline polygons. From `pipeline.prepare.model_site_of`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Boolean mask (n,), or None.
+    """
     from hydromodpy.mesh.cells import vector_cell_mask
 
     polygon = site.polygons.get("watershed")
@@ -132,7 +209,9 @@ def descent_of(
     spillway_seeds: dict[str, int] | None = None,
     numbers: DescentNumbers = DescentNumbers(),
 ) -> Descent:
-    """Build the descent on the final column: the filled top, the receivers, the basin, the dam feet.
+    """Build the descent on the final column.
+
+    It gives the filled top, the receivers, the basin and the dam feet.
 
     `lake_of` numbers the lake cells (0-based, in the lake order of the build), -1 off
     them; a column is routable when it is active or holds a lake cell. `constant_head`
@@ -140,6 +219,34 @@ def descent_of(
     the catchment (`extent = "catchment"`), the descent is flooded twice: once on
     the rim to find the outlet, once seeded at it. `spillway_seeds` maps each lake with a
     spillway to its dam-toe cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Prepared.grid` or set in `pipeline.trial._of_trial`.
+    column : Column
+        Final column of the model. Set in `model.model.build`.
+    lake_of : np.ndarray | None, optional
+        0-based lake number of each cell, -1 off the lakes, None without lakes. From
+        `model.model.dig_the_lakes`.
+    constant_head : np.ndarray | None, optional
+        True on the fixed-head cells, None for none. From `model.model._mask`.
+    site : Site | None, optional
+        Site with its streams, outlet and polygons, None for none. From
+        `pipeline.prepare.model_site_of`.
+    extent : str, optional
+        `box`, or `catchment` to flood a second time from the outlet. From `Prepared.project` or
+        `config.load.project_of`.
+    spillway_seeds : dict[str, int] | None, optional
+        Dam-toe cell of each lake with a spillway, by lake name. From `model.lakes.spillway_seeds`.
+    numbers : DescentNumbers, optional
+        Fill rise and outlet snap rings of the descent. From `Prepared.project` or
+        `config.load.project_of`.
+
+    Returns
+    -------
+    Descent
+        Descent of the ground on the cells.
     """
     if site is not None and grid.crs is None:
         grid = replace(grid, crs=site.crs)
@@ -159,6 +266,19 @@ def descent_of(
     top = np.asarray(column.top, dtype=float).reshape(-1)
 
     def flood(outlet: int | None) -> Kernel:
+        """Flood the descent with a given outlet.
+
+        Parameters
+        ----------
+        outlet : int | None
+            Cell id of the outlet seed, None to seed on the rim. From
+            `terrain.routing.resolve_outlet`.
+
+        Returns
+        -------
+        Kernel
+            Filled descent of `terrain.descent.build_descent`.
+        """
         return build_descent(
             top,
             geo.padded,
@@ -242,6 +362,25 @@ def closed_depressions(grid: Grid, column: Column, covered_cells=()) -> np.ndarr
     neighbours the solver connects), with no epsilon: the mask is the cells it raised.
     Closed columns and the covered cells carry no finite elevation and neither cross
     nor raise.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.model.build`.
+    covered_cells : Iterable[int], optional
+        Cell ids covered by lakes, left out of the flood. From `LakesOnMesh.covered`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n,) of the raised cells.
+
+    Raises
+    ------
+    ConfigError
+        When no active cell has a finite top or no cell holds a boundary edge (E101).
     """
     geo = geometry(grid)
     top = np.asarray(column.top, dtype=float).reshape(-1)

@@ -92,6 +92,13 @@ def build_face_graph(state: ConstraintState, face_lines: list[CanonicalLine]) ->
     Fills `state.vertices`, `segment_nodes`, `segment_line`, `segment_index`,
     `segment_family`, `segment_length`, marks every segment conformal and every
     vertex intact, and empties `segment_seeds`.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    face_lines : list[CanonicalLine]
+        Canonical lines of the `face` families, from `mesh.voronoi_lines.canonical_lines`.
     """
     if not face_lines:
         state.segment_seeds = np.empty((0, 2), dtype=np.int64)
@@ -131,7 +138,15 @@ def build_face_graph(state: ConstraintState, face_lines: list[CanonicalLine]) ->
 
 
 def locate_shared_segments(state: ConstraintState) -> None:
-    """Step 4, second half: the segments of each shared stretch, found on its owner line after the crossings."""
+    """Find the segments of each shared stretch on its owner line.
+
+    This is the second half of step 4, run after the crossings.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    """
     if not state.shared or not len(state.segment_nodes):
         return
     line_by_id = {line.line_id: line for line in state.lines}
@@ -159,7 +174,24 @@ def locate_shared_segments(state: ConstraintState) -> None:
 
 
 def _owner_path(coords: np.ndarray, stretch: np.ndarray, closed: bool) -> np.ndarray:
-    """The indices of `coords` that run along `stretch`, the shorter way round when closed."""
+    """The indices of `coords` that run along `stretch`, the shorter way round when closed.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        Vertices of the owner line, (n, 2), without the closing repeat of a ring. Set in
+        `mesh.voronoi_constraints.locate_shared_segments`.
+    stretch : np.ndarray
+        Vertices of the shared stretch, (k, 2). Set in
+        `mesh.voronoi_constraints.locate_shared_segments`.
+    closed : bool
+        Whether the owner line is a ring. Set in `mesh.voronoi_constraints.locate_shared_segments`.
+
+    Returns
+    -------
+    np.ndarray
+        Indices into `coords`.
+    """
     import shapely
 
     first = int(np.argmin(np.hypot(*(coords - stretch[0]).T)))
@@ -187,6 +219,11 @@ def place_mirror_seeds(state: ConstraintState) -> None:
     where a shared sector seed fits; `_place_segment_pairs` then adds the pair of
     every segment that is still conformal, and `_place_free_end_seeds` the tip of
     every free line end.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
     """
     if not len(state.segment_nodes):
         state.radius = np.empty(0)
@@ -202,7 +239,18 @@ def place_mirror_seeds(state: ConstraintState) -> None:
 
 
 def _place_segment_pairs(state: ConstraintState, radius: np.ndarray, shared: list) -> None:
-    """The pair of each segment that keeps it: shared sector seeds first, then one seed per side."""
+    """The pair of each segment that keeps it: shared sector seeds first, then one seed per side.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    radius : np.ndarray
+        Circle radius of each vertex, in m. From `mesh.voronoi_constraints.enforce_lipschitz_radii`.
+    shared : list
+        Shared sector seeds as (xy, [(segment, side), ...]), from
+        `mesh.voronoi_constraints._resolve_sectors`.
+    """
     segment_nodes = state.segment_nodes
     plus, minus, _, circles_meet = _mirror_pairs(state.vertices, segment_nodes, radius)
     _drop_pairs(state, np.flatnonzero(~circles_meet))
@@ -224,7 +272,26 @@ def _place_segment_pairs(state: ConstraintState, radius: np.ndarray, shared: lis
 def _add_face_seeds(
     state: ConstraintState, xy: np.ndarray, segments: np.ndarray, side: int
 ) -> np.ndarray:
-    """Add the mirror seeds `xy` of `segments` on `side` (0 left, 1 right of the segment direction)."""
+    """Add the mirror seeds `xy` of `segments` on `side` (0 left, 1 right of the segment direction).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    xy : np.ndarray
+        Positions of the seeds, (k, 2), in m. Set in
+        `mesh.voronoi_constraints._place_segment_pairs`.
+    segments : np.ndarray
+        Segment id of each seed. Set in `mesh.voronoi_constraints._place_segment_pairs`.
+    side : int
+        Side of the segment direction, 0 left and 1 right. Set in
+        `mesh.voronoi_constraints._place_segment_pairs`.
+
+    Returns
+    -------
+    np.ndarray
+        Ids of the new seeds.
+    """
     return state.seeds.add(
         xy,
         SeedRole.MIRROR,
@@ -244,6 +311,25 @@ class _Sectors:
     `outgoing` True when the half-edge leaves the vertex, `direction_angle` the
     angle of the half-edge, `first_edge`/`second_edge` the two half-edges that
     bound the sector, `sector_angle` the angle from the first to the second.
+
+    Parameters
+    ----------
+    vertex : np.ndarray
+        Apex vertex of each half-edge.
+    other_end : np.ndarray
+        Far vertex of each half-edge.
+    segment : np.ndarray
+        Segment of each half-edge.
+    outgoing : np.ndarray
+        True when the half-edge leaves the vertex.
+    direction_angle : np.ndarray
+        Angle of each half-edge, in rad.
+    first_edge : np.ndarray
+        First half-edge of each sector.
+    second_edge : np.ndarray
+        Second half-edge of each sector.
+    sector_angle : np.ndarray
+        Angle of each sector from the first half-edge to the second, in rad.
     """
 
     vertex: np.ndarray
@@ -257,7 +343,20 @@ class _Sectors:
 
     @classmethod
     def of(cls, vertices: np.ndarray, segment_nodes: np.ndarray) -> _Sectors:
-        """The half-edges sorted by angle around each vertex, and the sectors between them."""
+        """The half-edges sorted by angle around each vertex, and the sectors between them.
+
+        Parameters
+        ----------
+        vertices : np.ndarray
+            Face line vertices, (n, 2), in m.
+        segment_nodes : np.ndarray
+            The two vertex ids of each segment, (m, 2).
+
+        Returns
+        -------
+        _Sectors
+            Sectors of the vertices.
+        """
         n_seg = len(segment_nodes)
         vertex = np.concatenate([segment_nodes[:, 0], segment_nodes[:, 1]])
         other_end = np.concatenate([segment_nodes[:, 1], segment_nodes[:, 0]])
@@ -292,11 +391,35 @@ class _Sectors:
     def sector_sides(
         self, radius: np.ndarray, foot_along: np.ndarray, length: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """For each sector: the side of each half-edge's segment facing it, and the seed angle there.
+        """Give the sides and seed angles of the two segments of each sector.
+
+        For each sector, the side is that of the segment of each half-edge facing it, with the seed
+        angle there.
 
         The side is 0 (left) or 1 (right) of the segment direction; the seed
         angle is `β` at the apex with `cos β = foot_along / R_apex`
         (`seed_angle`), measured on the half-edge's own segment.
+
+        Parameters
+        ----------
+        radius : np.ndarray
+            Circle radius of each vertex, in m.
+        foot_along : np.ndarray
+            Distance from the start of each segment to the foot of its pair, in m, from
+            `mesh.voronoi_constraints.pair_seeds`.
+        length : np.ndarray
+            Length of each segment, in m.
+
+        Returns
+        -------
+        side_first : np.ndarray
+            Side of the first segment that faces the sector, 0 left and 1 right.
+        side_second : np.ndarray
+            Side of the second segment that faces the sector.
+        angle_first : np.ndarray
+            Seed angle on the first half-edge, in rad.
+        angle_second : np.ndarray
+            Seed angle on the second half-edge, in rad.
         """
         first_edge, second_edge = self.first_edge, self.second_edge
         side_first = np.where(self.outgoing[first_edge], 0, 1)
@@ -332,6 +455,21 @@ def _resolve_sectors(state: ConstraintState, sectors: _Sectors, radius: np.ndarr
     yield as well. The radius at each far vertex is set from the shared seed
     distance, and a sector whose seed angles no longer fit after that yields
     too. Returns the shared seeds as ``(xy, [(segment, side), ...])``.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    sectors : _Sectors
+        Sectors of the vertices, from `_Sectors.of`.
+    radius : np.ndarray
+        Circle radius of each vertex in m, modified in place. From
+        `mesh.voronoi_constraints.enforce_lipschitz_radii`.
+
+    Returns
+    -------
+    list
+        Shared seeds as (xy, [(segment, side), ...]).
     """
     vertices, segment_nodes, length = state.vertices, state.segment_nodes, state.segment_length
     margin = math.radians(state.pairs.sector_margin)
@@ -403,13 +541,28 @@ def _resolve_sectors(state: ConstraintState, sectors: _Sectors, radius: np.ndarr
 
 
 def _drop_pairs(state: ConstraintState, segments: np.ndarray) -> None:
-    """Drop the mirror pair of each segment in `segments` (a set, so each once)."""
+    """Drop the mirror pair of each segment in `segments` (a set, so each once).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    segments : np.ndarray
+        Ids of the segments, repeats allowed. Set in `mesh.voronoi_constraints._place_segment_pairs`
+        or `mesh.voronoi_constraints._resolve_sectors`.
+    """
     for segment in np.unique(np.asarray(segments, dtype=np.int64)).tolist():
         drop_segment_pair(state, segment)
 
 
 def _place_free_end_seeds(state: ConstraintState) -> None:
-    """The tip of each free line end: one seed on the outgoing tangent, at R_end from the end."""
+    """The tip of each free line end: one seed on the outgoing tangent, at R_end from the end.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    """
     import shapely
 
     degree = state.degree()
@@ -448,7 +601,24 @@ def initial_radii(
     length: np.ndarray,
     share: float = PairNumbers().radius,
 ) -> np.ndarray:
-    """`R_v = share * max(d)` over the segments incident to each vertex [m]."""
+    """`R_v = share * max(d)` over the segments incident to each vertex [m].
+
+    Parameters
+    ----------
+    n_nodes : int
+        Number of vertices. Set in `mesh.voronoi_constraints.place_mirror_seeds`.
+    segment_nodes : np.ndarray
+        The two vertex ids of each segment, (m, 2). From `ConstraintState.segment_nodes`.
+    length : np.ndarray
+        Length of each segment, in m. From `ConstraintState.segment_length`.
+    share : float, optional
+        Radius as a share of the longest segment at the vertex, from `[mesh.mirror_pairs]` radius.
+
+    Returns
+    -------
+    np.ndarray
+        Radius of each vertex, in m.
+    """
     longest = np.zeros(n_nodes)
     np.maximum.at(longest, segment_nodes[:, 0], length)
     np.maximum.at(longest, segment_nodes[:, 1], length)
@@ -461,10 +631,28 @@ def enforce_lipschitz_radii(
     length: np.ndarray,
     sweeps: int = PairNumbers().radius_sweeps,
 ) -> np.ndarray:
-    """Lower the radii until the lower bound of eq. (1), ``|R_v - R_w| <= d``, holds on every segment.
+    """Lower the radii until the lower bound of eq. (1) holds.
+
+    The bound is ``|R_v - R_w| <= d`` on every segment.
 
     One sweep lowers each radius to `min(R_v, R_w + d)` over its segments; the
     sweeps stop when nothing moves, or after `sweeps` of them. Lengths [m]. Returns the lowered radii.
+
+    Parameters
+    ----------
+    radius : np.ndarray
+        Radius of each vertex in m, from `mesh.voronoi_constraints.initial_radii`.
+    segment_nodes : np.ndarray
+        The two vertex ids of each segment, (m, 2). From `ConstraintState.segment_nodes`.
+    length : np.ndarray
+        Length of each segment, in m. From `ConstraintState.segment_length`.
+    sweeps : int, optional
+        Largest number of passes, from `[mesh.mirror_pairs]` radius_sweeps.
+
+    Returns
+    -------
+    np.ndarray
+        Lowered radii, in m.
     """
     current = np.array(radius, dtype=float)
     a, b = segment_nodes[:, 0], segment_nodes[:, 1]
@@ -479,7 +667,22 @@ def enforce_lipschitz_radii(
 
 
 def _mirror_pairs(vertices: np.ndarray, segment_nodes: np.ndarray, radius: np.ndarray):
-    """The mirror pair of every segment of `segment_nodes` between `vertices`, with radii `radius`."""
+    """The mirror pair of every segment of `segment_nodes` between `vertices`, with radii `radius`.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Face line vertices, (n, 2), in m. From `ConstraintState.vertices`.
+    segment_nodes : np.ndarray
+        The two vertex ids of each segment, (m, 2). From `ConstraintState.segment_nodes`.
+    radius : np.ndarray
+        Circle radius of each vertex, in m. From `mesh.voronoi_constraints.enforce_lipschitz_radii`.
+
+    Returns
+    -------
+    tuple
+        Left seeds, right seeds, foot distances and the flags of the circles that meet.
+    """
     return pair_seeds(
         vertices[segment_nodes[:, 0]],
         vertices[segment_nodes[:, 1]],
@@ -507,6 +710,30 @@ def pair_seeds(
     `circles_meet` is False when `R_start^2 - foot_along^2 < 0`, that is when
     eq. (1) fails and the pair is imaginary. Lengths [m]. Returns
     ``(plus, minus, foot_along, circles_meet)``.
+
+    Parameters
+    ----------
+    start : np.ndarray
+        Start point of each segment, (m, 2), in m. From `ConstraintState.vertices`.
+    stop : np.ndarray
+        End point of each segment, (m, 2), in m. From `ConstraintState.vertices`.
+    radius_start : np.ndarray
+        Circle radius at the start of each segment, in m. From `ConstraintState.radius` or
+        `mesh.voronoi_constraints.enforce_lipschitz_radii`.
+    radius_stop : np.ndarray
+        Circle radius at the end of each segment, in m. From `ConstraintState.radius` or
+        `mesh.voronoi_constraints.enforce_lipschitz_radii`.
+
+    Returns
+    -------
+    plus : np.ndarray
+        Seed left of each segment, (m, 2).
+    minus : np.ndarray
+        Seed right of each segment, (m, 2).
+    foot_along : np.ndarray
+        Distance from `start` to the foot of the pair, in m.
+    circles_meet : np.ndarray
+        True where the two circles meet.
     """
     tangent = stop - start
     length = np.hypot(tangent[:, 0], tangent[:, 1])
@@ -526,12 +753,44 @@ def pair_seeds(
 
 
 def seed_angle(foot_along: np.ndarray, radius: np.ndarray) -> np.ndarray:
-    """The angle `β` [rad] at a vertex between a segment and the seed of its pair: `cos β = foot_along / R_v`."""
+    """Compute the angle between a segment and the seed of its pair.
+
+    The angle `β` is taken at a vertex, with `cos β = foot_along / R_v`.
+
+    Parameters
+    ----------
+    foot_along : np.ndarray
+        Distance from the vertex to the foot of the pair along the segment, in m. Set in
+        `mesh.voronoi_constraints._Sectors.sector_sides` or
+        `mesh.voronoi_constraints._end_neighbours`.
+    radius : np.ndarray
+        Circle radius of the vertex, in m.
+
+    Returns
+    -------
+    np.ndarray
+        Angles in rad.
+    """
     return np.arccos(np.clip(foot_along / radius, -1.0, 1.0))
 
 
 def free_end_seeds(end: np.ndarray, before: np.ndarray, radius: np.ndarray) -> np.ndarray:
-    """The tip seed of a free line end: on the outgoing tangent, at `radius` [m] from the end."""
+    """The tip seed of a free line end: on the outgoing tangent, at `radius` [m] from the end.
+
+    Parameters
+    ----------
+    end : np.ndarray
+        Free end of each line, (k, 2), in m. From `ConstraintState.vertices`.
+    before : np.ndarray
+        Vertex before each end, (k, 2), in m. From `ConstraintState.vertices`.
+    radius : np.ndarray
+        Circle radius of each end, in m. From `ConstraintState.radius`.
+
+    Returns
+    -------
+    np.ndarray
+        Tip seeds, (k, 2).
+    """
     out = end - before
     out /= np.hypot(out[:, 0], out[:, 1])[:, None]
     return end + radius[:, None] * out
@@ -544,6 +803,23 @@ def circle_segment_crossings(
 
     Returns the crossing points and their arclength along the polyline [m], in
     polyline order.
+
+    Parameters
+    ----------
+    center : np.ndarray
+        Centre (x, y) of the circle, in m. From `ConstraintState.vertices`.
+    radius : float
+        Radius of the circle, in m. From `ConstraintState.radius`.
+    coords : np.ndarray
+        Vertices of the polyline, (n, 2), in m. Set in
+        `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    points : np.ndarray
+        Crossing points, (k, 2).
+    along : np.ndarray
+        Arc length of each crossing along the polyline, in m.
     """
     start, stop = coords[:-1], coords[1:]
     step = stop - start
@@ -590,6 +866,11 @@ def resolve_conflicts(state: ConstraintState) -> None:
     lower-priority one; a mirror seed near a chain seed yields, unless it is
     river-proof; a chain link keeps its chord empty of other seeds; the empty
     circle of a conformal vertex keeps no seed (Berge 2019).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
     """
     while _clear_once(state):
         pass
@@ -598,7 +879,18 @@ def resolve_conflicts(state: ConstraintState) -> None:
 
 
 def _clear_once(state: ConstraintState) -> bool:
-    """One pass of the conflict rules; True when a seed or a pair was dropped."""
+    """One pass of the conflict rules; True when a seed or a pair was dropped.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    bool
+        Whether the state changed.
+    """
     return (
         _drop_outside(state)
         or _drop_close(state)
@@ -609,7 +901,18 @@ def _clear_once(state: ConstraintState) -> bool:
 
 
 def _drop_outside(state: ConstraintState) -> bool:
-    """Drop the mirror and free-end seeds that left the domain."""
+    """Drop the mirror and free-end seeds that left the domain.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    bool
+        Whether a seed was removed.
+    """
     import shapely
 
     seeds = state.seeds
@@ -625,7 +928,18 @@ def _drop_outside(state: ConstraintState) -> bool:
 
 
 def _drop_close(state: ConstraintState) -> bool:
-    """Drop the lower-priority seed of each pair closer than `conflict` of the smaller size."""
+    """Drop the lower-priority seed of each pair closer than `conflict` of the smaller size.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    bool
+        Whether a seed was removed.
+    """
     from scipy.spatial import cKDTree
 
     seeds = state.seeds
@@ -651,7 +965,18 @@ def _drop_close(state: ConstraintState) -> bool:
 
 
 def _clear_around_chain_seeds(state: ConstraintState) -> bool:
-    """Make the mirror seeds near a chain seed yield to it, unless river-proof."""
+    """Make the mirror seeds near a chain seed yield to it, unless river-proof.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    bool
+        Whether a seed was removed.
+    """
     from scipy.spatial import cKDTree
 
     seeds = state.seeds
@@ -679,13 +1004,46 @@ def _clear_around_chain_seeds(state: ConstraintState) -> bool:
 
 
 def _is_river_proof(state: ConstraintState, seed: int) -> bool:
-    """Whether the seed belongs to a family a river does not displace (lake shore, barrier)."""
+    """Whether the seed belongs to a family a river does not displace (lake shore, barrier).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    seed : int
+        Id of the seed. Set in `mesh.voronoi_constraints._clear_around_chain_seeds` or
+        `mesh.voronoi_constraints._clear_chain_links`.
+
+    Returns
+    -------
+    bool
+        True for a seed of a lake shore or a barrier.
+    """
     family = int(state.seeds.family[seed])
     return family >= 0 and state.family_names[family] in RIVER_PROOF_FAMILIES
 
 
 def _on_its_side(state: ConstraintState, seed: int, xy: np.ndarray) -> bool:
-    """Whether `xy` lies on the same side of the line of `seed` as the seed itself (lake rings: inside/outside)."""
+    """Test whether a point lies on the same side as a mirror seed.
+
+    The side is that of the line of the seed, inside or outside for a lake ring.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    seed : int
+        Id of the mirror seed. Set in `mesh.voronoi_constraints._clear_chain_links` or
+        `mesh.voronoi_constraints._mirror_seed_for_river`.
+    xy : np.ndarray
+        Point (x, y) to test, in m. From `ConstraintState.seeds` or set in
+        `mesh.voronoi_constraints._joins_chain`.
+
+    Returns
+    -------
+    bool
+        True on the same side, and always for a seed of another family than the lakes.
+    """
     import shapely
 
     family = int(state.seeds.family[seed])
@@ -705,7 +1063,20 @@ def _on_its_side(state: ConstraintState, seed: int, xy: np.ndarray) -> bool:
 
 
 def _ring_area(state: ConstraintState, line_id: int) -> object | None:
-    """The polygon of a closed line, cached by line id; None for an open line."""
+    """The polygon of a closed line, cached by line id; None for an open line.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    line_id : int
+        Id of the canonical line. From `ConstraintState.seeds`.
+
+    Returns
+    -------
+    object | None
+        Polygon of the line, or None.
+    """
     import shapely
 
     if line_id not in state.ring_areas:
@@ -721,7 +1092,24 @@ def _ring_area(state: ConstraintState, line_id: int) -> object | None:
 def _mirror_seed_for_river(
     state: ConstraintState, candidates: Sequence[int], xy: np.ndarray
 ) -> int:
-    """The river-proof mirror seed nearest to `xy` that keeps `xy` on its side."""
+    """The river-proof mirror seed nearest to `xy` that keeps `xy` on its side.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    candidates : Sequence[int]
+        Ids of the river-proof mirror seeds to choose from. Set in
+        `mesh.voronoi_constraints._clear_around_chain_seeds` or
+        `mesh.voronoi_constraints._vertex_seed_for_river`.
+    xy : np.ndarray
+        Point (x, y) of the seed that gives up its cell, in m. From `ConstraintState.seeds`.
+
+    Returns
+    -------
+    int
+        Id of the chosen seed.
+    """
     seeds = state.seeds
     own = [seed for seed in candidates if _on_its_side(state, seed, xy)]
     pool = own or list(candidates)
@@ -730,7 +1118,20 @@ def _mirror_seed_for_river(
 
 
 def _protected_seeds(state: ConstraintState) -> set[int]:
-    """The mirror seeds a river crossing holds: the pairs of the active crossings and of the joined chains."""
+    """List the mirror seeds a river crossing holds.
+
+    They are the pairs of the active crossings and of the joined chains.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    set[int]
+        Seed ids.
+    """
     crossing = {int(s) for c in state.crossings if c.active for s in state.segment_seeds[c.segment]}
     mirror = state.seeds.role == SeedRole.MIRROR
     joined = {
@@ -743,7 +1144,24 @@ def _protected_seeds(state: ConstraintState) -> set[int]:
 
 
 def _joins_chain(state: ConstraintState, seed: int, chain: RiverChain, ends: np.ndarray) -> bool:
-    """Whether a river-proof mirror seed may join the chain between `ends` instead of being dropped."""
+    """Whether a river-proof mirror seed may join the chain between `ends` instead of being dropped.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    seed : int
+        Id of the intruding seed. Set in `mesh.voronoi_constraints._clear_chain_links`.
+    chain : RiverChain
+        River chain the seed would join. Set in `mesh.voronoi_constraints._clear_chain_links`.
+    ends : np.ndarray
+        The two seeds of the chain link, (2, 2), in m. From `ConstraintState.seeds`.
+
+    Returns
+    -------
+    bool
+        Whether it may join.
+    """
     return (
         int(state.seeds.role[seed]) == SeedRole.MIRROR
         and _is_river_proof(state, seed)
@@ -753,7 +1171,18 @@ def _joins_chain(state: ConstraintState, seed: int, chain: RiverChain, ends: np.
 
 
 def _beside_crossings(state: ConstraintState) -> dict[int, set[int]]:
-    """Per chain seed, the line ids of the crossings its neighbours carry."""
+    """Per chain seed, the line ids of the crossings its neighbours carry.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    dict[int, set[int]]
+        Line ids keyed by chain seed id.
+    """
     beside: dict[int, set[int]] = {}
     for crossing in state.crossings:
         if not crossing.active:
@@ -770,7 +1199,20 @@ def _beside_crossings(state: ConstraintState) -> dict[int, set[int]]:
 
 
 def _clear_chain_links(state: ConstraintState) -> bool:
-    """Keep the chord of each chain link empty of other seeds, joining a river-proof intruder when it fits."""
+    """Keep the chord of each chain link empty of other seeds.
+
+    A river-proof intruder joins the chain when it fits.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    bool
+        Whether a seed was removed or joined a chain.
+    """
     from scipy.spatial import cKDTree
 
     seeds = state.seeds
@@ -815,7 +1257,18 @@ def _clear_chain_links(state: ConstraintState) -> bool:
 
 
 def _clear_vertex_circles(state: ConstraintState) -> bool:
-    """The empty circle of a conformal vertex keeps no seed (Berge 2019)."""
+    """The empty circle of a conformal vertex keeps no seed (Berge 2019).
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    bool
+        Whether a seed or a pair was dropped.
+    """
     from scipy.spatial import cKDTree
 
     candidates = conformal_vertices(state)
@@ -848,7 +1301,25 @@ def _clear_vertex_circles(state: ConstraintState) -> bool:
 
 
 def _vertex_seed_for_river(state: ConstraintState, mine: np.ndarray, intruder: int):
-    """When the intruder is a chain seed and the vertex is river-proof, the mirror seed that takes its cell."""
+    """Find the mirror seed that takes the cell of an intruder.
+
+    It applies when the intruder is a chain seed and the vertex is river-proof.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    mine : np.ndarray
+        Ids of the segments at the vertex. From `ConstraintState.incident`.
+    intruder : int
+        Id of the seed inside the vertex circle. Set in
+        `mesh.voronoi_constraints._clear_vertex_circles`.
+
+    Returns
+    -------
+    int
+        Id of the mirror seed, -1 when the rule does not apply.
+    """
     seeds = state.seeds
     if int(seeds.role[intruder]) != SeedRole.CHAIN:
         return -1
@@ -867,7 +1338,26 @@ def _vertex_seed_for_river(state: ConstraintState, mine: np.ndarray, intruder: i
 def _vertex_loses_pairs(
     state: ConstraintState, mine: np.ndarray, intruder: int, protected: set[int]
 ) -> bool:
-    """Whether the segments at the vertex drop their pairs against the intruder, by family priority."""
+    """Whether the segments at the vertex drop their pairs against the intruder, by family priority.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    mine : np.ndarray
+        Ids of the segments at the vertex. From `ConstraintState.incident`.
+    intruder : int
+        Id of the seed inside the vertex circle. Set in
+        `mesh.voronoi_constraints._clear_vertex_circles`.
+    protected : set[int]
+        Ids of the segments that carry an active river crossing. Set in
+        `mesh.voronoi_constraints._clear_vertex_circles`.
+
+    Returns
+    -------
+    bool
+        True when the segments at the vertex give up.
+    """
     seeds = state.seeds
     role = SeedRole(int(seeds.role[intruder]))
     if role in (SeedRole.CHAIN, SeedRole.BOUNDARY):
@@ -897,6 +1387,17 @@ def place_boundary_seeds(state: ConstraintState, *, step: float, pixel: float) -
     raster pixel used to find the corners. The ends of the face lines that reach
     the boundary get their two seeds on the end circle first (`_line_end_seeds`),
     so the ring is seeded between fixed positions.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    step : float
+        Sampling step along each ring piece in m, the smallest cell size times `[mesh.mirror_pairs]`
+        outline_sample. Set in `mesh.voronoi_constraints.place_constraints`.
+    pixel : float
+        DEM pixel size in m, the larger of the two steps of the grid. Set in
+        `mesh.voronoi._generated`.
     """
     import shapely
 
@@ -921,13 +1422,40 @@ def place_boundary_seeds(state: ConstraintState, *, step: float, pixel: float) -
 
 
 def _river_ends(state: ConstraintState) -> np.ndarray:
-    """The first and last seed positions of every chain."""
+    """The first and last seed positions of every chain.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    np.ndarray
+        Positions (k, 2) in m.
+    """
     ends = [state.seeds.xy[chain.ids[[0, -1]]] for chain in state.chains if chain.ids.size]
     return np.vstack(ends) if ends else np.empty((0, 2))
 
 
 def _corners(line: object, pixel: float, pairs: PairNumbers) -> np.ndarray:
-    """The vertices of the simplified ring whose direction change exceeds `outline_corner`."""
+    """The vertices of the simplified ring whose direction change exceeds `outline_corner`.
+
+    Parameters
+    ----------
+    line : object
+        Ring of the domain (shapely LineString), from `grid.polygon_rings`.
+    pixel : float
+        DEM pixel size in m, the larger of the two steps of the grid. Set in
+        `mesh.voronoi._generated`.
+    pairs : PairNumbers
+        Mirror pair numbers, from `[mesh.mirror_pairs]`.
+
+    Returns
+    -------
+    np.ndarray
+        Corner points, (k, 2).
+    """
     import shapely
 
     tolerance = pairs.outline_simplify * pixel
@@ -950,7 +1478,24 @@ def _corners(line: object, pixel: float, pairs: PairNumbers) -> np.ndarray:
 
 
 def _ring_gap(a: float, b: float, total: float) -> float:
-    """The shorter distance from `a` to `b` along a ring of length `total`."""
+    """The shorter distance from `a` to `b` along a ring of length `total`.
+
+    Parameters
+    ----------
+    a : float
+        Arc position on the ring, in m. Set in `mesh.voronoi_constraints._ring_seeds` or
+        `mesh.voronoi_constraints.place_boundary_seeds`.
+    b : float
+        Other arc position, in m. Set in `mesh.voronoi_constraints._ring_seeds` or
+        `mesh.voronoi_constraints.place_boundary_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    float
+        Distance in m.
+    """
     gap = abs(a - b) % total
     return min(gap, total - gap)
 
@@ -967,6 +1512,25 @@ def _line_end_seeds(
     The seeds are where the end circle of radius `R_v` cuts the ring, on both
     sides of the end, far enough from the inward direction
     (`outline_angle`). A segment whose end cannot hold them loses its pair.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    line : object
+        Ring of the domain (shapely LineString), from `grid.polygon_rings`.
+    coords : np.ndarray
+        Vertices of the ring, (n, 2), in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+    fixed : list[tuple[float, np.ndarray | None]]
+        Fixed positions as (arc length in m, point or None), extended in place. Set in
+        `mesh.voronoi_constraints.place_boundary_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    list[tuple[float, float]]
+        Arc positions (before, after) of each pair of seeds.
     """
     import shapely
 
@@ -1023,6 +1587,31 @@ def _end_neighbours(
     `along` are the arclengths of `points` along the ring. None when the two
     crossings are not on both sides of the end, or too close to the inward
     direction or to the segment's own pair.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    vertex : int
+        Id of the line end vertex. Set in `mesh.voronoi_constraints._line_end_seeds`.
+    segment : int
+        Id of the segment that ends there. From `ConstraintState.incident`.
+    points : np.ndarray
+        Crossings of the end circle with the ring, (k, 2), from
+        `mesh.voronoi_constraints.circle_segment_crossings`.
+    along : np.ndarray
+        Arc length of each crossing on the ring, in m. From
+        `mesh.voronoi_constraints.circle_segment_crossings`.
+    s_v : float
+        Arc length of the line end on the ring, in m. Set in
+        `mesh.voronoi_constraints._line_end_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    tuple[float, float, np.ndarray] | None
+        Arc positions before and after the end, and the two points (2, 2), or None.
     """
     if len(points) < 2:
         return None
@@ -1061,12 +1650,51 @@ def _end_neighbours(
 
 
 def _inside_arc(s: float, low: float, high: float, total: float) -> bool:
-    """Whether the ring position `s` lies on the arc from `low` to `high` of a ring of length `total`."""
+    """Test whether a ring position lies on the arc from low to high.
+
+    Parameters
+    ----------
+    s : float
+        Arc position to test, in m. From `mesh.voronoi_constraints._end_neighbours` or set in
+        `mesh.voronoi_constraints._line_end_seeds`.
+    low : float
+        Start of the arc, in m. From `mesh.voronoi_constraints._end_neighbours` or set in
+        `mesh.voronoi_constraints._line_end_seeds`.
+    high : float
+        End of the arc, in m. From `mesh.voronoi_constraints._end_neighbours` or set in
+        `mesh.voronoi_constraints._line_end_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    bool
+        Whether `s` is on the arc.
+    """
     return (s - low) % total <= (high - low) % total
 
 
 def _arcs_meet(a0: float, a1: float, b0: float, b1: float, total: float) -> bool:
-    """Whether the ring arcs [a0, a1] and [b0, b1] share a point."""
+    """Whether the ring arcs [a0, a1] and [b0, b1] share a point.
+
+    Parameters
+    ----------
+    a0 : float
+        Start of the first arc, in m. From `mesh.voronoi_constraints._end_neighbours`.
+    a1 : float
+        End of the first arc, in m. From `mesh.voronoi_constraints._end_neighbours`.
+    b0 : float
+        Start of the second arc, in m. Set in `mesh.voronoi_constraints._line_end_seeds`.
+    b1 : float
+        End of the second arc, in m. Set in `mesh.voronoi_constraints._line_end_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    bool
+        Whether the arcs meet.
+    """
     return _inside_arc(b0, a0, a1, total) or _inside_arc(a0, b0, b1, total)
 
 
@@ -1080,7 +1708,30 @@ def _ring_seeds(
     start_s: float,
     step: float,
 ) -> None:
-    """The boundary seeds of one ring, spaced at the local size between the fixed positions."""
+    """The boundary seeds of one ring, spaced at the local size between the fixed positions.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    line : object
+        Ring of the domain (shapely LineString), from `grid.polygon_rings`.
+    ring_index : int
+        Rank of the ring in the domain. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+    fixed : list[tuple[float, np.ndarray | None]]
+        Fixed positions as (arc length in m, point or None). Set in
+        `mesh.voronoi_constraints.place_boundary_seeds`.
+    gaps : list[tuple[float, float]]
+        Arcs that stay without seeds, from `mesh.voronoi_constraints._line_end_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+    start_s : float
+        Arc length of the lowest ring vertex in (x, y), in m. Set in
+        `mesh.voronoi_constraints.place_boundary_seeds`.
+    step : float
+        Sampling step along each ring piece, in m. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    """
     stops = sorted(fixed, key=lambda item: item[0])
     points: list[np.ndarray] = []
     positions: list[float] = []
@@ -1115,7 +1766,24 @@ def _ring_seeds(
 
 
 def _ring_piece(line: object, start: float, span: float, total: float) -> object:
-    """The piece of the ring from `start` over `span`, wrapping past the end when needed."""
+    """The piece of the ring from `start` over `span`, wrapping past the end when needed.
+
+    Parameters
+    ----------
+    line : object
+        Ring (shapely LineString). Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+    start : float
+        Arc length where the piece starts, in m. Set in `mesh.voronoi_constraints._ring_seeds`.
+    span : float
+        Length of the piece, in m. Set in `mesh.voronoi_constraints._ring_seeds`.
+    total : float
+        Length of the ring, in m. Set in `mesh.voronoi_constraints.place_boundary_seeds`.
+
+    Returns
+    -------
+    object
+        LineString of the piece.
+    """
     import shapely
     import shapely.ops
 
@@ -1135,6 +1803,13 @@ class ConstraintSeeds:
     """The constraint seeds in canonical order, local frame: seed `i` becomes cell `i`.
 
     `xy` ``(n, 2)`` [m]; `size` ``(n,)`` local cell size at the seed [m].
+
+    Parameters
+    ----------
+    xy : np.ndarray
+        Seed positions, (n, 2), in m, local frame.
+    size : np.ndarray
+        Local cell size at each seed, in m.
     """
 
     xy: np.ndarray
@@ -1153,6 +1828,33 @@ class FaceLineState:
     `shared_segment` ``(k,)``, `shared_family` ``(k,)``, `shared_reversed`
     ``(k,)``: the segments of the shared stretches, their family, and whether
     the stretch runs against the segment direction.
+
+    Parameters
+    ----------
+    vertices : np.ndarray
+        Face line vertices, (n, 2), in m, local frame.
+    radius : np.ndarray
+        Circle radius of each vertex, in m.
+    vertex_conformal : np.ndarray
+        True for the vertices whose circle is complete.
+    segment_nodes : np.ndarray
+        The two vertex ids of each segment, (m, 2).
+    segment_seeds : np.ndarray
+        Seed ids of the pair of each segment, (m, 2), -1 when the segment yielded.
+    segment_conformal : np.ndarray
+        True for the segments that keep their pair.
+    segment_family : np.ndarray
+        Family index of each segment.
+    zone_left : np.ndarray
+        Zone index on the left of each segment, -1 without a zone.
+    zone_right : np.ndarray
+        Zone index on the right of each segment, -1 without a zone.
+    shared_segment : np.ndarray
+        Segments of the shared stretches.
+    shared_family : np.ndarray
+        Family of each shared segment.
+    shared_reversed : np.ndarray
+        True where the stretch runs against the segment direction.
     """
 
     vertices: np.ndarray
@@ -1171,7 +1873,23 @@ class FaceLineState:
 
 @dataclass(frozen=True, eq=False)
 class ConstraintPlan:
-    """What the constraint stage hands to the rest of the generator."""
+    """What the constraint stage hands to the rest of the generator.
+
+    Parameters
+    ----------
+    seeds : ConstraintSeeds
+        Constraint seeds in canonical order.
+    faces : FaceLineState
+        Face lines after the rules of Berge 2019.
+    chains : tuple[Chain, ...]
+        Cell chains of the river lines.
+    family_names : tuple[str, ...]
+        Name of each family index.
+    source_lines : dict[str, tuple]
+        Source geometry of each family name, in the local frame.
+    notes : tuple[str, ...], optional
+        Notes of the stage.
+    """
 
     seeds: ConstraintSeeds
     faces: FaceLineState
@@ -1195,6 +1913,29 @@ def place_constraints(
     The steps of the module docstring, in order; `pixel` [m] is the raster pixel
     of the plan. `options` gives the numbers of `[mesh]`, the defaults without it. Returns the
     `ConstraintPlan` in canonical seed order.
+
+    Parameters
+    ----------
+    domain : object
+        Domain to mesh in the world frame, from `MeshPlan.domain`.
+    specs : Sequence[LineFamily]
+        Line families, clipped and resampled. From `mesh.voronoi._prepared`.
+    zone_names : tuple[str, ...]
+        Zone names of the lines, from `mesh.families.zone_names`.
+    pixel : float
+        DEM pixel size in m, the larger of the two steps of the grid. Set in
+        `mesh.voronoi._generated`.
+    frame : LocalFrame
+        Local frame, from `mesh.voronoi_lines.local_frame`.
+    h : SizeSampler
+        Cell size at any local point, from `mesh.voronoi_lines.SizeSampler`.
+    options : MeshOptions | None, optional
+        Mesh options, from `[mesh]`, the defaults when None.
+
+    Returns
+    -------
+    ConstraintPlan
+        Constraint plan.
     """
     import shapely
 
@@ -1235,7 +1976,23 @@ def place_constraints(
 def _assemble(
     state: ConstraintState, specs: Sequence[LineFamily], notes: tuple[str, ...]
 ) -> ConstraintPlan:
-    """Step 9: the constraint plan in canonical order, seed `i` becoming cell `i`."""
+    """Step 9: the constraint plan in canonical order, seed `i` becoming cell `i`.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    specs : Sequence[LineFamily]
+        Line families in the order of the family indices. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    notes : tuple[str, ...]
+        Notes of the canonical lines, from `mesh.voronoi_lines.canonical_lines`.
+
+    Returns
+    -------
+    ConstraintPlan
+        Constraint plan.
+    """
     seeds = state.seeds
     alive = np.flatnonzero(seeds.alive)
     key = seeds.sort[alive]
@@ -1280,7 +2037,27 @@ def _assemble(
 def _cell_chains(
     state: ConstraintState, specs: Sequence[LineFamily], final: np.ndarray, order: np.ndarray
 ) -> tuple[Chain, ...]:
-    """The chains of the cell lines on their final cell ids, with the offset [m] of the joined seeds."""
+    """Build the chains of the cell lines on their final cell ids.
+
+    Each chain carries the offset in m of its joined seeds.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    specs : Sequence[LineFamily]
+        Line families in the order of the family indices. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+    final : np.ndarray
+        Cell id of each seed, -1 for a removed seed. Set in `mesh.voronoi_constraints._assemble`.
+    order : np.ndarray
+        Seed id of each cell. Set in `mesh.voronoi_constraints._assemble`.
+
+    Returns
+    -------
+    tuple[Chain, ...]
+        Chains.
+    """
     import shapely
 
     chains = []
@@ -1303,7 +2080,21 @@ def _cell_chains(
 
 
 def _source_lines(state: ConstraintState, specs: Sequence[LineFamily]):
-    """The source geometry of each family: chains, face lines and shared stretches."""
+    """The source geometry of each family: chains, face lines and shared stretches.
+
+    Parameters
+    ----------
+    state : ConstraintState
+        Working state of the constraint stage, from `mesh.voronoi_constraints.place_constraints`.
+    specs : Sequence[LineFamily]
+        Line families in the order of the family indices. Set in
+        `mesh.voronoi_constraints.place_constraints`.
+
+    Returns
+    -------
+    dict
+        Shapely lines of each family name.
+    """
     import shapely
 
     out: dict[str, list] = {spec.name: [] for spec in specs}

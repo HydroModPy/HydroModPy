@@ -50,8 +50,21 @@ URL_SECRET = re.compile(r"(\w+://[^\s/:@\"']+:)(?!<)[^\s/@\"']+(?=@)")
 
 
 def privacy(folder: Path | str) -> list[str]:
-    """Every absolute path, host, user name, e-mail and secret a folder still holds, one
-    sentence per finding, `file:line: what`."""
+    """List what a folder still says of the machine it was written on.
+
+    That is every absolute path, host, user name, e-mail and secret, one sentence per finding as
+    `file:line: what`.
+
+    Parameters
+    ----------
+    folder : Path | str
+        Folder to scan. Set in `api.verbs.privacy`.
+
+    Returns
+    -------
+    list[str]
+        Findings, empty when there are none.
+    """
     folder = Path(folder)
     host, user = host_name(), getpass.getuser()
     found = []
@@ -75,8 +88,25 @@ def privacy(folder: Path | str) -> list[str]:
 
 
 def clean(folder: Path | str) -> list[str]:
-    """Rewrite the unsealed documents of a folder without host, user, pid, path, e-mail,
-    secret, and give the paths rewritten, relative to the folder."""
+    """Remove the traces of the machine from the unsealed documents of a folder.
+
+    Host, user, pid, path, e-mail and secret are taken out.
+
+    Parameters
+    ----------
+    folder : Path | str
+        Folder to rewrite in place. Set in `api.verbs.privacy` or `runs.publish._build`.
+
+    Returns
+    -------
+    list[str]
+        Paths rewritten, relative to the folder.
+
+    Raises
+    ------
+    StoreError
+        When the run is being solved.
+    """
     folder = Path(folder)
     if (folder / "outcome.json").is_file() and status_of(folder) == "running":
         raise StoreError(
@@ -103,7 +133,19 @@ def clean(folder: Path | str) -> list[str]:
 
 
 def text_files(folder: Path) -> list[Path]:
-    """Every text file of a folder, including those inside the Zarr stores."""
+    """Every text file of a folder, including those inside the Zarr stores.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder to walk, Zarr stores included. Set in `runs.privacy.privacy` or
+        `runs.publish._leaks`.
+
+    Returns
+    -------
+    list[Path]
+        Files with a suffix of `TEXT_SUFFIXES`, sorted.
+    """
     return [
         p
         for p in sorted(Path(folder).rglob("*"))
@@ -112,7 +154,23 @@ def text_files(folder: Path) -> list[Path]:
 
 
 def _redact_document(path: Path, text: str, root: Path) -> str:
-    """Redact one document: as JSON when it parses, line by line when it is JSON Lines."""
+    """Redact one document: as JSON when it parses, line by line when it is JSON Lines.
+
+    Parameters
+    ----------
+    path : Path
+        File of the document, whose suffix selects JSON, JSON Lines or plain text. Set in
+        `runs.privacy.clean`.
+    text : str
+        Content of the document. Set in `runs.privacy.clean`.
+    root : Path
+        Folder under which an absolute path is made relative. Set in `runs.privacy.clean`.
+
+    Returns
+    -------
+    str
+        Redacted content.
+    """
     if path.suffix == ".json":
         try:
             return canonical_json(_redact_value(json.loads(text), root), indent=2) + "\n"
@@ -132,7 +190,20 @@ def _redact_document(path: Path, text: str, root: Path) -> str:
 
 
 def _redact_value(value, root: Path):
-    """The same value without the redacted keys and with its strings redacted."""
+    """The same value without the redacted keys and with its strings redacted.
+
+    Parameters
+    ----------
+    value : object
+        Value parsed from JSON. Set in `runs.privacy._redact_document`.
+    root : Path
+        Folder under which an absolute path is made relative. Set in `runs.privacy.clean`.
+
+    Returns
+    -------
+    object
+        Same value without the redacted keys and with redacted strings.
+    """
     if isinstance(value, dict):
         return {k: _redact_value(v, root) for k, v in value.items() if k not in REDACTED_KEYS}
     if isinstance(value, list):
@@ -143,9 +214,34 @@ def _redact_value(value, root: Path):
 
 
 def _redact_text(text: str, root: Path) -> str:
-    """One text without host, user, absolute paths (relative to `root` under it), e-mails, secrets."""
+    """One text without host, user, absolute paths (relative to `root` under it), e-mails, secrets.
+
+    Parameters
+    ----------
+    text : str
+        Text to redact. Set in `runs.privacy._redact_document` or `runs.privacy.clean`.
+    root : Path
+        Folder under which an absolute path is made relative. Set in `runs.privacy.clean`.
+
+    Returns
+    -------
+    str
+        Redacted text.
+    """
 
     def relative(match: re.Match) -> str:
+        """Replace one absolute path found in the text.
+
+        Parameters
+        ----------
+        match : re.Match
+            Match of a POSIX or Windows absolute path.
+
+        Returns
+        -------
+        str
+            Path relative to the root, or `REDACTED_PATH` when outside it.
+        """
         candidate = Path(match.group(0))
         try:
             return candidate.resolve().relative_to(root).as_posix()

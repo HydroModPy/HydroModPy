@@ -78,6 +78,34 @@ def section(
     variable per layer (K, concentration, head, Sy) draws the cells of each layer coloured on
     their true thickness, the water table over them and a colour bar. The right title gives
     the date, the direction, the length and the vertical exaggeration.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose section is drawn.
+    variable : Variable, optional
+        Field of the run, by its name in FIELDS.
+    line : Line, optional
+        Points (x, y) of the cut, in m, None for the west to east line.
+    time : Instant, optional
+        Date to draw, "first", "last", or the rank of a period of a run without dates.
+    solute : Solute, optional
+        Solute of a concentration, needed when the run has several.
+    limits : Limits, optional
+        Ends of the colour scale, in the unit the figure shows.
+    scale : Scale, optional
+        Scale of the colours, None for the usual one of the variable.
+    touch_length : TouchLength, optional
+        Length in m under which a piece of cell is a touch of a corner and not a crossing.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Section along the line.
     """
     table = section_table(
         run, variable, line=line, time=time, solute=solute, touch_length=touch_length
@@ -138,6 +166,33 @@ def section_table(
     the bottom of the model, `ground` the land surface, `bed` the bottom of the open water (NaN
     out of a lake), `water_table` its altitude at the same period (NaN when the run holds
     none), `value` the variable in SI, all in m, NaN on a dry cell.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose section is read.
+    variable : Variable, optional
+        Field of the run, by its name in FIELDS.
+    line : Line, optional
+        Points (x, y) of the cut, in m, None for the west to east line.
+    time : Instant, optional
+        Date to read, "first", "last", or the rank of a period of a run without dates.
+    solute : Solute, optional
+        Solute of a concentration, needed when the run has several.
+    touch_length : TouchLength, optional
+        Length in m under which a piece of cell is a touch of a corner and not a crossing.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `start`, `end`, `cell`, `layer`, `top`, `bottom`, `base`, `ground`, `bed`,
+        `water_table` and `value`.
+
+    Raises
+    ------
+    DisplayError
+        When the variable has no value per cell, or one value per column and is not an altitude, or
+        the line cannot be cut.
     """
     shown(variable)  # refuses an unknown name, E701
     shape = DIMENSIONS[FIELDS[variable].shape]
@@ -187,6 +242,22 @@ def _lake_bed(run: Run, cells: np.ndarray, ground: np.ndarray, bottom: np.ndarra
 
     A lake that takes the place of the first layers lies on the bottom of the last layer it took,
     and the solver leaves those layers inactive. A lake that spreads over the relief lies on it.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose open water and cell activity are read.
+    cells : np.ndarray
+        Cells of the pieces of the section, from `figures.sections._pieces`.
+    ground : np.ndarray
+        Ground elevation of these cells, in m.
+    bottom : np.ndarray
+        Bottom elevation of each layer and cell, in m.
+
+    Returns
+    -------
+    np.ndarray
+        Elevation of the bottom of the open water in m, NaN where there is none.
     """
     if "open_water" not in run.dataset():
         return np.full(len(cells), np.nan)
@@ -199,7 +270,25 @@ def _lake_bed(run: Run, cells: np.ndarray, ground: np.ndarray, bottom: np.ndarra
 
 
 def _trace(run: Run, line: Line) -> np.ndarray:
-    """The line of the section as (k, 2) points: `line`, else the west-east default."""
+    """The line of the section as (k, 2) points: `line`, else the west-east default.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose grid and outlet are read.
+    line : Line
+        Points (x, y) of the cut in m, None for the west to east default.
+
+    Returns
+    -------
+    np.ndarray
+        Points of the line, (points, 2).
+
+    Raises
+    ------
+    DisplayError
+        When the line has fewer than two points (x, y).
+    """
     if line is not None:
         if len(line) < 2 or any(len(point) != 2 for point in line):
             raise DisplayError("a section line needs two or more (x, y) points", code="E700")
@@ -223,6 +312,25 @@ def _pieces(run: Run, trace: np.ndarray, touch: float) -> pd.DataFrame:
     a line that comes back gives new rows; `grid.locate` on sampled points would need a step
     smaller than the smallest cell and gives no distance. A stretch along the edge of two cells is
     kept for the lower cell id. Inactive cells are dropped: no ground, no base.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose grid and cell activity are read.
+    trace : np.ndarray
+        Points of the line, (points, 2), from `figures.sections._trace`.
+    touch : float
+        Length in m under which a piece of cell is not kept.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `cell`, `start` and `end`, the last two in m along the line.
+
+    Raises
+    ------
+    DisplayError
+        When the line does not cross the mesh, or crosses only inactive cells.
     """
     import shapely
 
@@ -258,7 +366,22 @@ def _pieces(run: Run, trace: np.ndarray, touch: float) -> pd.DataFrame:
 
 
 def _broken(rows: pd.DataFrame, touch: float, *values: Any) -> list[np.ndarray]:
-    """The distances and each value held along its piece, with a NaN where the line leaves the mesh."""
+    """The distances and each value held along its piece, with a NaN where the line leaves the mesh.
+
+    Parameters
+    ----------
+    rows : pd.DataFrame
+        Pieces with `start` and `end`, from `figures.sections.section_table`.
+    touch : float
+        Gap in m between two pieces above which the line is broken.
+    *values : Any
+        Arrays of one value per piece.
+
+    Returns
+    -------
+    list[np.ndarray]
+        Distances and then each array, held along each piece, with a NaN at each gap.
+    """
     start, end = rows["start"].to_numpy(float), rows["end"].to_numpy(float)
     after = np.flatnonzero(start[1:] - end[:-1] > touch) + 1  # the pieces that follow a gap
     out = [np.insert(np.stack([start, end], axis=1).ravel(), 2 * after, np.nan)]
@@ -279,7 +402,29 @@ def _stepped(
     *,
     dash: bool = False,
 ) -> None:
-    """One step per piece of cell: the value held from `start` to `end`."""
+    """One step per piece of cell: the value held from `start` to `end`.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the section, from `figures.theme.new_figure`.
+    rows : pd.DataFrame
+        One row per piece of cell, from `figures.sections.section_table`.
+    touch : float
+        Gap in m between two pieces above which the line is broken.
+    values : Any
+        One value per piece, drawn against elevation.
+    colour : str
+        Colour of the line.
+    width : float
+        Width of the line.
+    label : str | None
+        Name in the legend, None for none.
+    z : int
+        Drawing order.
+    dash : bool, optional
+        True draws a dashed line.
+    """
     ax.plot(
         *_broken(rows, touch, values),
         color=colour,
@@ -291,7 +436,26 @@ def _stepped(
 
 
 def _rectangles(ax: Axes, table: pd.DataFrame, values: np.ndarray, cmap: Any, norm: Any) -> Any:
-    """One coloured rectangle per row, (start, bottom) to (end, top); gives the colour bar."""
+    """One coloured rectangle per row, (start, bottom) to (end, top); gives the colour bar.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the section, from `figures.theme.new_figure`.
+    table : pd.DataFrame
+        One row per piece of cell and layer, from `figures.sections.section_table`.
+    values : np.ndarray
+        Value of each row, in the shown unit, from `figures.maps.in_shown_unit`.
+    cmap : Any
+        Colour map, from `figures.quantities.colour_map`.
+    norm : Any
+        Scale of the colours, from `figures.quantities.norm_of`.
+
+    Returns
+    -------
+    Any
+        Collection of rectangles, to which the colour bar is attached.
+    """
     x0, x1 = table["start"].to_numpy(), table["end"].to_numpy()
     bottom, top = table["bottom"].to_numpy(), table["top"].to_numpy()
     corners = np.stack(
@@ -312,7 +476,17 @@ def _rectangles(ax: Axes, table: pd.DataFrame, values: np.ndarray, cmap: Any, no
 
 
 def _fills(ax: Axes, table: pd.DataFrame, touch: float) -> None:
-    """The saturated and unsaturated parts of the aquifer, under the ground or the bed of a lake."""
+    """The saturated and unsaturated parts of the aquifer, under the ground or the bed of a lake.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the section, from `figures.theme.new_figure`.
+    table : pd.DataFrame
+        One row per piece of cell and layer, from `figures.sections.section_table`.
+    touch : float
+        Gap in m between two pieces above which the fill is broken.
+    """
     style = theme.style_of(ax)
     rows = table[table["layer"] == table["layer"].min()]
     x, base, ground, bed, water = _broken(
@@ -325,7 +499,19 @@ def _fills(ax: Axes, table: pd.DataFrame, touch: float) -> None:
 
 
 def _seepage(ax: Axes, run: Run, rows: pd.DataFrame, period: int) -> None:
-    """The seepage cells as dots on the ground, out of the lakes."""
+    """The seepage cells as dots on the ground, out of the lakes.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the section, from `figures.theme.new_figure`.
+    run : Run
+        Run whose `seepage_mask` is read.
+    rows : pd.DataFrame
+        One row per piece of cell, from `figures.sections.section_table`.
+    period : int
+        Rank of the period, from `Run.period`.
+    """
     style = theme.style_of(ax)
     try:
         mask = run.field("seepage_mask").isel(time=period).values
@@ -349,6 +535,24 @@ def _lakes(ax: Axes, run: Run, rows: pd.DataFrame, period: int, touch: float) ->
     """The bed of the lake cells and the water above it, and the stage (NaN when it is not drawn).
 
     With several lakes the bed alone is drawn, because a run does not say which lake a cell is in.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the section, from `figures.theme.new_figure`.
+    run : Run
+        Run whose lake stage is read.
+    rows : pd.DataFrame
+        One row per piece of cell, from `figures.sections.section_table`.
+    period : int
+        Rank of the period, from `Run.period`.
+    touch : float
+        Gap in m between two pieces above which the line is broken.
+
+    Returns
+    -------
+    float
+        Stage of the lake in m, NaN when it is not drawn.
     """
     style = theme.style_of(ax)
     if rows["bed"].isna().all():
@@ -371,8 +575,29 @@ def _lakes(ax: Axes, run: Run, rows: pd.DataFrame, period: int, touch: float) ->
 
 
 def _right_title(run: Run, trace: np.ndarray, period: int, fig: Figure, ax: Axes) -> str:
-    """The date, the direction and length of the line, and the vertical exaggeration (the
-    ratio of the vertical to the horizontal scale of the axes, two digits)."""
+    """Write the date, the line and the vertical exaggeration of a section.
+
+    The exaggeration is the ratio of the vertical to the horizontal scale of the axes, with two
+    digits.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose period is named.
+    trace : np.ndarray
+        Points of the line, (points, 2), from `figures.sections._trace`.
+    period : int
+        Rank of the period, from `Run.period`.
+    fig : Figure
+        Figure of the section, from `figures.theme.new_figure`.
+    ax : Axes
+        Axes of the section, with its limits set, from `figures.theme.new_figure`.
+
+    Returns
+    -------
+    str
+        Right title of the section.
+    """
     (x0, y0), (x1, y1) = trace[0], trace[-1]
     sector = int(((np.degrees(np.arctan2(y1 - y0, x1 - x0)) + 22.5) % 360.0) // 45.0)
     length = float(np.hypot(*np.diff(trace, axis=0).T).sum())
@@ -409,6 +634,22 @@ def stream_profile(
     the reach table, the stage and the depth from the series of each reach, the aquifer head
     from the head under each reach at its layer; the gaining and losing reaches are the sign
     of `aquifer_to_stream`, filled between the stage and the aquifer head.
+
+    Parameters
+    ----------
+    run : Run
+        Run with routed streams.
+    time : Instant, optional
+        Date to draw, "first", "last", or the rank of a period of a run without dates.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Profile of the bed, stage and aquifer head along the main branch.
     """
     table = stream_profile_table(run, time=time)
     fig, axes = theme.new_figure(width, 0.45, style=style)
@@ -461,6 +702,24 @@ def stream_profile_table(run: Run, *, time: Instant = "last") -> pd.DataFrame:
     Columns in SI: `reach_id`, `distance` and `length` in m along the branch (at the middle of
     each reach), `bed`, `stage`, `depth` and `aquifer_head` in m, `aquifer_to_stream` in m3/s,
     positive when the aquifer feeds the reach.
+
+    Parameters
+    ----------
+    run : Run
+        Run with routed streams.
+    time : Instant, optional
+        Date to read, "first", "last", or the rank of a period of a run without dates.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per reach of the main branch, with `distance`, `length`, `bed`, `stage`, `depth`,
+        `aquifer_head` (m) and `aquifer_to_stream` (m3/s).
+
+    Raises
+    ------
+    DisplayError
+        When the run has no `stream_reaches` table.
     """
     if "stream_reaches" not in run.tables():
         raise DisplayError(
@@ -491,7 +750,25 @@ def stream_profile_table(run: Run, *, time: Instant = "last") -> pd.DataFrame:
 
 
 def _at_period(run: Run, variable: str, stations: Any, period: int) -> np.ndarray:
-    """One series value per station at the period, NaN where the run holds no such series."""
+    """One series value per station at the period, NaN where the run holds no such series.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose series are read.
+    variable : str
+        Name of the series, such as `stage`.
+    stations : Any
+        Station of each value, such as the reach ids. Set in
+        `figures.sections.stream_profile_table`.
+    period : int
+        Rank of the period, from `Run.period`.
+
+    Returns
+    -------
+    np.ndarray
+        One value per station, NaN where the run holds no such series.
+    """
     out = np.full(len(stations), np.nan)
     for i, station in enumerate(stations):
         try:
@@ -503,12 +780,24 @@ def _at_period(run: Run, variable: str, stations: Any, period: int) -> np.ndarra
 
 
 def _main_stem(reaches: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """The longest head-to-outlet path of the reach graph, head first, and the distance in m
-    from the head at the middle of each reach.
+    """Find the longest path from a head to an outlet of the reach graph.
 
     Reach numbers do not grow downstream on every mesh, so the longest path to each reach is
-    accumulated in one pass from the heads downstream, and the stem walks back from the outlet
-    of the longest one.
+    accumulated in one pass from the heads downstream, and the stem walks back from the outlet of
+    the longest one.
+
+    Parameters
+    ----------
+    reaches : pd.DataFrame
+        Table `stream_reaches`, sorted by network and reach. Set in
+        `figures.sections.stream_profile_table`.
+
+    Returns
+    -------
+    stem : np.ndarray
+        Positions of the rows of the main branch, head first.
+    distance : np.ndarray
+        Distance from the head at the middle of each reach, in m.
     """
     key = {
         (n, int(r)): i
@@ -542,7 +831,18 @@ def _main_stem(reaches: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _network_length(run: Run) -> float:
-    """The total length in km of every reach of the run."""
+    """The total length in km of every reach of the run.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `stream_reaches` is read.
+
+    Returns
+    -------
+    float
+        Total length of every reach, in km.
+    """
     return float(run.table("stream_reaches")["length"].sum()) / 1000.0
 
 

@@ -168,6 +168,19 @@ def concentration_closure(options: Options, recharge_sconc: np.ndarray) -> float
     closure is the share `[closure] concentration` of the largest of the start and of the recharge
     concentrations. With no solute at all the residual is zero, so the share itself
     closes the solve at once.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    recharge_sconc : np.ndarray
+        Concentration of the recharge of each period, (nper,), in kg/m3, from
+        `solvers.transport.recharge_concentration`.
+
+    Returns
+    -------
+    float
+        Closure of the linear solver, in kg/m3.
     """
     scale = max(float(options.initial_concentration), float(np.max(recharge_sconc, initial=0.0)))
     share = options.closure.concentration
@@ -181,6 +194,16 @@ def dispersivities(options: SoluteOptions) -> dict | None:
     dispersivity is ath1 = disp_long * disp_transh and the vertical one atv = disp_long *
     disp_transv. Without dispersion or diffusion no DSP package is written, so MODFLOW 6
     does not assemble an all-zero dispersion tensor.
+
+    Parameters
+    ----------
+    options : SoluteOptions
+        Options of the solute, from `[transport.<label>]`.
+
+    Returns
+    -------
+    dict | None
+        Arguments of the DSP package, None without dispersion and diffusion.
     """
     if options.disp_long <= 0.0 and options.diffusion <= 0.0:
         return None
@@ -193,7 +216,13 @@ def dispersivities(options: SoluteOptions) -> dict | None:
 
 
 def warn_of_clean_lakes(model: Model) -> None:
-    """Warn that the water of a lake enters the aquifer clean, whatever the solute it received."""
+    """Warn that the water of a lake enters the aquifer clean, whatever the solute it received.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows.
+    """
     if model.lakes:
         warn(
             "the concentration of the lakes is not solved: the solute that enters a lake leaves "
@@ -205,7 +234,17 @@ def warn_of_clean_lakes(model: Model) -> None:
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
-    """Refuse, before the flow is solved, a porosity or a concentration GWT cannot take."""
+    """Refuse, before the flow is solved, a porosity or a concentration GWT cannot take.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows.
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    label : str, optional
+        Name of the `[transport.<label>]` table, written in the refusal.
+    """
     transport.require_porosity(options.porosity, model, label)
     transport.recharge_concentration(options, model)
 
@@ -217,6 +256,29 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     every step of the flow. The concentration of the recharge of each period goes in an SPCA
     file that the SSM package reads, and a second one says that the vapour is clean. `label`
     names the solute of the [transport.<label>] table in the store.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the solute follows.
+    options : Options
+        Options of the solute, from `[transport.<label>]`.
+    call : Call
+        Bounds and working folder of this run.
+    upstream : tuple, optional
+        The one Sim of the solved flow.
+    label : str | None, optional
+        Name of the `[transport.<label>]` table, the solute in the store. None writes "solute".
+
+    Returns
+    -------
+    Sim
+        Sim of the transport, written beside a copy of the flow.
+
+    Raises
+    ------
+    SolverError
+        When `step_crossing` is set without `[solver] ats`.
     """
     (flow,) = upstream
     solute = label or "solute"
@@ -329,6 +391,18 @@ def run(sim: Sim, on_step=None) -> Sim:
 
     `on_step` is not replayed here: the flow this transport follows already showed every
     step, and the solve is the same one again.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built transport, from `solvers.modflow6.solute.build`.
+    on_step : Callable | None, optional
+        Not used, the flow already showed every step.
+
+    Returns
+    -------
+    Sim
+        The same Sim, once solved.
     """
     coupled_transport.play_both(sim)
     return sim
@@ -339,9 +413,35 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
 
     The concentration is stored on the time axis of the flow, one slice per saved time, as
     the heads are. `keep` limits what is stored to the names it holds.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved transport, from `solvers.modflow6.solute.run`.
+    store : Store
+        Store of the run that receives the results.
+    keep : frozenset[str] | None, optional
+        Names of the outputs to keep, None for all.
+
+    Raises
+    ------
+    SolverError
+        When the flow did not run.
     """
 
     def kept(name: str) -> bool:
+        """Tell whether an output is stored.
+
+        Parameters
+        ----------
+        name : str
+            Name of an output.
+
+        Returns
+        -------
+        bool
+            True when `keep` is None or holds the name.
+        """
         return keep is None or name in keep
 
     flow = sim.native["flow"]
@@ -354,7 +454,22 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
 
 
 def _write_concentration(sim: Sim, store, flow: Sim) -> None:
-    """The concentration (T, nlay, n) of the ucn file, NaN in a cell without a head."""
+    """The concentration (T, nlay, n) of the ucn file, NaN in a cell without a head.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved transport, from `solvers.modflow6.solute.run`.
+    store : Store
+        Store of the run that receives the concentration.
+    flow : Sim
+        Sim of the flow, for its heads and saved times. From `Sim.native`.
+
+    Raises
+    ------
+    SolverError
+        When the ucn file is missing or its times differ from those of the flow.
+    """
     import flopy
 
     nlay, n = sim.model.column.botm.shape
@@ -371,7 +486,18 @@ def _write_concentration(sim: Sim, store, flow: Sim) -> None:
     file = flopy.utils.HeadFile(str(ucn), text="CONCENTRATION", precision="double")
 
     def at(k: int) -> np.ndarray:
-        """The concentration at the saved time k, NaN where the flow has no head."""
+        """The concentration at the saved time k, NaN where the flow has no head.
+
+        Parameters
+        ----------
+        k : int
+            Index of the saved time.
+
+        Returns
+        -------
+        np.ndarray
+            Concentration, (nlay, n), in kg/m3, NaN where the flow has no head.
+        """
         empty = (idomain <= 0) | ~np.isfinite(mask_sentinels(heads[k]))
         return np.where(empty, np.nan, file.get_data(totim=times[k]).reshape(nlay, n))
 
@@ -391,7 +517,22 @@ def _write_concentration(sim: Sim, store, flow: Sim) -> None:
 
 
 def _write_mass_balance(sim: Sim, store, flow: Sim) -> None:
-    """The solute mass balance of the GWT listing, averaged over each saved period, kg/s."""
+    """The solute mass balance of the GWT listing, averaged over each saved period, kg/s.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved transport, from `solvers.modflow6.solute.run`.
+    store : Store
+        Store of the run that receives the mass balance.
+    flow : Sim
+        Sim of the flow, for its time steps and saved times. From `Sim.native`.
+
+    Raises
+    ------
+    SolverError
+        When the listing has another number of budgets than there are time steps.
+    """
     import pandas as pd
 
     from hydromodpy.budget import percent_error
@@ -433,6 +574,22 @@ def mass_budget_rows(listing: Path) -> np.ndarray:
     storage out: the mass the aquifer releases is an inflow and the mass it takes is an
     outflow, the convention of the water balance. The rates column of a budget line is its
     rightmost number.
+
+    Parameters
+    ----------
+    listing : Path
+        Listing file of the transport model. Set in `solvers.modflow6.solute._write_mass_balance`.
+
+    Returns
+    -------
+    np.ndarray
+        Budget of each time step, (steps, 5): total in, total out, in minus out, storage in, storage
+        out, in kg/s.
+
+    Raises
+    ------
+    SolverError
+        When the listing is gone or holds no solute mass budget.
     """
     if not listing.is_file():
         raise SolverError(

@@ -103,9 +103,24 @@ SKIP_REASONS: Mapping[str, str] = {
 
 @dataclass(frozen=True)
 class Channel:
-    """What the first delineation says about the channel: the channel mask, the D8 pointer
-    (Whitebox codes, 0 where none), the accumulation (any monotone scale), all on the DEM
-    grid, and the channel vector `network` (`None` when none was drawn)."""
+    """What the first delineation says about the channel.
+
+    The channel mask, the D8 pointer (Whitebox codes, 0 where none), the accumulation (any monotone
+    scale), all on the DEM grid, and the channel vector `network` (`None` when none was drawn).
+
+    Parameters
+    ----------
+    streams : np.ndarray
+        Boolean mask of the channel pixels, (rows, columns).
+    pointer : np.ndarray
+        D8 pointer as integer Whitebox codes, 0 where none.
+    accumulation : np.ndarray
+        Flow accumulation on any monotone scale, 0 where unknown.
+    network : gpd.GeoDataFrame | None
+        Lines of the channel network, None when none was drawn.
+    catchment_area_km2 : float
+        Area of the catchment of the first delineation, in km2.
+    """
 
     streams: np.ndarray
     pointer: np.ndarray
@@ -115,6 +130,18 @@ class Channel:
 
 
 def _as_int(values: np.ndarray) -> np.ndarray:
+    """Convert raster values to integers, NaN to 0.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Pixels of a raster. From `Raster.values`.
+
+    Returns
+    -------
+    np.ndarray
+        Integer array of the same shape.
+    """
     return np.nan_to_num(values, nan=0.0).astype(int)
 
 
@@ -125,7 +152,27 @@ def first_pass_channel(
     network: gpd.GeoDataFrame | None = None,
     catchment_area_km2: float = 0.0,
 ) -> Channel:
-    """Gather what the notch reads from the first delineation."""
+    """Gather what the notch reads from the first delineation.
+
+    Parameters
+    ----------
+    streams : Raster
+        Stream raster of the first delineation, channel where positive, from
+        `terrain.streams.active_channel`.
+    pointer : Raster
+        D8 pointer of the first delineation, from `Site.pointer`.
+    accumulation : Raster
+        Flow accumulation of the first delineation, from `Site.rasters`.
+    network : gpd.GeoDataFrame | None, optional
+        Stream lines of the first delineation, from `Site.network`.
+    catchment_area_km2 : float, optional
+        Area of the catchment in km2, from `Site.metadata`.
+
+    Returns
+    -------
+    Channel
+        Channel read by the notch.
+    """
     return Channel(
         streams=_as_int(streams.values) > 0,
         pointer=_as_int(pointer.values),
@@ -137,8 +184,25 @@ def first_pass_channel(
 
 @dataclass(frozen=True)
 class SkippedCrossing:
-    """One crossing left alone: its kind and name, where it stands (`x_m`, `y_m` in the
-    CRS of the DEM) and why it was not notched (`reason`, with its `meaning`)."""
+    """One crossing left alone, with where it stands and why it was not notched.
+
+    `x_m`, `y_m` are in the CRS of the DEM. `reason` comes with its `meaning`.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of the structure.
+    name : str
+        Name of the structure, empty when the layer has none.
+    x_m : float
+        x of the crossing, in m.
+    y_m : float
+        y of the crossing, in m.
+    reason : str
+        Key of `SKIP_REASONS`.
+    meaning : str
+        One-line meaning of the reason.
+    """
 
     kind: str
     name: str
@@ -150,9 +214,39 @@ class SkippedCrossing:
 
 @dataclass
 class NotchReport:
-    """What the notch found and did. The counts are per crossing kind, the areas in km2,
-    the lowerings in m; `skipped_detail` holds one `SkippedCrossing` per crossing left
-    alone, so a user reads which crossing was skipped, where and why."""
+    """What the notch found and did.
+
+    The counts are per crossing kind, the areas in km2, the lowerings in m. `skipped_detail` holds
+    one `SkippedCrossing` per crossing left alone, so a user reads which crossing was skipped, where
+    and why.
+
+    Parameters
+    ----------
+    parameters : dict[str, Any]
+        Settings of the notch that the run records.
+    features : dict[str, int], optional
+        Number of structures of the layer, per kind.
+    crossing_points : dict[str, int], optional
+        Number of distinct crossings with the channel, per kind.
+    notched : dict[str, int], optional
+        Number of crossings notched, per kind.
+    skipped : dict[str, int], optional
+        Number of crossings left alone, per reason.
+    skipped_detail : list[SkippedCrossing], optional
+        One entry per crossing left alone.
+    pixels_lowered : int, optional
+        Number of pixels lowered.
+    max_lowering_m : float, optional
+        Largest lowering, in m.
+    median_lowering_m : float, optional
+        Median lowering of the lowered pixels, in m.
+    capped_pixels : int, optional
+        Number of pixels the depth cap held up.
+    catchment_area_km2_before : float | None, optional
+        Catchment area before the notch, in km2.
+    catchment_area_km2_after : float | None, optional
+        Catchment area on the notched ground, in km2, None before the second delineation.
+    """
 
     parameters: dict[str, Any]
     features: dict[str, int] = field(default_factory=dict)
@@ -169,7 +263,18 @@ class NotchReport:
 
 
 def report_document(report: NotchReport) -> dict[str, Any]:
-    """The JSON document a run writes for the notch: the report as plain data."""
+    """The JSON document a run writes for the notch: the report as plain data.
+
+    Parameters
+    ----------
+    report : NotchReport
+        Report of the notch, from `terrain.corrections.notch`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionary of plain values.
+    """
     return {
         "parameters": report.parameters,
         "features": report.features,
@@ -187,12 +292,47 @@ def report_document(report: NotchReport) -> dict[str, Any]:
 
 
 def close_notch(report: NotchReport, catchment_area_km2_after: float) -> NotchReport:
-    """The report with the catchment area of the delineation on the notched ground."""
+    """The report with the catchment area of the delineation on the notched ground.
+
+    Parameters
+    ----------
+    report : NotchReport
+        Report of the notch, from `terrain.corrections.notch`.
+    catchment_area_km2_after : float
+        Area of the delineation on the notched ground, in km2, from `Site.metadata`.
+
+    Returns
+    -------
+    NotchReport
+        Copy of the report with this area.
+    """
     return replace(report, catchment_area_km2_after=float(catchment_area_km2_after))
 
 
 def read_crossings(path: Path | None, crs: str | None) -> gpd.GeoDataFrame:
-    """Read a crossings layer, in `crs` when given."""
+    """Read a crossings layer, in `crs` when given.
+
+    Parameters
+    ----------
+    path : Path | None
+        File of the crossings, from `[site.crossings]`.
+    crs : str | None
+        CRS to reproject to, from `Site.crs`, None to keep the CRS of the file.
+
+    Returns
+    -------
+    gpd.GeoDataFrame
+        Crossings layer.
+
+    Raises
+    ------
+    ConfigError
+        When no path is given.
+    DataError
+        When the file carries no CRS.
+    NotFoundError
+        When the path does not exist.
+    """
     import geopandas as gpd
 
     if path is None:
@@ -214,7 +354,27 @@ def read_crossings(path: Path | None, crs: str | None) -> gpd.GeoDataFrame:
 
 
 def read_lake_file(path: Path, crs: str | None) -> gpd.GeoDataFrame:
-    """Read a lake polygons layer, in `crs` when given."""
+    """Read a lake polygons layer, in `crs` when given.
+
+    Parameters
+    ----------
+    path : Path
+        File of the lake polygons, from `[site.lakes]`.
+    crs : str | None
+        CRS to reproject to, from `Site.crs`, None to keep the CRS of the file.
+
+    Returns
+    -------
+    gpd.GeoDataFrame
+        Lake polygons layer.
+
+    Raises
+    ------
+    DataError
+        When the file carries no CRS.
+    NotFoundError
+        When the path does not exist.
+    """
     import geopandas as gpd
 
     if not Path(path).exists():
@@ -229,7 +389,20 @@ def read_lake_file(path: Path, crs: str | None) -> gpd.GeoDataFrame:
 
 
 def lake_polygons(frame, crs: str | None) -> list:
-    """The lake polygons of a loaded [data.lake_geometry] frame, in `crs` when given."""
+    """The lake polygons of a loaded [data.lake_geometry] frame, in `crs` when given.
+
+    Parameters
+    ----------
+    frame : gpd.GeoDataFrame
+        Layer of the lakes, from `terrain.corrections.read_lake_file` or `[data.lake_geometry]`.
+    crs : str | None
+        CRS to reproject to, None to keep the CRS of the frame. From `Site.crs`.
+
+    Returns
+    -------
+    list
+        Non-empty geometries of the layer.
+    """
     if frame.crs is not None and crs is not None and str(frame.crs) != str(crs):
         frame = frame.to_crs(crs)
     return [g for g in frame.geometry if g is not None and not g.is_empty]
@@ -242,9 +415,33 @@ def notch(
     options: Crossings,
     lakes: Sequence = (),
 ) -> tuple[Raster, np.ndarray, NotchReport]:
-    """The DEM lowered along the channel at each crossing, the footprint and the report.
-    `crossings` is in the CRS of the DEM; the footprint is the boolean mask of the lowered
-    pixels, which the bed fit reads as gaps."""
+    """Lower the DEM along the channel at each crossing.
+
+    `crossings` is in the CRS of the DEM. The footprint is the boolean mask of the lowered pixels,
+    which the bed fit reads as gaps.
+
+    Parameters
+    ----------
+    dem : Raster
+        Routed DEM of the first delineation, from `Site.routed`.
+    crossings : gpd.GeoDataFrame
+        Crossings layer in the CRS of the DEM, from `pipeline.ground.crossings_of`.
+    channel : Channel
+        Channel of the first delineation, from `terrain.corrections.first_pass_channel`.
+    options : Crossings
+        Settings of the notch, from `[site.crossings]`.
+    lakes : Sequence, optional
+        Lake polygons that guard a crossing, from `pipeline.ground.lakes_of`.
+
+    Returns
+    -------
+    dem : Raster
+        Notched DEM.
+    footprint : np.ndarray
+        Boolean mask of the lowered pixels.
+    report : NotchReport
+        Report of the notch.
+    """
     from rasterio.transform import Affine
 
     report = NotchReport(
@@ -277,9 +474,34 @@ def notch(
 
 @dataclass(frozen=True)
 class _NotchWork:
-    """Everything one notch run works on: the ground and its valid mask, the channel, the
-    grid, the options, the lakes and barriers that guard a crossing, and the report being
-    filled."""
+    """Everything one notch run works on.
+
+    The ground and its valid mask, the channel, the grid, the options, the lakes and barriers that
+    guard a crossing, and the report being filled.
+
+    Parameters
+    ----------
+    original : np.ndarray
+        Ground before the notch, float64 in m.
+    valid : np.ndarray
+        Mask of the pixels that hold a value.
+    channel : Channel
+        Channel of the first delineation.
+    transform : Any
+        Affine transform object of the grid.
+    res_x : float
+        Width of a pixel, in m.
+    res_y : float
+        Height of a pixel, in m.
+    options : Crossings
+        Settings of the notch, from `[site.crossings]`.
+    report : NotchReport
+        Report being filled.
+    lakes : Sequence
+        Lake polygons that guard a crossing.
+    barriers : tuple
+        Geometries of the dams and weirs of the layer.
+    """
 
     original: np.ndarray
     valid: np.ndarray
@@ -303,10 +525,38 @@ def notch_array(
     report: NotchReport,
     lakes: Sequence = (),
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The raster half of `notch`; `transform` is an affine object. A crossing is left
-    alone when a dam, a weir or a lake polygon lies at it; only the embankment span, the run
-    of channel pixels around the crossing that stand above the bed line, is lowered. The
-    report is filled."""
+    """Run the raster half of `notch`.
+
+    `transform` is an affine object. A crossing is left alone when a dam, a weir or a lake polygon
+    lies at it. Only the embankment span, the run of channel pixels around the crossing that stand
+    above the bed line, is lowered. The report is filled.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Elevations of the DEM in m, (rows, columns). From `Raster.values`.
+    nodata : float | None
+        No-data value of the DEM, None when it has none. From `Raster.nodata`.
+    transform : Any
+        Affine transform object of the DEM. Set in `terrain.corrections.notch`.
+    channel : Channel
+        Channel of the first delineation, from `terrain.corrections.first_pass_channel`.
+    crossings : gpd.GeoDataFrame
+        Crossings layer in the CRS of the DEM. From `pipeline.ground.crossings_of`.
+    options : Crossings
+        Settings of the notch, from `[site.crossings]`.
+    report : NotchReport
+        Report filled in place. Set in `terrain.corrections.notch`.
+    lakes : Sequence, optional
+        Lake polygons that guard a crossing. From `pipeline.ground.lakes_of`.
+
+    Returns
+    -------
+    values : np.ndarray
+        Notched elevations, float64.
+    footprint : np.ndarray
+        Boolean mask of the lowered pixels.
+    """
     out = values.astype("float64").copy()
     original = out.copy()
     valid = np.isfinite(out)
@@ -345,7 +595,23 @@ def notch_array(
 
 
 def _normalised_kinds(crossings: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
-    """The frame with `kind` stripped and lower case; an unknown kind is refused."""
+    """The frame with `kind` stripped and lower case; an unknown kind is refused.
+
+    Parameters
+    ----------
+    crossings : gpd.GeoDataFrame
+        Crossings layer with a `kind` column. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    gpd.GeoDataFrame
+        Copy of the layer with normalised kinds.
+
+    Raises
+    ------
+    DataError
+        When the `kind` column is missing or holds an unknown value.
+    """
     if "kind" not in crossings.columns:
         raise DataError(
             f"the crossings layer holds no 'kind' column: give one of {list(FILE_KINDS)} "
@@ -367,6 +633,20 @@ def _normalised_kinds(crossings: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
 @dataclass(frozen=True)
 class _Point:
+    """A point where a structure meets the channel.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of the structure.
+    name : str
+        Name of the structure, empty when the layer has none.
+    x : float
+        x of the point, in the CRS of the DEM.
+    y : float
+        y of the point, in the CRS of the DEM.
+    """
+
     kind: str
     name: str
     x: float
@@ -375,7 +655,15 @@ class _Point:
 
 @dataclass(frozen=True)
 class _Site:
-    """One crossing: where it meets the channel, as the nearest channel pixel."""
+    """One crossing: where it meets the channel, as the nearest channel pixel.
+
+    Parameters
+    ----------
+    point : _Point
+        Crossing point.
+    pixel : tuple[int, int]
+        Nearest channel pixel (row, column).
+    """
 
     point: _Point
     pixel: tuple[int, int]
@@ -383,7 +671,18 @@ class _Site:
 
 @dataclass(frozen=True)
 class _Plan:
-    """The chain around a crossing, its bed line and the embankment span on it."""
+    """The chain around a crossing, its bed line and the embankment span on it.
+
+    Parameters
+    ----------
+    chain : list[tuple[int, int, float]]
+        Pixels around the crossing from upstream to downstream, as (row, column, distance from the
+        crossing in m, negative upstream).
+    levels : list[float]
+        Level of the bed line at each pixel of the chain, in m.
+    span : frozenset[int]
+        Indices in the chain of the pixels on the embankment.
+    """
 
     chain: list[tuple[int, int, float]]
     levels: list[float]
@@ -391,11 +690,22 @@ class _Plan:
 
     @property
     def pixels(self) -> frozenset[tuple[int, int]]:
+        """Pixels (row, column) of the embankment span."""
         return frozenset((self.chain[i][0], self.chain[i][1]) for i in self.span)
 
 
 def _skip(report: NotchReport, point: _Point, reason: str) -> None:
-    """Count one crossing left alone, with where and why."""
+    """Count one crossing left alone, with where and why.
+
+    Parameters
+    ----------
+    report : NotchReport
+        Report that receives the skipped crossing. From `_NotchWork.report`.
+    point : _Point
+        Crossing point left alone.
+    reason : str
+        Key of `SKIP_REASONS`.
+    """
     report.skipped[reason] = report.skipped.get(reason, 0) + 1
     report.skipped_detail.append(
         SkippedCrossing(
@@ -410,9 +720,23 @@ def _skip(report: NotchReport, point: _Point, reason: str) -> None:
 
 
 def _sites(points: list[_Point], work: _NotchWork) -> list[_Site]:
-    """One site per channel pixel, whatever feature or source the point comes from: the
-    channel vector is cut at its junctions and a bridge of one source and a road of
-    another describe one structure, so one pixel means one crossing."""
+    """Keep one crossing site per channel pixel, whatever feature or source the point comes from.
+
+    The channel vector is cut at its junctions and a bridge of one source and a road of another
+    describe one structure, so one pixel means one crossing.
+
+    Parameters
+    ----------
+    points : list[_Point]
+        Crossing points, from `terrain.corrections._crossing_points`.
+    work : _NotchWork
+        Data of the notch run, its report is filled. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    list[_Site]
+        Sites with a channel pixel.
+    """
     from rasterio.transform import rowcol
 
     sites: list[_Site] = []
@@ -432,10 +756,24 @@ def _sites(points: list[_Point], work: _NotchWork) -> list[_Site]:
 
 
 def _plan_all(sites: list[_Site], work: _NotchWork) -> list[tuple[_Site, _Plan]]:
-    """Plan every crossing, moving each bed end past the embankments of its neighbours: a
-    pass reads the ends at `bed_reach_m`, the next reads them again past the spans the
-    first found, until they hold still (at most `plan_passes`). A crossing whose span does
-    not settle is skipped: it would be cut against a wall taken for the bed."""
+    """Plan every crossing, moving each bed end past the embankments of its neighbours.
+
+    A pass reads the ends at `bed_reach_m`, the next reads them again past the spans the first
+    found, until they hold still (at most `plan_passes`). A crossing whose span does not settle is
+    skipped: it would be cut against a wall taken for the bed.
+
+    Parameters
+    ----------
+    sites : list[_Site]
+        Crossing sites, from `terrain.corrections._sites`.
+    work : _NotchWork
+        Data of the notch run, its report is filled. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    list[tuple[_Site, _Plan]]
+        One (site, plan) pair per crossing to notch.
+    """
     from shapely.geometry import Point
 
     open_sites: list[_Site] = []
@@ -483,7 +821,23 @@ def _plan_all(sites: list[_Site], work: _NotchWork) -> list[tuple[_Site, _Plan]]
 
 
 def _plan(site: _Site, work: _NotchWork, blocked: set[tuple[int, int]]) -> _Plan | str:
-    """The plan of one crossing, or the reason it is left alone."""
+    """The plan of one crossing, or the reason it is left alone.
+
+    Parameters
+    ----------
+    site : _Site
+        Crossing to plan. Set in `terrain.corrections._plan_all`.
+    work : _NotchWork
+        Data of the notch run. Set in `terrain.corrections.notch_array`.
+    blocked : set[tuple[int, int]]
+        Pixels of the embankments of the other crossings, where no bed end is read. Set in
+        `terrain.corrections._plan_all`.
+
+    Returns
+    -------
+    _Plan | str
+        Plan of the crossing, or the key of `SKIP_REASONS` that says why it is left alone.
+    """
     from rasterio.transform import xy
     from shapely.geometry import LineString
 
@@ -525,7 +879,19 @@ def _plan(site: _Site, work: _NotchWork, blocked: set[tuple[int, int]]) -> _Plan
 
 
 def _line_parts(geometry: Any) -> list:
-    """The points of an intersection; a collinear overlap gives its midpoint."""
+    """The points of an intersection; a collinear overlap gives its midpoint.
+
+    Parameters
+    ----------
+    geometry : Any
+        Intersection of a structure with a channel line (shapely). Set in
+        `terrain.corrections._crossing_points`.
+
+    Returns
+    -------
+    list
+        List of points.
+    """
     from shapely.geometry import LineString, Point
 
     if geometry.is_empty:
@@ -540,9 +906,25 @@ def _line_parts(geometry: Any) -> list:
 def _crossing_points(
     crossings: gpd.GeoDataFrame, network: gpd.GeoDataFrame | None, work: _NotchWork
 ) -> list[_Point]:
-    """Where the structures of `kinds` meet the channel tree: a line gives its intersection
-    points with the channel lines, a point snaps to the nearest channel line within
-    `snap_radius`. A structure that meets no channel is not a crossing."""
+    """Find where the structures of `kinds` meet the channel tree.
+
+    A line gives its intersection points with the channel lines, a point snaps to the nearest
+    channel line within `snap_radius`. A structure that meets no channel is not a crossing.
+
+    Parameters
+    ----------
+    crossings : gpd.GeoDataFrame
+        Crossings layer with normalised kinds. Set in `terrain.corrections.notch_array`.
+    network : gpd.GeoDataFrame | None
+        Lines of the channel network, from `Channel.network`.
+    work : _NotchWork
+        Data of the notch run, its report is filled. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    list[_Point]
+        Crossing points.
+    """
     from shapely.geometry import LineString, MultiLineString, Point
     from shapely.ops import nearest_points
 
@@ -580,7 +962,20 @@ def _crossing_points(
 
 
 def _channel_pixel(work: _NotchWork, point: _Point) -> tuple[int, int] | None:
-    """The channel pixel nearest to `point` within the snap radius, else None."""
+    """The channel pixel nearest to `point` within the snap radius, else None.
+
+    Parameters
+    ----------
+    work : _NotchWork
+        Data of the notch run. Set in `terrain.corrections.notch_array`.
+    point : _Point
+        Crossing point. Set in `terrain.corrections._sites`.
+
+    Returns
+    -------
+    tuple[int, int] | None
+        Channel pixel (row, column), or None.
+    """
     from rasterio.transform import rowcol, xy
 
     streams = work.channel.streams
@@ -605,6 +1000,22 @@ def _channel_pixel(work: _NotchWork, point: _Point) -> tuple[int, int] | None:
 
 
 def _step_m(d_row: int, d_col: int, work: _NotchWork) -> float:
+    """Compute the length of a pixel step in m.
+
+    Parameters
+    ----------
+    d_row : int
+        Offset in rows.
+    d_col : int
+        Offset in columns.
+    work : _NotchWork
+        Data of the notch run, which holds the pixel size. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    float
+        Distance between the two pixel centres, in m.
+    """
     return math.hypot(d_row * work.res_y, d_col * work.res_x)
 
 
@@ -612,8 +1023,26 @@ def _walk_down(
     work: _NotchWork, start: tuple[int, int], reach_m: float, blocked: set
 ) -> list[tuple[int, int, float]]:
     """Follow the D8 pointer from `start` until `reach_m` is covered or the pointer ends.
-    The walk goes on while it stands on a `blocked` pixel: the end of the chain is read
-    beyond the embankments of the neighbouring crossings."""
+
+    The walk goes on while it stands on a `blocked` pixel: the end of the chain is read beyond the
+    embankments of the neighbouring crossings.
+
+    Parameters
+    ----------
+    work : _NotchWork
+        Data of the notch run. Set in `terrain.corrections.notch_array`.
+    start : tuple[int, int]
+        Pixel (row, column) of the crossing. From `_Site.pixel`.
+    reach_m : float
+        Length of channel to read, in m, from `[site.crossings]`.
+    blocked : set
+        Pixels of the embankments of the other crossings. Set in `terrain.corrections._plan_all`.
+
+    Returns
+    -------
+    list[tuple[int, int, float]]
+        Pixels as (row, column, distance from `start` in m), `start` excluded.
+    """
     pointer = work.channel.pointer
     shape = work.original.shape
     row, col = start
@@ -636,7 +1065,24 @@ def _walk_down(
 def _walk_up(
     work: _NotchWork, start: tuple[int, int], reach_m: float, blocked: set
 ) -> list[tuple[int, int, float]]:
-    """Climb the channel from `start`, taking the largest accumulation at each fork."""
+    """Climb the channel from `start`, taking the largest accumulation at each fork.
+
+    Parameters
+    ----------
+    work : _NotchWork
+        Data of the notch run. Set in `terrain.corrections.notch_array`.
+    start : tuple[int, int]
+        Pixel (row, column) of the crossing. From `_Site.pixel`.
+    reach_m : float
+        Length of channel to read, in m, from `[site.crossings]`.
+    blocked : set
+        Pixels of the embankments of the other crossings. Set in `terrain.corrections._plan_all`.
+
+    Returns
+    -------
+    list[tuple[int, int, float]]
+        Pixels as (row, column, distance from `start` in m), `start` excluded.
+    """
     channel = work.channel
     pointer, streams, acc = channel.pointer, channel.streams, channel.accumulation
     row, col = start
@@ -665,10 +1111,24 @@ def _walk_up(
 
 
 def _notch_targets(plan: _Plan, work: _NotchWork) -> dict[tuple[int, int], float]:
-    """The bed line over the embankment span and the pixels beside it: a pixel within half
-    the notch width of the span takes the level of its nearest chain pixel, and only when
-    that pixel is on the span, so the width is applied across the embankment, never along
-    the channel past it. The two end pixels of the chain are the bed and are never touched."""
+    """Compute the bed line over the embankment span and the pixels beside it.
+
+    A pixel within half the notch width of the span takes the level of its nearest chain pixel, and
+    only when that pixel is on the span, so the width is applied across the embankment, never along
+    the channel past it. The two end pixels of the chain are the bed and are never touched.
+
+    Parameters
+    ----------
+    plan : _Plan
+        Plan of one crossing, from `terrain.corrections._plan`.
+    work : _NotchWork
+        Data of the notch run. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    dict[tuple[int, int], float]
+        Target level in m of each pixel (row, column) to lower.
+    """
     chain, levels, span = plan.chain, plan.levels, plan.span
     half = float(work.options.notch_width) / 2.0
     rows = np.array([row for row, _, _ in chain])
@@ -703,8 +1163,23 @@ def _lower_along_plans(
     out: np.ndarray, plans: list[tuple[_Site, _Plan]], work: _NotchWork
 ) -> set[tuple[int, int]]:
     """Lower `out` in place to the bed line of each plan, never deeper than `max_depth`.
-    Counts each crossing notched or left with nothing to lower; returns the pixels the
-    depth cap held up."""
+
+    Counts each crossing notched or left with nothing to lower.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m, modified in place. Set in `terrain.corrections.notch_array`.
+    plans : list[tuple[_Site, _Plan]]
+        (site, plan) pairs, from `terrain.corrections._plan_all`.
+    work : _NotchWork
+        Data of the notch run, its report is filled. Set in `terrain.corrections.notch_array`.
+
+    Returns
+    -------
+    set[tuple[int, int]]
+        Pixels (row, column) the depth cap held up.
+    """
     capped: set[tuple[int, int]] = set()
     for site, plan in plans:
         targets = _notch_targets(plan, work)

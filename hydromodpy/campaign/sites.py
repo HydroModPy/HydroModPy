@@ -73,6 +73,21 @@ def _as_geo(frame, crs: str | None, project_crs: str | None):
     A table without coordinates stays a DataFrame: its values are pure values, and a
     CRS would name nothing. Columns of coordinates without a CRS are in the one of the project, and
     degrees of longitude and latitude are WGS 84.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame | geopandas.GeoDataFrame
+        Table as read or as made in a script. From `campaign.sites._opened` or set in
+        `campaign.sites.table`.
+    crs : str | None
+        CRS of the coordinates, None to keep the one of the table or of the project.
+    project_crs : str | None
+        CRS of the project, used for coordinate columns without a CRS.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        GeoDataFrame with its points, or a DataFrame for a table without coordinates.
     """
     import geopandas as gpd
     from shapely.geometry import Point
@@ -107,17 +122,59 @@ def read(path: Path | str, *, crs: str | None = None, project_crs: str | None = 
     `longitude`/`latitude`, or `x_outlet`/`y_outlet`); its CRS is `crs=`, because a CSV
     carries none. A GeoPackage or a GeoParquet carries its own, replaced by `crs=` when
     given. The table is checked by `table`, which says what `project_crs` does.
+
+    Parameters
+    ----------
+    path : Path | str
+        CSV, GeoPackage or GeoParquet file of the sites.
+    crs : str | None, optional
+        CRS of the coordinates, which replaces the one of the file.
+    project_crs : str | None, optional
+        CRS of the project, see `campaign.sites.table`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        Checked sites table.
     """
     return table(_opened(path), crs=crs, project_crs=project_crs)
 
 
 def read_results(path: Path | str):
-    """The result table a campaign wrote, one row per case, so a site may be on several rows."""
+    """The result table a campaign wrote, one row per case, so a site may be on several rows.
+
+    Parameters
+    ----------
+    path : Path | str
+        Result table of a campaign. Set in `api.verbs.subject_named` or
+        `campaign.sites.with_calibrated`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        The table, without the checks of a sites table.
+    """
     return _as_geo(_opened(path), None, None)
 
 
 def _opened(path: Path | str):
-    """The table of a file, as it is written."""
+    """The table of a file, as it is written.
+
+    Parameters
+    ----------
+    path : Path | str
+        File of a table, `~` allowed.
+
+    Returns
+    -------
+    pandas.DataFrame | geopandas.GeoDataFrame
+        The table of the file.
+
+    Raises
+    ------
+    ConfigError
+        When the extension is not read or the file does not exist.
+    """
     path = Path(path).expanduser()
     suffix = path.suffix.lower()
     if suffix not in TABLES:
@@ -146,6 +203,25 @@ def table(frame, *, crs: str | None = None, project_crs: str | None = None):
     cell. Another table cannot use these names. A table that carries coordinates (a geometry, or an
     outlet pair) needs a CRS: the one of the frame, or `crs=`. `project_crs` is the CRS a project reads its outlet in: bare
     coordinates are taken in it, and a table in another CRS is projected to it.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame | geopandas.GeoDataFrame
+        Table with a `site` column.
+    crs : str | None, optional
+        CRS of the coordinates.
+    project_crs : str | None, optional
+        CRS a project reads its outlet in.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        Checked sites table, projected to `project_crs` when it carries coordinates.
+
+    Raises
+    ------
+    ConfigError
+        When the site names, the reserved columns or the CRS are wrong.
     """
     import geopandas as gpd
 
@@ -199,6 +275,17 @@ def _with_si_units(results):
 
     A campaign writes its parameters in SI, and a bare number in a table is read in the `unit` of
     the project. With its unit in the cell, the value is the right one or it is refused.
+
+    Parameters
+    ----------
+    results : pandas.DataFrame
+        Result table of a campaign, parameters in SI. Set in `campaign.sites.table` or
+        `campaign.sites.with_calibrated`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Copy whose parameter cells are texts with their unit.
     """
     from hydromodpy.figures.calibration import option_unit
 
@@ -216,6 +303,25 @@ def write(sites, path: Path | str, *, study=None) -> Path:
     The metadata carries the schema id, the unit of each known column and, when `study`
     (a `[study]` section) is given, its fields, so the table is findable on its own. The
     write is atomic: a look during a campaign never reads a half-written table.
+
+    Parameters
+    ----------
+    sites : geopandas.GeoDataFrame | pandas.DataFrame
+        Table to write. From `campaign.run.frame_of`.
+    path : Path | str
+        Output file, `.parquet` or `.gpkg`. Set in `campaign.run.written`.
+    study : Study or None, optional
+        Fields of the [study] section for the metadata. From `Campaign.study`.
+
+    Returns
+    -------
+    Path
+        The path written.
+
+    Raises
+    ------
+    ConfigError
+        When the extension is not written, or a GeoPackage has no geometry.
     """
     import json
 
@@ -272,7 +378,18 @@ def write(sites, path: Path | str, *, study=None) -> Path:
 
 
 def _empty(cell: Any) -> bool:
-    """Whether a cell sets nothing: None, NaN, NA or a blank text."""
+    """Whether a cell sets nothing: None, NaN, NA or a blank text.
+
+    Parameters
+    ----------
+    cell : Any
+        Cell of a sites table.
+
+    Returns
+    -------
+    bool
+        True when the cell sets nothing.
+    """
     if cell is None:
         return True
     if isinstance(cell, str):
@@ -288,7 +405,25 @@ def _empty(cell: Any) -> bool:
 
 
 def _outlet_of(cell: Any) -> tuple[float, float]:
-    """An outlet cell as [x, y] in m: a point, a pair, or a text "x, y"."""
+    """An outlet cell as [x, y] in m: a point, a pair, or a text "x, y".
+
+    Parameters
+    ----------
+    cell : Any
+        Point, pair or text "x, y". Set in `campaign.sites.values_of`.
+
+    Returns
+    -------
+    x : float
+        Outlet x, in m.
+    y : float
+        Outlet y, in m.
+
+    Raises
+    ------
+    ConfigError
+        When the cell is not a point.
+    """
     if hasattr(cell, "x") and hasattr(cell, "y"):
         return (float(cell.x), float(cell.y))
     if isinstance(cell, list | tuple) and len(cell) == 2:
@@ -301,7 +436,28 @@ def _outlet_of(cell: Any) -> tuple[float, float]:
 
 
 def _polygon_path(cell: Any, site: str, folder: Path | None) -> Path:
-    """A polygon cell as the path of its file, written under `folder` when it is not one yet."""
+    """A polygon cell as the path of its file, written under `folder` when it is not one yet.
+
+    Parameters
+    ----------
+    cell : Any
+        Polygon or path of its file. Set in `campaign.sites.values_of`.
+    site : str
+        Name of the site, which names the file. Set in `campaign.sites.values_of`.
+    folder : Path | None
+        Folder where a geometry is written, None when no folder is given. Set in
+        `campaign.calibrate.site_projects` or `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    Path
+        Path of the polygon file.
+
+    Raises
+    ------
+    ConfigError
+        When a geometry has no folder to be written in.
+    """
     if isinstance(cell, Path | str) and not hasattr(cell, "geom_type"):
         return Path(cell)
     if folder is None:
@@ -338,6 +494,26 @@ def values_of(
     cell sets nothing. The other columns are covariates and are not returned.
 
     `folder` is where the polygon of the row is written when the cell is a geometry.
+
+    Parameters
+    ----------
+    row : Mapping[str, Any]
+        Row of a sites table. Set in `campaign.calibrate.site_projects` or `campaign.run._jobs_of`.
+    bind : Mapping[str, str] | None, optional
+        Column names mapped to dotted keys, from `[sites.bind]`.
+    folder : Path | None, optional
+        Folder where the polygon of the row is written. Set in `campaign.calibrate.site_projects` or
+        `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Values by dotted key.
+
+    Raises
+    ------
+    ConfigError
+        When a column sets no key of a project file, or an outlet or a polygon cell cannot be used.
     """
     from hydromodpy.config.explain import explain
     from hydromodpy.config.schema import project_class
@@ -395,6 +571,23 @@ def with_calibrated(sites, results):
     it holds a `site` column and one column per parameter. A column that is a dotted key
     of a project file (`model.K`) is copied as it is; a bare column that is a key of
     `[model]` (`K`) is copied as `model.K`, so `values_of` binds it on the next run.
+
+    Parameters
+    ----------
+    sites : DataFrame | str | Path
+        Next sites table or its file.
+    results : DataFrame | str | Path
+        Result table of a campaign or of calibration sessions, or its file.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        Copy of the sites with one column per calibrated parameter.
+
+    Raises
+    ------
+    ConfigError
+        When the results have no `site` column.
     """
     from hydromodpy.config.schema import project_class
 
@@ -433,7 +626,23 @@ def with_calibrated(sites, results):
 
 
 def _si_bound(value: Any) -> float:
-    """A bound of a design parameter in SI: a bare number is SI, a text carries its unit."""
+    """A bound of a design parameter in SI: a bare number is SI, a text carries its unit.
+
+    Parameters
+    ----------
+    value : Any
+        Bare number in SI, or text with its unit. From `DesignOptions.parameters`.
+
+    Returns
+    -------
+    float
+        Value in SI.
+
+    Raises
+    ------
+    ConfigError
+        When the text or its unit cannot be read.
+    """
     from hydromodpy.units import kind_of, parse, to_si
 
     try:
@@ -450,6 +659,21 @@ def points_of(design: DesignOptions) -> list[dict[str, Any]]:
 
     Each point maps a dotted key of the project file to a value in SI, interpolated in
     its bounds, in log when the parameter asks for it.
+
+    Parameters
+    ----------
+    design : DesignOptions
+        The `[sites.design]` section of the project. From `SitesOptions.design`.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        One mapping of dotted keys to SI values per point.
+
+    Raises
+    ------
+    ConfigError
+        When there is no parameter, or bounds are not increasing or not positive for a log.
     """
     import numpy as np
     from scipy.stats import qmc

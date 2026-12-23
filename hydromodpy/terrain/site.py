@@ -51,9 +51,26 @@ REFUSED_KEYS = {
 
 
 def as_buffer(value: float | str) -> float | str:
-    """`buffer` in one of its three written forms, kept in the form that says which rule
-    it selects: a float is a distance in m, "N %" a share of sqrt(area), "N % of area" an
-    area increase."""
+    """Normalise `buffer` to one of its three written forms.
+
+    The form says which rule it selects: a float is a distance in m, "N %" a share of sqrt(area), "N
+    % of area" an area increase.
+
+    Parameters
+    ----------
+    value : float | str
+        Distance in m, or text with a length unit or a percentage, from `[site]` buffer.
+
+    Returns
+    -------
+    float | str
+        Distance in m, or the percentage text.
+
+    Raises
+    ------
+    ValueError
+        When the text is empty or the distance or percentage is not positive.
+    """
     if isinstance(value, str):
         token = value.strip()
         if not token:
@@ -200,7 +217,20 @@ class BufferNumbers(Numbers):
 
 
 def missing_streams_refusal(streams: Streams | None, needed_by: str) -> str | None:
-    """Why `needed_by` needs a stream network that `streams` does not give, or None."""
+    """Why `needed_by` needs a stream network that `streams` does not give, or None.
+
+    Parameters
+    ----------
+    streams : Streams | None
+        River network settings, from `[site.streams]`, None when absent.
+    needed_by : str
+        What needs the network, named in the sentence.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, or None when `streams` is given.
+    """
     if streams is not None:
         return None
     return (

@@ -51,9 +51,19 @@ from hydromodpy.terrain.streams import ACCUMULATION, active_channel
 
 @dataclass(frozen=True)
 class Ground:
-    """What the ground step leaves: the site (delineated again when the notch lowered
-    pixels), the regularized bed on the routed grid when `[site.bed]`
-    is on, and the two reports."""
+    """What the ground step leaves.
+
+    Parameters
+    ----------
+    site : Site
+        Site, delineated again when the notch lowered pixels.
+    bed : Raster | None, optional
+        Regularized bed on the routed grid, None without `[site.bed]`.
+    notch_report : NotchReport | None, optional
+        What the notch did, None when it did not run.
+    bed_report : BedReport | None, optional
+        What the bed regularization did, None when it did not run.
+    """
 
     site: Site
     bed: Raster | None = None
@@ -62,9 +72,26 @@ class Ground:
 
 
 def crossings_of(site: SiteOptions, loaded: dict[str, Loaded], ground: Site, call: Call):
-    """The crossings frame in the CRS of the site: the one the data step loaded, else the
-    declared `site.crossings.path`. None when neither exists, or when the loaded
-    layer holds no crossing."""
+    """Give the crossings in the CRS of the site.
+
+    The frame is the one the data step loaded, else the declared `site.crossings.path`.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, from `pipeline.data.data_of`.
+    ground : Site
+        Site whose CRS the frame takes. Set in `pipeline.ground.ground_of`.
+    call : Call
+        Project folder and bounds of the run. From `Prepared.call`.
+
+    Returns
+    -------
+    GeoDataFrame
+        Crossings frame, None when neither exists or the loaded layer holds no crossing.
+    """
     item = loaded.get("crossings")
     if item is not None and item.features is not None:
         frame = item.features
@@ -84,6 +111,28 @@ def lakes_of(site: SiteOptions, loaded: dict[str, Loaded], ground: Site, call: C
 
     The file of `site.lakes.path` when it is given, else the [data.lake_geometry] the data
     step loaded; `lakes = true` with neither is refused.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, from `pipeline.data.data_of`.
+    ground : Site
+        Site whose CRS the polygons take. Set in `pipeline.ground._notch_ground` or
+        `pipeline.ground.ground_of`.
+    call : Call
+        Project folder and bounds of the run. From `Prepared.call`.
+
+    Returns
+    -------
+    list
+        Lake polygons, empty when `site.lakes` is off.
+
+    Raises
+    ------
+    ConfigError
+        When `site.lakes` is on and neither a file nor loaded polygons exist.
     """
     if not site.lakes:
         return []
@@ -104,7 +153,18 @@ def lakes_of(site: SiteOptions, loaded: dict[str, Loaded], ground: Site, call: C
 
 
 def _first_pass_channel(ground: Site):
-    """The channel of the first delineation, read by the notch."""
+    """The channel of the first delineation, read by the notch.
+
+    Parameters
+    ----------
+    ground : Site
+        Site of the first delineation. Set in `pipeline.ground._notch_ground`.
+
+    Returns
+    -------
+    Channel
+        Channel that the notch follows, from `terrain.corrections.first_pass_channel`.
+    """
     area_km2 = float(ground.metadata.get("catch_area") or 0.0)
     return first_pass_channel(
         active_channel(ground),
@@ -118,8 +178,32 @@ def _first_pass_channel(ground: Site):
 def _notch_ground(
     site: SiteOptions, loaded: dict[str, Loaded], ground: Site, call: Call, crossings
 ) -> tuple[Site, np.ndarray | None, NotchReport | None]:
-    """The notch of `[site.crossings]`: the site delineated again on the notched
-    ground when pixels were lowered, the mask of these pixels, and the report."""
+    """Notch the ground at the crossings of `[site.crossings]`.
+
+    The site is delineated again on the notched ground when pixels were lowered.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, from `pipeline.data.data_of`.
+    ground : Site
+        Site before the notch. Set in `pipeline.ground.ground_of`.
+    call : Call
+        Project folder and bounds of the run. From `Prepared.call`.
+    crossings : GeoDataFrame
+        Crossings frame, None when there is none. From `pipeline.ground.crossings_of`.
+
+    Returns
+    -------
+    site : Site
+        Site, delineated again when pixels were lowered.
+    footprint : np.ndarray | None
+        Mask of the lowered pixels, None when the notch did not run.
+    report : NotchReport | None
+        Report of the notch, None when it did not run.
+    """
     if site.crossings is None or crossings is None:
         return ground, None, None
     lakes = lakes_of(site, loaded, ground, call)
@@ -144,6 +228,28 @@ def _regularize_bed(
 
     The tree is the active network, kept inside the domain widened by the window margin.
     The notch footprint enters as gaps, the declared weirs and dams as cuts.
+
+    Parameters
+    ----------
+    site : SiteOptions
+        Section `[site]`. From `Prepared.project`.
+    ground : Site
+        Site after the notch. Set in `pipeline.ground.ground_of`.
+    footprint : np.ndarray | None
+        Mask of the pixels the notch lowered, read as gaps, None when the notch did not run. From
+        `pipeline.ground._notch_ground`.
+    crossings : GeoDataFrame
+        Crossings frame, whose weirs and dams are cuts, None when there is none. From
+        `pipeline.ground.crossings_of`.
+    lakes : list
+        Lake polygons, which the fit leaves alone. From `pipeline.ground.lakes_of`.
+
+    Returns
+    -------
+    bed : Raster
+        Regularized bed on the routed grid.
+    report : BedReport
+        Report of the regularization.
     """
     stream = active_channel(ground)
     channel = window_channel(
@@ -169,6 +275,23 @@ def ground_of(config, call: Call, site: Site, loaded: dict[str, Loaded]) -> Grou
     `loaded` is what the data step loaded (the crossings frame comes from it when the
     project declares a `[data.crossings]`, the lake polygons when it declares
     `[data.lake_geometry]`). Nothing runs when neither correction is declared.
+
+    Parameters
+    ----------
+    config : ProjectBase
+        Project, read for `[site]`. From `Prepared.project`.
+    call : Call
+        Project folder and bounds of the run. From `Prepared.call`.
+    site : Site
+        Site before the corrections. From `Prepared.site`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind, for the crossings and the lake polygons, from
+        `pipeline.data.data_of`.
+
+    Returns
+    -------
+    Ground
+        Site, bed and reports, the site as it is without any correction.
     """
     options = config.site
     if options.crossings is None and options.bed is None:
@@ -183,7 +306,18 @@ def ground_of(config, call: Call, site: Site, loaded: dict[str, Loaded]) -> Grou
 
 
 def ground_reports(ground: Ground) -> dict[str, dict]:
-    """What each correction did to the ground, for the provenance of the run; empty when none ran."""
+    """What each correction did to the ground, for the provenance of the run; empty when none ran.
+
+    Parameters
+    ----------
+    ground : Ground
+        Result of the ground step. From `Prepared.ground`.
+
+    Returns
+    -------
+    dict[str, dict]
+        Report of each correction that ran, by name, empty when none ran.
+    """
     reports = {}
     if ground.notch_report is not None:
         reports["crossings"] = report_document(ground.notch_report)

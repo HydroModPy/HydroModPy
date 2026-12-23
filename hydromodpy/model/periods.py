@@ -33,9 +33,41 @@ Rows = Callable[[np.ndarray], np.ndarray]
 def over_periods(
     model: Model, time: TimeAxis, rates: Rows, heads: Rows, drain: Callable[[Drain], Drain]
 ) -> Model:
-    """The Model on another time axis: `rates` changes each flux, `heads` each fixed head."""
+    """The Model on another time axis: `rates` changes each flux, `heads` each fixed head.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the whole run. From `Sim.model` or set in `pipeline.run.model_to_solve`.
+    time : TimeAxis
+        Time axis of the returned Model. From `model.initial._steady_axis` or set in
+        `model.periods.window_of`.
+    rates : Rows
+        Operation on the first axis of each flux array, (nper, ...) to (any, ...).
+    heads : Rows
+        Operation on the first axis of each fixed head.
+    drain : Callable[[Drain], Drain]
+        Operation that returns each `Drain` boundary on the new periods.
+
+    Returns
+    -------
+    Model
+        Copy of the Model on the new time axis.
+    """
 
     def maybe(values: np.ndarray | None) -> np.ndarray | None:
+        """Apply `rates` to an array, or keep None.
+
+        Parameters
+        ----------
+        values : np.ndarray | None
+            Forcing with the stress period on its first axis, or None when the Model has none.
+
+        Returns
+        -------
+        np.ndarray | None
+            Result of `rates`, or None.
+        """
         return None if values is None else rates(values)
 
     evaporation = model.evaporation
@@ -82,6 +114,23 @@ def windows(time: TimeAxis, length: str) -> list[slice]:
     """The stress periods of each window of a calendar `length`, the last one maybe shorter.
 
     A window ends where a period does, `start + k * length`; another edge is refused (E101).
+
+    Parameters
+    ----------
+    time : TimeAxis
+        Stress periods of the whole run. From `pipeline.prepare.time_of`.
+    length : str
+        Calendar length of a window, such as `1 year`, from `[run] chunk`.
+
+    Returns
+    -------
+    list[slice]
+        Slice of stress period indices of each window.
+
+    Raises
+    ------
+    ConfigError
+        When a window edge falls inside a stress period (E101).
     """
     count, unit = parse_step(length)
     first, last = pd.Timestamp(time.start), pd.Timestamp(time.ends[-1])
@@ -101,15 +150,53 @@ def windows(time: TimeAxis, length: str) -> list[slice]:
 
 
 def window_of(model: Model, periods: slice) -> Model:
-    """The Model of the stress periods of one window. Its first head is still the one of the run."""
+    """The Model of the stress periods of one window. Its first head is still the one of the run.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the whole run. From `Sim.model` or set in `pipeline.run.model_to_solve`.
+    periods : slice
+        Stress periods of the window.
+
+    Returns
+    -------
+    Model
+        Model restricted to these periods, on its own time axis.
+    """
     time = model.time
 
     def kept(values: np.ndarray) -> np.ndarray:
+        """Keep the rows of the periods of the window.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Array with the stress period on its first axis, or one row that stands for every period.
+
+        Returns
+        -------
+        np.ndarray
+            Rows of the window, or the single row unchanged.
+        """
         rows = np.asarray(values)
         # one row stands for every period, a drain or a level that never moves
         return rows if rows.shape[0] == 1 else rows[periods]
 
     def drain(one: Drain) -> Drain:
+        """Restrict a drain to the periods of the window.
+
+        Parameters
+        ----------
+        one : Drain
+            Drain of the Model of the whole run.
+
+        Returns
+        -------
+        Drain
+            Drain with the conductance rows in force in the window, its `periods` counted from the
+            window start.
+        """
         if one.periods is None:
             still = np.ndim(one.conductance) == 1
             return one if still else dataclasses.replace(one, conductance=kept(one.conductance))

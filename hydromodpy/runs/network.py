@@ -77,11 +77,27 @@ DAYS_PER_MONTH = 365.25 / 12
 class NetworkGround:
     """What the network geometry reads, SI, one value per face.
 
-    `altitude` is the ground in m, `area` in m2, `active` the cells with an active layer,
-    `open_water` the surface-water cells (None when there are none), `outlet_face` the cell
-    the descent closes on (None without one), `catchment` the delineated polygon in the grid
-    CRS (None without one), `mean_recharge` in m/s (NaN when unknown) and `dam_foot` the cells
-    under a dam where a stream starts again, which the map gives no free end.
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run.
+    altitude : np.ndarray
+        Ground elevation of each face, in m.
+    area : np.ndarray
+        Area of each face, in m2.
+    active : np.ndarray
+        True on the cells with an active layer.
+    open_water : np.ndarray | None
+        True on the surface-water cells, None when there are none.
+    outlet_face : int | None
+        Cell the descent closes on, None without one.
+    catchment : object | None
+        Delineated polygon in the grid CRS, None without one.
+    mean_recharge : float
+        Mean recharge, in m/s, NaN when unknown.
+    dam_foot : np.ndarray
+        Indices of the cells under a dam where a stream starts again, which the map gives no free
+        end.
     """
 
     grid: Grid
@@ -96,7 +112,18 @@ class NetworkGround:
 
 
 def ground_of_run(run: Run) -> NetworkGround:
-    """The ground of a sealed run, read from its fields, tables and attributes."""
+    """The ground of a sealed run, read from its fields, tables and attributes.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    NetworkGround
+        Ground read from its fields, tables and attributes.
+    """
     data = run.dataset()
     grid = run.grid()
     altitude = np.asarray(run.field("ground_altitude").values, dtype="float64").reshape(-1)
@@ -145,6 +172,19 @@ def ground_of_model(model: Model, site: Site | None = None) -> NetworkGround:
 
     `site` brings the CRS and the delineated watershed polygon; without one the grid CRS and
     no catchment are read, as a run without a geographic step holds them.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    site : Site | None, optional
+        Site that brings the CRS and the watershed polygon, None without a geographic step. From
+        `Scene.site`.
+
+    Returns
+    -------
+    NetworkGround
+        Ground equal to `ground_of_run` of that run.
     """
     grid = model.grid
     if grid.crs is None and site is not None and site.crs is not None:
@@ -189,10 +229,22 @@ def ground_of_model(model: Model, site: Site | None = None) -> NetworkGround:
 class PreparedNetwork:
     """A drawn and checked comparison, ready to score any release of its ground.
 
-    `geometry` is the static criterion geometry (`terrain/network.py`), `options` the options
-    it was drawn with, `period` the scoring window, `validity` the Eq. 4 length, `accuracy_m`
-    that length in m (what a distance is read against), `catchment_polygon` the delineated
-    polygon in the grid CRS and `verdict` the geometry-level warnings in words.
+    Parameters
+    ----------
+    geometry : NetworkGeometry
+        Static geometry of the criterion (`terrain/network.py`).
+    options : NetworkOptions
+        Options it was drawn with.
+    period : tuple | None
+        Scoring window (start, end), None for all of the record.
+    validity : ValidityLength
+        Validity length of Eq. 4.
+    accuracy_m : float
+        That length, in m, against which a distance is read.
+    catchment_polygon : object | None
+        Delineated polygon in the grid CRS, None without one.
+    verdict : tuple[str, ...]
+        Geometry-level warnings in words.
     """
 
     geometry: NetworkGeometry
@@ -205,9 +257,33 @@ class PreparedNetwork:
 
 
 def observed_cells(grid, lines, *, geometry_crs, rule: str = "crossing") -> np.ndarray:
-    """The boolean cell mask the mapped lines draw on the mesh. `rule="crossing"` keeps the
-    cells a line crosses between two edge-sharing cell centres (one cell wide, the raster
-    of the paper); `rule="touch"` keeps every cell the line intersects."""
+    """Draw the mapped lines as a boolean cell mask on the mesh.
+
+    With `rule="crossing"` the mask keeps the cells a line crosses between two edge-sharing cell
+    centres, one cell wide, as the raster of the paper. With `rule="touch"` it keeps every cell a
+    line intersects.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh the lines are drawn on. From `NetworkGround.grid`.
+    lines : list
+        Line geometries of the mapped network. Set in `runs.network.prepare_network`.
+    geometry_crs : object
+        CRS of the lines. Set in `runs.network.prepare_network`.
+    rule : str, optional
+        Rasterization rule, "crossing" or "touch". Set in `runs.network.prepare_network`.
+
+    Returns
+    -------
+    np.ndarray
+        One boolean per cell.
+
+    Raises
+    ------
+    NotFoundError
+        When the rule is unknown.
+    """
     if rule == "crossing":
         return line_crossing_cell_mask(grid, lines, geometry_crs=geometry_crs).mask
     if rule == "touch":
@@ -221,12 +297,35 @@ def prepare_network(
     options: NetworkOptions | dict,
     period: tuple | None = None,
 ) -> PreparedNetwork:
-    """Draw the mapped network `observed` on the mesh of `ground`, once.
+    """Draw the mapped network on the mesh of a ground, once.
 
-    `observed` is a GeoDataFrame of lines (reprojected to the grid CRS) or a boolean cell
-    mask. The lines are cut to the catchment when `clip_to_catchment`, drawn by `drawn_by`,
-    and the catchment veto of `max_catchment_mismatch` is applied. `period` is the scoring
-    window `(start, end)` the yearly extents are read in, None for all of them.
+    The lines are cut to the catchment when `clip_to_catchment`, drawn by `drawn_by`, and the veto
+    of `max_catchment_mismatch` is applied.
+
+    Parameters
+    ----------
+    ground : NetworkGround
+        Ground of the run, from `runs.network.ground_of_run` or `runs.network.ground_of_model`.
+    observed : GeoDataFrame | np.ndarray
+        Mapped lines, reprojected to the grid CRS, or a boolean cell mask.
+    options : NetworkOptions | dict
+        Network options, or their fields as a dict.
+    period : tuple | None, optional
+        Scoring window (start, end) the yearly extents are read in, None for all of them.
+
+    Returns
+    -------
+    PreparedNetwork
+        Comparison ready to score any release of this ground.
+
+    Raises
+    ------
+    NotFoundError
+        When the ground has no mean recharge and the seepage threshold is not zero, or the rule is
+        unknown.
+    TerrainError
+        When no line lies inside the catchment, the heads need lines, or the catchment mismatch is
+        too large.
     """
     if not isinstance(options, NetworkOptions):
         options = NetworkOptions(**options)
@@ -333,6 +432,18 @@ def under_recharge(prepared: PreparedNetwork, model: Model) -> PreparedNetwork:
     """The same comparison with the seepage threshold of the recharge of another Model.
 
     The mapped streams and the ground do not move, only the flux above which a cell seeps.
+
+    Parameters
+    ----------
+    prepared : PreparedNetwork
+        Comparison from `runs.network.prepare_network`.
+    model : Model
+        Model whose mean recharge sets the new seepage threshold.
+
+    Returns
+    -------
+    PreparedNetwork
+        Comparison with the new threshold, or `prepared` itself when the recharge is the same.
     """
     geometry = prepared.geometry
     recharge = ground_of_model(model).mean_recharge
@@ -346,7 +457,20 @@ def under_recharge(prepared: PreparedNetwork, model: Model) -> PreparedNetwork:
 
 
 def _geometry_verdict(geometry: NetworkGeometry, warnings: MapWarnings) -> tuple[str, ...]:
-    """The warnings of the drawn map, in words: its closure and how much of it was clipped."""
+    """The warnings of the drawn map, in words: its closure and how much of it was clipped.
+
+    Parameters
+    ----------
+    geometry : NetworkGeometry
+        Drawn geometry of the comparison. Set in `runs.network.prepare_network`.
+    warnings : MapWarnings
+        Limits of the map warnings, from `NetworkOptions.map_warnings`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Warnings in words, empty when there are none.
+    """
     verdict: list[str] = []
     alpha = geometry.alpha_obs_closure
     alpha_catchment = geometry.alpha_obs_closure_catchment
@@ -386,12 +510,24 @@ def _geometry_verdict(geometry: NetworkGeometry, warnings: MapWarnings) -> tuple
 class NetworkScore:
     """The score of one release against the prepared mapped network.
 
-    `signed` is D_so - D_os in m, negative or positive as `terrain/network.py` has it, and
-    minus the longest descent when the simulated network is empty, where `mean` is not a
-    number. `gap` and `mean` are the `distance_gap` and `distance_mean` of
-    `scoring.py`, `verdict` the warnings in words, `components` the trial components, `years`
-    the scored complete calendar years and `frequency` the share of the timesteps each face
-    flows, (face,).
+    Parameters
+    ----------
+    signed : float
+        D_so - D_os in m, signed as in `terrain/network.py`, and minus the longest descent when the
+        simulated network is empty.
+    gap : float
+        Value of `scoring.distance_gap` on the weighted pair.
+    mean : float
+        Value of `scoring.distance_mean` on the weighted pair, NaN when the simulated network is
+        empty.
+    verdict : tuple[str, ...]
+        Warnings in words.
+    components : dict[str, float]
+        Components of the trial score.
+    years : tuple[int, ...]
+        Complete calendar years that were scored.
+    frequency : np.ndarray
+        Share of the timesteps each face flows, (face,).
     """
 
     signed: float
@@ -404,14 +540,34 @@ class NetworkScore:
 
 
 def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
-    """Score one release (face,) or (time, face) in m3/s, cheap: no disk, no xarray.
+    """Score one release against the prepared mapped network.
 
-    `bounds` is the (time, 2) timestep bounds in seconds since 1970 (datetime64 reads as
-    such), or None when the release carries no dates. The simulated network is the one
-    `options.state` names, read in the period of `prepared`: 'auto' takes the maximal yearly
-    extent of a transient release with complete calendar years and the last state otherwise.
-    A period without a complete year is refused for 'auto'; write state = 'last' to read its
-    last step.
+    It is cheap, with no disk and no xarray. The simulated network is the one `options.state` names,
+    read in the period of `prepared`. With 'auto', a transient release with complete calendar years
+    takes the maximal yearly extent and any other one the last state. A period without a complete
+    year is refused for 'auto', so write state = 'last' to read its last step.
+
+    Parameters
+    ----------
+    prepared : PreparedNetwork
+        Comparison from `runs.network.prepare_network`.
+    release : np.ndarray
+        Release (face,) or (time, face), in m3/s. From `Outputs.field` or
+        `runs.network._release_and_bounds`.
+    bounds : np.ndarray | None
+        Timestep bounds (time, 2) in seconds since 1970 (datetime64 reads as such), None when the
+        release has no dates. From `runs.network._release_and_bounds` or set in
+        `calibration.targets.score_network_target`.
+
+    Returns
+    -------
+    NetworkScore
+        Distances, verdict, components, scored years and flow frequency.
+
+    Raises
+    ------
+    TerrainError
+        When the shapes, the time bounds, the state date or the period do not fit the release.
     """
     geometry = prepared.geometry
     options = prepared.options
@@ -505,11 +661,37 @@ def score_release(prepared: PreparedNetwork, release, bounds) -> NetworkScore:
 def scored_window(
     state: str, period: tuple | None, edges: np.ndarray | None, n_times: int
 ) -> tuple[np.ndarray, CalendarYears | None]:
-    """The steps of a release a period holds, as a mask, and its complete calendar years.
+    """Find the steps of a release that a period holds and its complete calendar years.
 
-    `edges` are the (n_times + 1,) dates of the steps, None without dates. A steady release is
-    one state, whatever the period. Refused: a period that holds no step, and a period without a
-    complete year when `state` needs one.
+    A steady release is one state, whatever the period.
+
+    Parameters
+    ----------
+    state : str
+        State of the network asked: "auto", "maximal", "minimal", "last" or a date. From
+        `NetworkOptions.state` or `PreparedNetwork.options`.
+    period : tuple | None
+        Scoring window (start, end), None for the whole record. From `PreparedNetwork.period` or
+        `Scene.period`.
+    edges : np.ndarray | None
+        Dates of the step edges (n_times + 1,), None without dates. From `runs.network._edges_of` or
+        set in `calibration.targets.prepare_network_target`.
+    n_times : int
+        Number of steps of the release. From `calibration.targets._steps` or set in
+        `runs.network.score_release`.
+
+    Returns
+    -------
+    inside : np.ndarray
+        Boolean mask of the steps in the period.
+    years : CalendarYears | None
+        Complete calendar years, None without dates.
+
+    Raises
+    ------
+    TerrainError
+        When the period holds no step, has no dates to read, or holds no complete year that `state`
+        needs.
     """
     inside = np.ones(n_times, dtype=bool)
     if n_times == 1:
@@ -536,7 +718,26 @@ def scored_window(
 
 
 def _edges_of(bounds, n_times: int) -> np.ndarray | None:
-    """The (n_times + 1,) datetime64[ns] edges of the (time, 2) bounds, seconds since 1970."""
+    """The (n_times + 1,) datetime64[ns] edges of the (time, 2) bounds, seconds since 1970.
+
+    Parameters
+    ----------
+    bounds : np.ndarray | None
+        Bounds (time, 2) in seconds since 1970 or datetime64, None without dates. From
+        `runs.network._release_and_bounds` or set in `calibration.targets.score_network_target`.
+    n_times : int
+        Number of steps of the release. Set in `runs.network.score_release`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Step edges (n_times + 1,) in datetime64[ns], None without bounds.
+
+    Raises
+    ------
+    TerrainError
+        When the shape is not (n_times, 2) or the times do not increase.
+    """
     if bounds is None:
         return None
     raw = np.asarray(bounds)
@@ -560,6 +761,18 @@ def _step_days(edges: np.ndarray, years: CalendarYears) -> float:
 
     Steps of whole months count 30.4375 days a month, so "1 month" is one monthly step and
     "1 year" one yearly step, whatever the calendar gives them. Other steps count their length.
+
+    Parameters
+    ----------
+    edges : np.ndarray
+        Dates of the step edges, datetime64. From `runs.network._edges_of`.
+    years : CalendarYears
+        Complete calendar years that are scored. From `runs.network.scored_window`.
+
+    Returns
+    -------
+    float
+        Nominal step length in days. Steps of whole months count 30.4375 days a month.
     """
     steps = np.concatenate(years.steps)
     begins, ends = edges[steps], edges[steps + 1]
@@ -572,8 +785,23 @@ def _step_days(edges: np.ndarray, years: CalendarYears) -> float:
 
 
 def _score_verdict(scored: SeepageDistanceResult, validity: ValidityLength) -> tuple[str, ...]:
-    """The warning of one score, in words: an empty network, or a mean distance over the
-    valid length."""
+    """Write the warning of one score in words.
+
+    It reports an empty network, or a mean distance above the valid length.
+
+    Parameters
+    ----------
+    scored : SeepageDistanceResult
+        Distances of the simulated network to the mapped one. From
+        `terrain.network.score_on_geometry`.
+    validity : ValidityLength
+        Validity length of the map. From `PreparedNetwork.validity`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        One sentence, or an empty tuple.
+    """
     components = scored.components
     if scored.status == "empty_network":
         return (
@@ -593,7 +821,20 @@ def _score_verdict(scored: SeepageDistanceResult, validity: ValidityLength) -> t
 
 
 def _release_and_bounds(run: Run) -> tuple[np.ndarray, np.ndarray | None]:
-    """The stored release (time, face) in m3/s and the timestep bounds of a run."""
+    """The stored release (time, face) in m3/s and the timestep bounds of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+
+    Returns
+    -------
+    release : np.ndarray
+        Stored groundwater release (time, face), in m3/s.
+    bounds : np.ndarray | None
+        Timestep bounds, None when the run stores none.
+    """
     data = run.dataset()
     release = np.asarray(run.field("groundwater_release").values, dtype="float64")
     bounds = np.asarray(data["time_bounds"].values) if "time_bounds" in data else None
@@ -611,6 +852,23 @@ def flowing_of_run(
     A cell seeps above `seepage_threshold` times the mean recharge, and flows when the release
     routed to it reaches `visible_flow`. Both default to the ones of `NetworkOptions`. The geometry
     holds the graph, the outlet and the catchment.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+    visible_flow : str | None, optional
+        Release from which a seeping cell flows, None for the default of `NetworkOptions`.
+    seepage_threshold : float | None, optional
+        Seepage threshold as a multiple of the mean recharge, None for the default of
+        `NetworkOptions`.
+
+    Returns
+    -------
+    flowing : np.ndarray
+        Boolean array (time, face) of the flowing cells.
+    geometry : NetworkGeometry
+        Geometry with the graph, the outlet and the catchment.
     """
     ground = ground_of_run(run)
     asked = {"visible_flow": visible_flow, "seepage_threshold": seepage_threshold}
@@ -632,7 +890,20 @@ def flowing_of_run(
 
 
 def _observed_of_run(run: Run, observed: Any):
-    """A hydrography role of the run as the table of lines it stores, or `observed` itself."""
+    """A hydrography role of the run as the table of lines it stores, or `observed` itself.
+
+    Parameters
+    ----------
+    run : Run
+        Run that stores the hydrography.
+    observed : Any
+        Name of a hydrography role of the run, or the lines or the mask themselves.
+
+    Returns
+    -------
+    GeoDataFrame | np.ndarray
+        Stored table of lines, or `observed` unchanged.
+    """
     return run.table(table_name(observed)) if isinstance(observed, str) else observed
 
 
@@ -645,10 +916,29 @@ def score_network(
 ) -> float:
     """The score of one metric on the stream network a run simulates, a plain float.
 
-    `observed` is a hydrography role stored in the run ("reference" by default), a
-    GeoDataFrame of lines, or a boolean cell mask. `metric` is one of the network metrics of
-    `scoring.METRICS` ("distance_gap" by default), `period` the scoring window, `options` the
-    fields of `NetworkOptions`.
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+    observed : str | GeoDataFrame | np.ndarray, optional
+        Hydrography role stored in the run, GeoDataFrame of lines or boolean cell mask, "reference"
+        by default.
+    metric : str, optional
+        Network metric of `scoring.METRICS`, "distance_gap" by default.
+    period : tuple | None, optional
+        Scoring window (start, end), None for the whole record.
+    **options : object
+        Fields of `NetworkOptions`.
+
+    Returns
+    -------
+    float
+        Value of the metric.
+
+    Raises
+    ------
+    NotFoundError
+        When the metric does not score a network.
     """
     row = METRICS.get(str(metric))
     if row is None or not row.network:
@@ -676,13 +966,24 @@ def network_criterion(
 ) -> dict:
     """Score the stream network a run simulates against the mapped network `observed`.
 
-    `observed` is a hydrography role stored in the run ("reference" by default, the table
-    `stream_network_observed`), a GeoDataFrame of lines, or a boolean cell mask. `period` is
-    the scoring window `(start, end)` of the yearly extents, all of them by default; the
-    options are the fields of `NetworkOptions`. The returned dict holds `distance_gap` and
-    `distance_mean` of `scoring.py`, the components of the score (D_so, D_os, J, D_optim,
-    r_optim, ...), the verdict in words, the scored years and the `flow_frequency` per cell
-    as a DataArray on the face axis.
+    Parameters
+    ----------
+    run : Run
+        Sealed run.
+    observed : str | GeoDataFrame | np.ndarray, optional
+        Hydrography role stored in the run (the table `stream_network_observed` for "reference"),
+        GeoDataFrame of lines or boolean cell mask.
+    period : tuple | None, optional
+        Scoring window (start, end) of the yearly extents, None for all of them.
+    **options : object
+        Fields of `NetworkOptions`.
+
+    Returns
+    -------
+    dict
+        `distance_gap`, `distance_mean`, the score components (D_so, D_os, J, D_optim, r_optim,
+        ...), the verdict, the scored years and `flow_frequency` per cell as a DataArray on the face
+        axis.
     """
     import xarray as xr
 

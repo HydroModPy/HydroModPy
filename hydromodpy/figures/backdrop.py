@@ -29,7 +29,35 @@ from .zones import zone_cells, zone_of
 
 @dataclass(frozen=True)
 class Backdrop:
-    """What may lie under or over the values of a map. A part that is None is not known."""
+    """What may lie under or over the values of a map. A part that is None is not known.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the map.
+    active : np.ndarray
+        (n,) bool, the cells of the model.
+    ground : np.ndarray | None, optional
+        (n,) altitude of the ground at each cell, in m.
+    outline : Any, optional
+        Shapely polygon of the cells that drain to the outlet.
+    streams : Any, optional
+        Mapped streams (GeoDataFrame).
+    outlet : tuple[float, float] | None, optional
+        (x, y) of the outlet, in m.
+    stations : Any, optional
+        DataFrame of the stations, with columns name, x, y.
+    wells : np.ndarray | None, optional
+        (n,) bool, the cells a well pumps or injects in.
+    lakes : np.ndarray | None, optional
+        (n,) bool, the cells of the lakes.
+    barriers : np.ndarray | None, optional
+        (m, 2) nodes of each mesh edge a wall follows.
+    seepage : np.ndarray | None, optional
+        (n,) bool, the seepage cells at the time of the map.
+    paths : list[np.ndarray], optional
+        One (k, 2) array of points per particle.
+    """
 
     grid: Grid
     active: np.ndarray  # (n,) bool, the cells of the model
@@ -53,6 +81,19 @@ def backdrop_of(where: Run | Model | Grid | Backdrop, **known: Any) -> Backdrop:
 
     A Model holds no outline and no mapped stream: `backdrop_of(model, outline=site.outline,
     streams=lines, outlet=site.outlet)`.
+
+    Parameters
+    ----------
+    where : Run | Model | Grid | Backdrop
+        Source of the parts, a run, a Model, a mesh or a backdrop.
+    **known : Any
+        Attributes of `figures.backdrop.Backdrop` given by the caller, which replace the ones read
+        from `where`.
+
+    Returns
+    -------
+    Backdrop
+        The backdrop. A part that is None is not known.
     """
     if isinstance(where, Backdrop):
         return Backdrop(**{**vars(where), **known})
@@ -69,11 +110,42 @@ def backdrop_of(where: Run | Model | Grid | Backdrop, **known: Any) -> Backdrop:
 
 
 def backdrop_at(run: Run, overlays: Collection[str], period: int) -> Backdrop:
-    """The backdrop of a run at one saved period, with what its `overlays` read and nothing else."""
+    """The backdrop of a run at one saved period, with what its `overlays` read and nothing else.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    overlays : Collection[str]
+        Names of the overlays to prepare, keys of `figures.backdrop.OVERLAYS`.
+    period : int
+        Rank of the saved period, read for the wells and the seepage.
+
+    Returns
+    -------
+    Backdrop
+        The backdrop of the run at this period.
+    """
     return Backdrop(**_of_run(run, overlays, period))
 
 
 def _of_run(run: Run, overlays: Collection[str], period: int) -> dict[str, Any]:
+    """Read the parts of the backdrop of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    overlays : Collection[str]
+        Names of the overlays to prepare, keys of `figures.backdrop.OVERLAYS`.
+    period : int
+        Rank of the saved period, -1 for the last one, read for the wells and the seepage.
+
+    Returns
+    -------
+    dict[str, Any]
+        Arguments of `figures.backdrop.Backdrop` by name.
+    """
     data, tables = run.dataset(), run.tables()
     found: dict[str, Any] = {
         "grid": run.grid(),
@@ -110,7 +182,18 @@ def _of_run(run: Run, overlays: Collection[str], period: int) -> dict[str, Any]:
 
 
 def _stations(run: Run) -> Any:
-    """The followed points and the gauges of a run: name, x, y."""
+    """The followed points and the gauges of a run: name, x, y.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    Any
+        DataFrame with columns name, x, y, one row per name, or None when the run has no such table.
+    """
     import pandas as pd
 
     held = [
@@ -134,6 +217,27 @@ def shade_of(
 
     The second is (rows, columns, 4): black on the slopes turned away from the sun, white on the
     others, more opaque as the slope is steeper, so a flat ground keeps its colour.
+
+    Parameters
+    ----------
+    altitude : np.ndarray
+        Raster of altitudes, (rows, columns), in m. Set in `figures.backdrop.relief` or
+        `figures.site._shade_on`.
+    dx : float
+        Width of a pixel along x, in m. Set in `figures.backdrop.relief` or
+        `figures.site._shade_on`.
+    dy : float
+        Height of a pixel along y, in m. Set in `figures.backdrop.relief` or
+        `figures.site._shade_on`.
+    style : Style
+        Look shared by every figure, the keys of `[figures.style]`. From `figures.theme.style_of`.
+    grey : bool, optional
+        True to return the grey levels of the light source.
+
+    Returns
+    -------
+    np.ndarray
+        Grey levels (rows, columns), or else black and white with opacity (rows, columns, 4).
     """
     light = LightSource(style.sun_azimuth, style.sun_altitude).hillshade(
         altitude, vert_exag=style.relief_exaggeration, dx=dx, dy=dy
@@ -152,6 +256,13 @@ def relief(ax: Axes, back: Backdrop) -> None:
 
     The shade is black or white, more opaque as the slope is steeper, so a flat ground keeps its
     colour. The altitude is interpolated between the centres of the cells.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
     """
     from scipy.interpolate import griddata
 
@@ -171,7 +282,15 @@ def relief(ax: Axes, back: Backdrop) -> None:
 
 
 def mesh(ax: Axes, back: Backdrop) -> None:
-    """The edges of the cells, thin enough to see the colours of a fine mesh."""
+    """The edges of the cells, thin enough to see the colours of a fine mesh.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     rings = [back.grid.vertices[c[c >= 0]] for c in back.grid.cells[back.active]]
     ax.add_collection(
         PolyCollection(
@@ -186,27 +305,59 @@ def mesh(ax: Axes, back: Backdrop) -> None:
 
 
 def outline(ax: Axes, back: Backdrop) -> None:
-    """The limit of the catchment."""
+    """The limit of the catchment.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     style = style_of(ax)
     lines_on(ax, back.outline.boundary, style.colours.outline, 2.5 * style.line_width)
 
 
 def streams(ax: Axes, back: Backdrop) -> None:
-    """The mapped streams, on a white edge that keeps them apart from the colours below."""
+    """The mapped streams, on a white edge that keeps them apart from the colours below.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     style = style_of(ax)
     width = 1.6 * style.line_width
     lines_on(ax, back.streams.geometry.union_all(), style.colours.streams, width, halo=True)
 
 
 def outlet(ax: Axes, back: Backdrop) -> None:
-    """The outlet of the catchment."""
+    """The outlet of the catchment.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     style = style_of(ax)
     ax.plot(*back.outlet, "v", color=style.colours.outlet, markersize=5,
             markeredgecolor=style.colours.ink, markeredgewidth=style.line_width, zorder=12)  # fmt: skip
 
 
 def stations(ax: Axes, back: Backdrop) -> None:
-    """The gauges and the followed points, with their names."""
+    """The gauges and the followed points, with their names.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     style = style_of(ax)
     halo = [withStroke(linewidth=2, foreground=style.colours.paper)]
     for name, x, y in back.stations.itertuples(index=False):
@@ -217,19 +368,43 @@ def stations(ax: Axes, back: Backdrop) -> None:
 
 
 def wells(ax: Axes, back: Backdrop) -> None:
-    """The cells a well pumps or injects in."""
+    """The cells a well pumps or injects in.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     style = style_of(ax)
     ax.plot(*back.grid.centres[back.wells].T, "s", color=style.colours.well, markersize=4,
             markeredgecolor=style.colours.ink, markeredgewidth=style.line_width, zorder=12)  # fmt: skip
 
 
 def lakes(ax: Axes, back: Backdrop) -> None:
-    """The cells of the lakes."""
+    """The cells of the lakes.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     _cells(ax, back, back.lakes, style_of(ax).colours.lake)
 
 
 def barriers(ax: Axes, back: Backdrop) -> None:
-    """The mesh edges the walls follow."""
+    """The mesh edges the walls follow.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     ax.add_collection(
         LineCollection(
             back.grid.vertices[back.barriers],
@@ -241,12 +416,28 @@ def barriers(ax: Axes, back: Backdrop) -> None:
 
 
 def seepage(ax: Axes, back: Backdrop) -> None:
-    """The cells where the water table reaches the ground, in black by default."""
+    """The cells where the water table reaches the ground, in black by default.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     _cells(ax, back, back.seepage, style_of(ax).colours.seepage_cells)
 
 
 def paths(ax: Axes, back: Backdrop) -> None:
-    """The paths of the particles."""
+    """The paths of the particles.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    """
     ax.add_collection(
         LineCollection(
             back.paths, color=style_of(ax).colours.pathline, linewidth=0.3, alpha=0.7, zorder=6
@@ -255,12 +446,40 @@ def paths(ax: Axes, back: Backdrop) -> None:
 
 
 def _cells(ax: Axes, back: Backdrop, chosen: np.ndarray, colour: str) -> None:
+    """Fill some cells of the map with one colour.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    chosen : np.ndarray
+        (n,) bool, the cells to fill. Only the active ones are drawn. From `Backdrop.lakes` or
+        `Backdrop.seepage`.
+    colour : str
+        Fill colour.
+    """
     rings = [back.grid.vertices[c[c >= 0]] for c in back.grid.cells[chosen & back.active]]
     ax.add_collection(PolyCollection(rings, facecolor=colour, edgecolor="none", zorder=5))
 
 
 def lines_on(ax: Axes, geometry: Any, colour: str, width: float, *, halo: bool = False) -> None:
-    """A line geometry as segments, on a white edge when it lies over colours."""
+    """A line geometry as segments, on a white edge when it lies over colours.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    geometry : Any
+        Shapely line geometry, one part or several, in the coordinates of the axes.
+    colour : str
+        Line colour.
+    width : float
+        Line width in points.
+    halo : bool, optional
+        True to add an edge in the colour of the paper.
+    """
     import shapely
 
     parts = [shapely.get_coordinates(p) for p in shapely.get_parts(geometry)]
@@ -272,7 +491,20 @@ def lines_on(ax: Axes, geometry: Any, colour: str, width: float, *, halo: bool =
 
 
 def outline_of(grid: Grid, chosen: np.ndarray) -> Any:
-    """The outline of some cells, one polygon or several."""
+    """The outline of some cells, one polygon or several.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the cells, from `runs.run.Run.grid`.
+    chosen : np.ndarray
+        (n,) bool, the cells to outline, from `figures.zones.zone_cells`.
+
+    Returns
+    -------
+    Any
+        Union of the chosen cells, a shapely polygon or multipolygon.
+    """
     import shapely
 
     return shapely.union_all(cell_polygons(grid.vertices, grid.cells[chosen]))
@@ -296,6 +528,23 @@ OVERLAYS = {
 
 
 def _known(names: Collection[str] | None) -> Collection[str] | None:
+    """Refuse a name that is no overlay.
+
+    Parameters
+    ----------
+    names : Collection[str] | None
+        Overlay names, None for none.
+
+    Returns
+    -------
+    Collection[str] | None
+        The same names.
+
+    Raises
+    ------
+    DisplayError
+        When a name is not a key of `figures.backdrop.OVERLAYS`.
+    """
     for name in names or ():
         if name not in OVERLAYS:
             raise DisplayError(f"no overlay {name!r}{nearest(name, OVERLAYS)}", code="E701")
@@ -307,7 +556,17 @@ KNOWN_OVERLAYS = AfterValidator(_known)
 
 
 def overlay(ax: Axes, back: Backdrop, names: Collection[str]) -> None:
-    """Draw some overlays, then the scale bar. A part the backdrop does not hold is left out."""
+    """Draw some overlays, then the scale bar. A part the backdrop does not hold is left out.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map.
+    back : Backdrop
+        Backdrop of the map, from `figures.backdrop.backdrop_of` or `figures.backdrop.backdrop_at`.
+    names : Collection[str]
+        Overlays to draw, in this order, keys of `figures.backdrop.OVERLAYS`.
+    """
     for name in _known(names):
         draw, part = OVERLAYS[name]
         held = getattr(back, part)

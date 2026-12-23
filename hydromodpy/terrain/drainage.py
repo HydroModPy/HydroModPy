@@ -14,10 +14,27 @@ from hydromodpy.terrain.compiled import compiled
 
 @compiled
 def accumulate(receiver: np.ndarray, weight: np.ndarray) -> tuple[np.ndarray, int]:
-    """The weight of each cell plus the weights of all the cells upstream, and the number of
-    cells left out because they drain in a circle.
+    """Add to the weight of each cell the weights of all the cells upstream.
 
-    A cell is passed on once all the cells that drain to it have been."""
+    Also returns the number of cells left out because they drain in a circle.
+
+    A cell is passed on once all the cells that drain to it have been.
+
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Flat index of the cell each cell drains to, -1 for none, one-dimensional. From
+        `terrain.numpy_d8._receivers`.
+    weight : np.ndarray
+        Weight of each cell, one-dimensional. Set in `terrain.numpy_d8._sweep`.
+
+    Returns
+    -------
+    total : np.ndarray
+        Accumulated weight of each cell.
+    circling : int
+        Number of cells left out because they drain in a circle.
+    """
     total = weight.copy()
     waiting = np.zeros(receiver.size, dtype=np.int64)  # donors not passed on yet
     for to in receiver:
@@ -41,7 +58,21 @@ def accumulate(receiver: np.ndarray, weight: np.ndarray) -> tuple[np.ndarray, in
 
 @compiled
 def upstream(receiver: np.ndarray, outlet: int) -> np.ndarray:
-    """Mask of the cells that drain through the cell `outlet`, itself included."""
+    """Mask of the cells that drain through the cell `outlet`, itself included.
+
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Flat index of the cell each cell drains to, -1 for none, one-dimensional. From
+        `terrain.numpy_d8._receivers`.
+    outlet : int
+        Flat index of the outlet cell. Set in `terrain.numpy_d8.delineate`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask over the cells.
+    """
     unknown, outside, inside = 0, 1, 2
     side = np.full(receiver.size, unknown, dtype=np.int8)
     side[outlet] = inside

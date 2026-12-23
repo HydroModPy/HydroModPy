@@ -119,6 +119,39 @@ def network(
     The distances are those of the one period drawn; `run.score` reads the yearly extents.
     `distance` maps D_so on simulated-only cells and D_os on mapped-only cells (m). `drained`
     draws the stream lines extracted from the DEM over the relief.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    show : Show, optional
+        What to map, "agreement", "flowing", "frequency", "distance" or "drained".
+    observed : Observed, optional
+        Role of the mapped network stored in the run, "reference", "reference_permanent" or
+        "generated".
+    time : Instant, optional
+        Date, "first", "last" or the rank of a period.
+    visible_flow : VisibleFlow, optional
+        Routed discharge from which a cell flows, with its unit, such as "1 L/s".
+    seepage_threshold : Threshold, optional
+        Share of mean recharge times cell area that seeds a stream.
+    overlays : Sequence[str] | None, optional
+        Names drawn over the map, keys of `figures.backdrop.OVERLAYS`. None takes the ones of
+        `show`.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When `show` or an option is invalid, or the run lacks what the map needs.
     """
     if show not in DEFAULT_OVERLAYS or seepage_threshold < 0.0:
         said = nearest(show, DEFAULT_OVERLAYS) if show not in DEFAULT_OVERLAYS else ""
@@ -149,6 +182,20 @@ def network(
 
 
 def _draw_drained(ax: Axes, run: Run, back: Backdrop, overlays: tuple[str, ...]) -> None:
+    """Draw the stream network extracted from the DEM.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    run : Run
+        Run folder, read on demand.
+    back : Backdrop
+        Backdrop of the run, from `figures.backdrop.backdrop_at`.
+    overlays : tuple[str, ...]
+        Names drawn over the map, keys of `figures.backdrop.OVERLAYS`. Set in
+        `figures.networks.network`.
+    """
     style = theme.style_of(ax)
     lines = _read_network(run, "generated")
     _prepare_canvas(ax, back)
@@ -200,6 +247,33 @@ def _draw_flow_state(
     seepage_threshold: float,
     overlays: tuple[str, ...],
 ) -> None:
+    """Draw the flowing cells at one period, or their share of the periods.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    run : Run
+        Run folder, read on demand.
+    back : Backdrop
+        Backdrop of the run, from `figures.backdrop.backdrop_at`.
+    show : str
+        "flowing" or "frequency".
+    period : int
+        Rank of the period drawn by "flowing". Set in `figures.networks.network`.
+    visible_flow : str
+        Routed discharge from which a cell flows, with its unit, such as "1 L/s".
+    seepage_threshold : float
+        Share of mean recharge times cell area that seeds a stream.
+    overlays : tuple[str, ...]
+        Names drawn over the map, keys of `figures.backdrop.OVERLAYS`. Set in
+        `figures.networks.network`.
+
+    Raises
+    ------
+    DisplayError
+        When the flowing cells cannot be computed, or "frequency" meets a single period.
+    """
     style = theme.style_of(ax)
     try:
         flowing, _ = flowing_of_run(
@@ -240,6 +314,29 @@ def _draw_comparison(
     seepage_threshold: float,
     overlays: tuple[str, ...],
 ) -> None:
+    """Draw the agreement or the downslope distance between the two networks.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    run : Run
+        Run folder, read on demand.
+    back : Backdrop
+        Backdrop of the run, from `figures.backdrop.backdrop_at`.
+    show : str
+        "agreement" or "distance".
+    observed : str
+        Role of the mapped network stored in the run, "reference", "reference_permanent" or
+        "generated".
+    period : int
+        Rank of the period compared. Set in `figures.networks.network`.
+    seepage_threshold : float
+        Share of mean recharge times cell area that seeds a stream.
+    overlays : tuple[str, ...]
+        Names drawn over the map, keys of `figures.backdrop.OVERLAYS`. Set in
+        `figures.networks.network`.
+    """
     style = theme.style_of(ax)
     mapped = _read_network(run, observed)
     release = _read_release(run)
@@ -319,6 +416,34 @@ def observed_network_heads(
     Draws the mapped stream lines (thin black), traced cells (cyan, plus permanent trace in dark
     blue when stored), snap segments from kept heads (orange triangles) to landing cell centres
     (black dots), lost heads (red crosses) and forced cells (green diamonds).
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    observed : Observed, optional
+        Role of the mapped network stored in the run, "reference", "reference_permanent" or
+        "generated".
+    heads_radius : float, optional
+        Largest distance from a mapped head to its landing cell, in m.
+    heads_min_area : float, optional
+        Smallest drained area of a landing cell, in m2.
+    clip_to_catchment : bool, optional
+        True to cut the mapped lines to the catchment before tracing.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When the run holds no mapped network or the heads rule gives no trace.
     """
     mapped = _read_network(run, observed)
     ground = ground_of_run(run)
@@ -414,6 +539,26 @@ def _draw_head_markers(
     *,
     show_landing: bool,
 ) -> None:
+    """Draw the channel heads, their snap segments and their landing cells.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    trace : HeadTrace
+        Traced channel heads, the `heads` of a prepared network geometry. From
+        `NetworkGeometry.heads` or set in `figures.networks.observed_network_heads`.
+    centres : np.ndarray
+        (n, 2) centre of each cell. From `DownslopeMetric.centroids`.
+    marker : str
+        Matplotlib marker of the kept heads.
+    colour : str
+        Colour of the kept heads.
+    prefix : str
+        First words of the legend labels.
+    show_landing : bool
+        True to also draw the landing cells and the forced cells.
+    """
     style = theme.style_of(ax)
     kept = trace.head_cell >= 0
     if kept.any():
@@ -464,6 +609,29 @@ def flow_directions(
     Cells are grouped on a square grid of `bins` cells along the longest side. Each arrow is the
     mean unit vector from cell centre to receiver: full length where all cells agree, shorter
     where flow converges or splits. Red rings mark cells raised by priority flood to fill pits.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    bins : int, optional
+        Number of arrows across the longest side of the mesh.
+    overlays : Overlays, optional
+        Names drawn over the map, keys of `figures.backdrop.OVERLAYS`.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When `bins` is below 1 or the run has no descent receiver.
     """
     if bins < 1:
         raise DisplayError(f"bins must be at least 1, got {bins}", code="E700")
@@ -543,6 +711,25 @@ def flow_directions(
 
 
 def _binned_arrows(points: np.ndarray, unit: np.ndarray, bins: int) -> tuple[np.ndarray, float]:
+    """Average the unit vectors on a square grid.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        (n, 2) position of each cell. From `Grid.centres`.
+    unit : np.ndarray
+        (n, 2) unit vector of each cell toward its receiver. Set in
+        `figures.networks.flow_directions`.
+    bins : int
+        Number of grid cells along the longest side.
+
+    Returns
+    -------
+    arrows : np.ndarray
+        (m, 4) mean position and mean vector (x, y, u, v) of each occupied grid cell.
+    step : float
+        Side of a grid cell, in the unit of `points`.
+    """
     origin = points.min(axis=0)
     span = float(np.ptp(points, axis=0).max())
     step = span / bins if span > 0.0 else 1.0
@@ -559,6 +746,15 @@ def _binned_arrows(points: np.ndarray, unit: np.ndarray, bins: int) -> tuple[np.
 
 
 def _prepare_canvas(ax: Axes, back: Backdrop) -> None:
+    """Set the background, the limits and the frame of a map.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    back : Backdrop
+        Backdrop of the run, from `figures.backdrop.backdrop_at`.
+    """
     style = theme.style_of(ax)
     ax.set_facecolor(style.colours.paper)
     (x0, y0), (x1, y1) = (
@@ -579,6 +775,23 @@ def _paint_cells(
     zorder: float,
     label: str | None = None,
 ) -> None:
+    """Fill the active cells of a mask with one colour.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    back : Backdrop
+        Backdrop of the run, from `figures.backdrop.backdrop_at`.
+    mask : np.ndarray
+        (n,) bool, the cells to fill.
+    colour : str
+        Fill colour.
+    zorder : float
+        Drawing order.
+    label : str | None, optional
+        Legend label, None for none. Set in `figures.networks.observed_network_heads`.
+    """
     rings = [back.grid.vertices[c[c >= 0]] for c in back.grid.cells[mask & back.active]]
     if rings:
         ax.add_collection(
@@ -594,6 +807,17 @@ def _paint_cells(
 
 
 def _top_legend(ax: Axes, handles: list[Any], *, ncol: int = 1) -> None:
+    """Put a legend above the map.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes of the map. From `figures.theme.new_figure`.
+    handles : list[Any]
+        Legend entries.
+    ncol : int, optional
+        Number of columns.
+    """
     style = theme.style_of(ax)
     ax.legend(
         handles=handles,
@@ -606,6 +830,25 @@ def _top_legend(ax: Axes, handles: list[Any], *, ncol: int = 1) -> None:
 
 
 def _read_network(run: Run, role: str) -> Any:
+    """Read a stream network table of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    role : str
+        Role of the network, "reference", "reference_permanent" or "generated".
+
+    Returns
+    -------
+    Any
+        Table of the stream lines.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no such table or it is empty.
+    """
     name = table_name(role)
     if name not in run.tables():
         raise DisplayError(
@@ -619,6 +862,23 @@ def _read_network(run: Run, role: str) -> Any:
 
 
 def _read_release(run: Run) -> np.ndarray:
+    """Read the groundwater release of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    np.ndarray
+        (periods, cells) release in m3/s, one row for a field without time.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no `groundwater_release`.
+    """
     try:
         values = np.asarray(run.field("groundwater_release").values, dtype=float)
     except HmpError as error:

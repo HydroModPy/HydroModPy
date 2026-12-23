@@ -56,6 +56,26 @@ class Comparison:
     `pairs` is what `Run.score` reads. `kept` marks the saved steps that hold a pair, `starts` and
     `ends` give them on the axis of the figure (dates, or days since the start of a run without
     dates).
+
+    Parameters
+    ----------
+    pairs : Pairs
+        Simulated and measured values that `Run.score` reads.
+    kept : np.ndarray
+        Boolean array over the saved steps, True where a step holds a pair.
+    starts : np.ndarray
+        Start of each saved step on the axis of the figure, a date or days since the start of the
+        run.
+    ends : np.ndarray
+        End of each saved step on the same axis.
+    dated : bool
+        True when the run has dates.
+    variable : str
+        Name of the compared variable.
+    station : str | None
+        Station of the record, None when none was named.
+    at_outlet : bool
+        True when a named gauge is compared with the discharge of the outlet.
     """
 
     pairs: Pairs
@@ -87,6 +107,28 @@ def pairs_of(
 
     `observed` is a series in SI with its dates, the record the run keeps when unset. `at` gives
     the coordinates of a gauge inside the catchment, `snap` the metres searched around it.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Variable `run.score` reads, such as discharge, head or stage.
+    station : Station, optional
+        Station of the record, None for the single one of the run.
+    observed : pd.Series | None, optional
+        Measured series in SI with its dates, None for the record the run keeps.
+    period : Period, optional
+        Two days, both included, that cut the steps.
+    at : At, optional
+        (x, y) coordinates of a gauge inside the catchment.
+    snap : Snap, optional
+        Distance searched around the gauge to snap it to a cell, in m.
+
+    Returns
+    -------
+    Comparison
+        The pairs and the steps that hold them.
     """
     period = checked_period(run, period)
     if observed is None and station is not None:
@@ -109,7 +151,18 @@ def pairs_of(
 
 
 def scores_of(comparison: Comparison) -> dict[str, float]:
-    """The scores of the pairs, the ones `run.score` gives on the same reading."""
+    """The scores of the pairs, the ones `run.score` gives on the same reading.
+
+    Parameters
+    ----------
+    comparison : Comparison
+        Pairs of one variable, from `figures.comparison.pairs_of`.
+
+    Returns
+    -------
+    dict[str, float]
+        Score of the pairs by metric name.
+    """
     return {name: score_pairs(name, comparison.pairs) for name in SCORES}
 
 
@@ -132,6 +185,32 @@ def residuals(
 
     The line breaks at the periods without a pair. The scores of the pairs are written on the
     time panel; they are the ones of `run.score`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Variable `run.score` reads, such as discharge, head or stage.
+    station : Station, optional
+        Station of the record, None for the single one of the run.
+    period : Period, optional
+        Two days, both included, that cut the steps.
+    at : At, optional
+        (x, y) coordinates of a gauge inside the catchment.
+    snap : Snap, optional
+        Distance searched around the gauge to snap it to a cell, in m.
+    max_bins : MaxBins, optional
+        Largest number of classes of the histogram.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     comparison = pairs_of(run, variable, station=station, period=period, at=at, snap=snap)
     how = shown(variable)
@@ -182,7 +261,32 @@ def observed_against_simulated(
     width: theme.Width = "single",
     style: theme.Look = theme.Style(),
 ) -> Figure:
-    """One point per period, the observed on x and the simulated on y, the 1:1 line and the scores."""
+    """One point per period, the observed on x and the simulated on y, the 1:1 line and the scores.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Variable `run.score` reads, such as discharge, head or stage.
+    station : Station, optional
+        Station of the record, None for the single one of the run.
+    period : Period, optional
+        Two days, both included, that cut the steps.
+    at : At, optional
+        (x, y) coordinates of a gauge inside the catchment.
+    snap : Snap, optional
+        Distance searched around the gauge to snap it to a cell, in m.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+    """
     comparison = pairs_of(run, variable, station=station, period=period, at=at, snap=snap)
     how = shown(variable)
     measured = comparison.pairs.observed * how.factor
@@ -224,6 +328,30 @@ def duration_curve(
 
     Each value is drawn against the share of the steps that reach it, on a log axis when every
     value is positive.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Variable `run.score` reads, such as discharge, head or stage.
+    station : Station, optional
+        Station of the record, None for the single one of the run.
+    period : Period, optional
+        Two days, both included, that cut the steps.
+    at : At, optional
+        (x, y) coordinates of a gauge inside the catchment.
+    snap : Snap, optional
+        Distance searched around the gauge to snap it to a cell, in m.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     comparison = pairs_of(run, variable, station=station, period=period, at=at, snap=snap)
     how = shown(variable)
@@ -258,6 +386,35 @@ def months(
     """The mean of each month of the year, simulated and observed.
 
     The band goes from the lowest to the highest year. A run of one year has no band.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable, optional
+        Variable `run.score` reads, such as discharge, head or stage.
+    station : Station, optional
+        Station of the record, None for the single one of the run.
+    period : Period, optional
+        Two days, both included, that cut the steps.
+    at : At, optional
+        (x, y) coordinates of a gauge inside the catchment.
+    snap : Snap, optional
+        Distance searched around the gauge to snap it to a cell, in m.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no dates or a step is longer than 31 days.
     """
     starts, ends, dated = time_bounds_of(run)
     if not dated:
@@ -310,6 +467,21 @@ def regime_of(values: np.ndarray, years: np.ndarray, months: np.ndarray) -> tupl
 
     Each year gives one mean per month first, so a year with several steps of one month counts
     once, and the band is the spread between the years, not between the steps.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        One value per step. Set in `figures.comparison.months`.
+    years : np.ndarray
+        Year of each step. Set in `figures.comparison.months`.
+    months : np.ndarray
+        Month of each step, 1 to 12. Set in `figures.comparison.months`.
+
+    Returns
+    -------
+    tuple[np.ndarray, ...]
+        Three arrays of 12 months, the mean of the yearly means, the lowest and the highest year,
+        NaN without a value.
     """
     mean = np.full(12, np.nan)
     low = np.full(12, np.nan)
@@ -348,6 +520,37 @@ def distribution(
     `cumulative` draws the share of the values at or above each one instead of the histogram.
     A field is read at `time` (the last period by default), one value per cell, weighted by the
     area of the cell. `observed` adds the measures of a series, and both keep the steps that hold one.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    variable : Variable
+        Name of a series of `fields.SERIES` or of a field of `fields.FIELDS`.
+    station : str | None, optional
+        Station of a series, None for the single one of the run.
+    observed : bool, optional
+        True to add the measures of a series as outlined bars, and keep the steps that hold one.
+    cumulative : bool, optional
+        True to draw the exceedance curve instead of the histogram.
+    time : str, optional
+        Period a field is read at, a date, "first" or "last".
+    max_bins : MaxBins, optional
+        Largest number of classes of the histogram.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When `station` holds several names, or a field comes with `station` or `observed`.
     """
     from .maps import cell_values
 
@@ -426,8 +629,27 @@ def distribution(
 def share_of(
     ax: Axes, values: np.ndarray, weights: np.ndarray | None, colour: str, label: str
 ) -> None:
-    """The exceedance curve of one source: the values from the largest to the smallest against
-    the share of the weight they carry."""
+    """Draw the exceedance curve of one source.
+
+    The values run from the largest to the smallest, against the share of the weight they carry.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to draw on. From `figures.theme.new_figure`.
+    values : np.ndarray
+        Values of the source. Set in `figures.comparison.distribution` or
+        `figures.comparison.duration_curve`.
+    weights : np.ndarray | None
+        Weight of each value, such as the cell areas, None for equal weights. Set in
+        `figures.comparison.distribution`.
+    colour : str
+        Line colour. Set in `figures.comparison.distribution` or
+        `figures.comparison.duration_curve`.
+    label : str
+        Legend label. Set in `figures.comparison.distribution` or
+        `figures.comparison.duration_curve`.
+    """
     style = theme.style_of(ax)
     order = np.argsort(values)[::-1]
     weight = (

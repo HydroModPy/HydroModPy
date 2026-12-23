@@ -57,12 +57,45 @@ GoodShare = Annotated[
 
 
 def phases_of(session: Session) -> list[dict]:
-    """The phase rows of the session document, in the order they ran."""
+    """The phase rows of the session document, in the order they ran.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+
+    Returns
+    -------
+    list[dict]
+        Phase rows in the order they ran.
+    """
     return list(session.document.get("phases") or [])
 
 
 def phase_of(session: Session, phase: str | None, site: str | None = None) -> dict:
-    """One phase: the one named, else the last one, refused when it played nothing, checked for its site."""
+    """Give the row of one phase of a session, checked for its site.
+
+    The phase is the one named, else the last one. It is refused when it played no trial.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : str | None
+        Name of a phase of the session, None for the last one.
+    site : str | None, optional
+        Site of a phase that searched one site at a time.
+
+    Returns
+    -------
+    dict
+        Row of the phase.
+
+    Raises
+    ------
+    DisplayError
+        When the phase is unknown or played no trial, or the site is missing or unknown.
+    """
     rows = phases_of(session)
     if phase is None:
         if not rows:
@@ -104,13 +137,44 @@ def phase_of(session: Session, phase: str | None, site: str | None = None) -> di
 
 
 def phase_title(row: dict, session: Session | None = None) -> str:
-    """The name of a phase, with its status when it did not end by its own rule."""
+    """The name of a phase, with its status when it did not end by its own rule.
+
+    Parameters
+    ----------
+    row : dict
+        Row of a phase in the session document. From `figures.calibration.phase_of` or set in
+        `figures.calibration.calibration_progress`.
+    session : Session | None, optional
+        Calibration session, from `calibration.journal.open_session`, read for the status of a row
+        without one.
+
+    Returns
+    -------
+    str
+        Name of the phase, followed by its status when it is not "completed".
+    """
     status = row.get("status") or (session.status if session is not None else "running")
     return row["name"] if status == "completed" else f"{row['name']} ({status})"
 
 
 def _scored(session: Session, name: str, site: str | None = None) -> pd.DataFrame:
-    """The trials of one phase that gave a score, in the order of their numbers."""
+    """The trials of one phase that gave a score, in the order of their numbers.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    name : str
+        Name of the phase. From `figures.calibration.phase_of` or set in
+        `figures.calibration.calibration_progress_table`.
+    site : str | None, optional
+        Site to keep, None for all the trials of the phase.
+
+    Returns
+    -------
+    pd.DataFrame
+        Trials with a cost and no error, sorted by trial number.
+    """
     table = session.trials()
     one = table[table["phase"] == name]
     if site is not None and "site" in one.columns and one["site"].notna().any():
@@ -120,7 +184,27 @@ def _scored(session: Session, name: str, site: str | None = None) -> pd.DataFram
 
 
 def trials_of(session: Session, phase: str | None = None, site: str | None = None) -> pd.DataFrame:
-    """The trials of one phase that gave a score, values in SI, the last phase when None."""
+    """The trials of one phase that gave a score, values in SI, the last phase when None.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : str | None, optional
+        Name of a phase of the session, None for the last one. From `figures.calibration.phase_of`.
+    site : str | None, optional
+        Site of a phase that searched one site at a time.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per trial with a score, parameter values in SI.
+
+    Raises
+    ------
+    DisplayError
+        When the phase or the site is refused, or no trial gave a score.
+    """
     row = phase_of(session, phase, site)
     one = _scored(session, row["name"], site if "sites" in row else None)
     if one.empty:
@@ -132,17 +216,50 @@ def trials_of(session: Session, phase: str | None = None, site: str | None = Non
 
 
 def bounds_of(phase: dict) -> dict[str, tuple[float, float, str]]:
-    """The bounds of the search of a phase and its scale, per parameter, in SI."""
+    """The bounds of the search of a phase and its scale, per parameter, in SI.
+
+    Parameters
+    ----------
+    phase : dict
+        Row of one phase in the session document, from `figures.calibration.phase_of`.
+
+    Returns
+    -------
+    dict[str, tuple[float, float, str]]
+        (low, high, scale) of each parameter, bounds in SI.
+    """
     return {name: (p["low"], p["high"], p["scale"]) for name, p in phase["parameters"].items()}
 
 
 def widths_of(phase: dict) -> dict[str, dict]:
-    """The width found for each parameter of a phase, `low` and `high` in SI, null when unbounded."""
+    """The width found for each parameter of a phase, `low` and `high` in SI, null when unbounded.
+
+    Parameters
+    ----------
+    phase : dict
+        Row of one phase in the session document, from `figures.calibration.phase_of`.
+
+    Returns
+    -------
+    dict[str, dict]
+        Width of each parameter with `low` and `high` in SI, None when unbounded.
+    """
     return (phase.get("uncertainty") or {}).get("widths") or {}
 
 
 def _usable_one(width: dict | None) -> bool:
-    """Whether a width constrains anything: a null end leaves its side open."""
+    """Whether a width constrains anything: a null end leaves its side open.
+
+    Parameters
+    ----------
+    width : dict | None
+        Width of one parameter, from `figures.calibration.widths_of`, or None.
+
+    Returns
+    -------
+    bool
+        True when at least one end is set.
+    """
     return (
         width is not None
         and width.get("kind") != "none"
@@ -155,6 +272,20 @@ def good_mask(table: pd.DataFrame, widths: dict, good_cost_share: float = 0.1) -
 
     When no width was found, the trials whose cost stays within `good_cost_share` of the best one are
     the good ones.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Trials, one column per parameter and a column `cost`. From `figures.calibration.trials_of`.
+    widths : dict
+        Width of each parameter, from `figures.calibration.widths_of`.
+    good_cost_share : float, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array, one value per trial.
     """
     mask = np.ones(len(table), dtype=bool)
     if any(_usable_one(width) for width in widths.values()):
@@ -173,7 +304,20 @@ def good_mask(table: pd.DataFrame, widths: dict, good_cost_share: float = 0.1) -
 
 
 def good_label(widths: dict, good_cost_share: float = 0.1) -> str:
-    """What the legend says of the good trials."""
+    """What the legend says of the good trials.
+
+    Parameters
+    ----------
+    widths : dict
+        Width of each parameter, from `figures.calibration.widths_of`.
+    good_cost_share : float, optional
+        Share of the best cost, written in the label when no interval was found.
+
+    Returns
+    -------
+    str
+        Legend text of the good trials.
+    """
     if any(_usable_one(width) for width in widths.values()):
         return "inside the intervals"
     return f"within {good_cost_share:.0%} of the best cost"
@@ -182,7 +326,24 @@ def good_label(widths: dict, good_cost_share: float = 0.1) -> str:
 def _with(
     table: pd.DataFrame, phase: dict, names: list[str], good_cost_share: float
 ) -> pd.DataFrame:
-    """The columns a figure draws, with the kept trial and the good ones flagged."""
+    """The columns a figure draws, with the kept trial and the good ones flagged.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        Trials of the phase, from `figures.calibration.trials_of`.
+    phase : dict
+        Row of one phase in the session document, from `figures.calibration.phase_of`.
+    names : list[str]
+        Parameter columns to keep. From `figures.calibration.phase_of`.
+    good_cost_share : float
+        Share of the best cost within which a trial is good, when the phase found no interval.
+
+    Returns
+    -------
+    pd.DataFrame
+        The parameters with `trial`, `cost`, `kept` and `good`.
+    """
     out = table[names + ["trial", "cost"]].copy()
     out["kept"] = table["trial"].to_numpy() == (phase.get("best") or {}).get("trial")
     out["good"] = good_mask(table, widths_of(phase), good_cost_share)
@@ -193,19 +354,56 @@ def _with(
 
 
 def _option_of(session: Session, name: str) -> str:
-    """The key of the project a parameter writes, `model.K` for K."""
+    """The key of the project a parameter writes, `model.K` for K.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    name : str
+        Name of a parameter of the search.
+
+    Returns
+    -------
+    str
+        Key of the project it writes, `model.<name>` when the session names none.
+    """
     keys = session.document.get("keys") or {}
     return str(keys.get(name, f"model.{name}"))
 
 
 def _unit_of(session: Session, name: str) -> str:
-    """The unit of a parameter in SI spelling, when the option it writes knows it."""
+    """The unit of a parameter in SI spelling, when the option it writes knows it.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    name : str
+        Name of a parameter of the search.
+
+    Returns
+    -------
+    str
+        Unit of the parameter, empty when unknown.
+    """
     row = BOUNDS.get(_option_of(session, name).rsplit(".", 1)[-1])
     return str(row[3]) if row else ""
 
 
 def option_unit(column: str) -> str:
-    """The unit of a column of a result table named after a `model.` option, SI spelling."""
+    """The unit of a column of a result table named after a `model.` option, SI spelling.
+
+    Parameters
+    ----------
+    column : str
+        Name of a column of a result table.
+
+    Returns
+    -------
+    str
+        Unit of the option, empty when the column is no known `model.` option.
+    """
     if not column.startswith("model."):
         return ""
     row = BOUNDS.get(column.rsplit(".", 1)[-1])
@@ -213,19 +411,56 @@ def option_unit(column: str) -> str:
 
 
 def axis_label(session: Session, name: str) -> str:
-    """A parameter on an axis, with its unit when the option it writes knows it."""
+    """A parameter on an axis, with its unit when the option it writes knows it.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    name : str
+        Name of a parameter of the search.
+
+    Returns
+    -------
+    str
+        Name followed by its unit in brackets.
+    """
     unit = written_unit(_unit_of(session, name))
     return f"{name} ({unit})" if unit else name
 
 
 def column_label(column: str) -> str:
-    """A column of a result table on an axis, with its unit when it is a `model.` option."""
+    """A column of a result table on an axis, with its unit when it is a `model.` option.
+
+    Parameters
+    ----------
+    column : str
+        Name of a column of a result table.
+
+    Returns
+    -------
+    str
+        Name followed by its unit in brackets when known.
+    """
     unit = written_unit(option_unit(column))
     return f"{column} ({unit})" if unit else column
 
 
 def _is_conductivity(session: Session, name: str) -> bool:
-    """Whether a parameter is a conductivity in m/s: the only one a ratio with the recharge is."""
+    """Whether a parameter is a conductivity in m/s: the only one a ratio with the recharge is.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    name : str
+        Name of a parameter of the search. Set in `figures.calibration.root_search_table`.
+
+    Returns
+    -------
+    bool
+        True for a conductivity in m/s.
+    """
     option = _option_of(session, name).rsplit(".", 1)[-1]
     return option in CONDUCTIVITY_IDS and _unit_of(session, name) == "m/s"
 
@@ -234,7 +469,18 @@ def _is_conductivity(session: Session, name: str) -> bool:
 
 
 def _config_of(session: Session) -> dict:
-    """The `config.toml` of the project the session ran, {} when it is not there."""
+    """The `config.toml` of the project the session ran, {} when it is not there.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+
+    Returns
+    -------
+    dict
+        Content of `config.toml`, empty when the file is absent.
+    """
     file = session.path / "config.toml"
     if not file.is_file():
         return {}
@@ -242,12 +488,34 @@ def _config_of(session: Session) -> dict:
 
 
 def _targets_config_of(session: Session) -> dict:
-    """The `[calibration.targets]` of the project, by target name."""
+    """The `[calibration.targets]` of the project, by target name.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+
+    Returns
+    -------
+    dict
+        The `[calibration.targets]` table, by target name.
+    """
     return (_config_of(session).get("calibration") or {}).get("targets") or {}
 
 
 def _periods_of(session: Session) -> dict[str, tuple]:
-    """The calibration and check period of each target, from the project the session ran."""
+    """The calibration and check period of each target, from the project the session ran.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+
+    Returns
+    -------
+    dict[str, tuple]
+        (`period`, `check_period`) of each target, by name.
+    """
     return {
         name: (target.get("period"), target.get("check_period"))
         for name, target in _targets_config_of(session).items()
@@ -256,7 +524,18 @@ def _periods_of(session: Session) -> dict[str, tuple]:
 
 
 def _target_names(row: dict) -> list[str]:
-    """The names of the targets of a phase, read whatever nesting the session wrote them in."""
+    """The names of the targets of a phase, read whatever nesting the session wrote them in.
+
+    Parameters
+    ----------
+    row : dict
+        Row of the phase, from `figures.calibration.phase_of`.
+
+    Returns
+    -------
+    list[str]
+        Names of the targets of the phase.
+    """
     names = []
     for key, sizes in (row.get("targets") or {}).items():
         names += list(sizes) if isinstance(sizes, dict) else [key]
@@ -264,7 +543,20 @@ def _target_names(row: dict) -> list[str]:
 
 
 def _series_targets_of(session: Session, row: dict) -> dict[str, str]:
-    """The variable each series target of a phase observes, by target name, from its `observed`."""
+    """The variable each series target of a phase observes, by target name, from its `observed`.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    row : dict
+        Row of the phase, from `figures.calibration.phase_of`.
+
+    Returns
+    -------
+    dict[str, str]
+        Variable observed by each series target, by target name.
+    """
     out = {}
     for name in _target_names(row):
         target = _targets_config_of(session).get(name)
@@ -282,7 +574,20 @@ def _series_targets_of(session: Session, row: dict) -> dict[str, str]:
 
 
 def _gap_unit(session: Session, row: dict) -> str:
-    """The unit of the signed gap: metres only when one target of the phase gives it in metres."""
+    """The unit of the signed gap: metres only when one target of the phase gives it in metres.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    row : dict
+        Row of the phase, from `figures.calibration.phase_of`.
+
+    Returns
+    -------
+    str
+        "m" or an empty string.
+    """
     names = _target_names(row)
     if len(names) != 1:
         return ""  # several signed targets: the gap is divided by their accuracies
@@ -298,7 +603,27 @@ def _gap_unit(session: Session, row: dict) -> str:
 
 
 def calibration_progress_table(session: Session, site: str | None = None) -> pd.DataFrame:
-    """One row per trial that gave a score: phase, trial, cost, best cost so far, whether it is the kept one."""
+    """Give the cost of each scored trial and the best cost so far.
+
+    One row per trial that gave a score, with its phase, its number and whether it is the kept one.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    site : str | None, optional
+        Site to keep, None for all the trials.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns phase, trial, cost, best, kept.
+
+    Raises
+    ------
+    DisplayError
+        When no trial was played or none gave a score.
+    """
     table = session.trials()
     if table.empty:
         raise DisplayError(f"{session.name} played no trial, there is nothing to draw", code="E700")
@@ -325,7 +650,32 @@ def calibration_progress_table(session: Session, site: str | None = None) -> pd.
 def calibration_landscape_table(
     session: Session, phase: Phase = None, site: Site = None, *, good_cost_share: GoodShare = 0.1
 ) -> pd.DataFrame:
-    """The trials of a phase that searched at least two parameters, one column per parameter (SI), with trial, cost, kept and good."""
+    """Give the trials of a phase that searched two parameters or more.
+
+    One column per parameter, in SI, with `trial`, `cost`, `kept` and `good`.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per trial, with the bounds in `attrs["bounds"]`.
+
+    Raises
+    ------
+    DisplayError
+        When the phase searched fewer than two parameters, or `figures.calibration.trials_of`
+        refuses it.
+    """
     row = phase_of(session, phase, site)
     names = list(row["parameters"])
     if len(names) < 2:
@@ -338,7 +688,21 @@ def calibration_landscape_table(
 
 
 def _bracket_of(x: np.ndarray, gap: np.ndarray) -> tuple[float, float] | None:
-    """The closing bracket: the closest pair of trials on both sides of the zero, in `x`."""
+    """The closing bracket: the closest pair of trials on both sides of the zero, in `x`.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Searched value or ratio of each trial. Set in `figures.calibration.root_search_table`.
+    gap : np.ndarray
+        Signed gap of each trial, in the order of `x`. Set in
+        `figures.calibration.root_search_table`.
+
+    Returns
+    -------
+    tuple[float, float] | None
+        Two values of `x` around the last sign change of the gap, or None without one.
+    """
     order = np.argsort(x)
     walked, signs = x[order], gap[order]
     crossings = np.nonzero(signs[:-1] * signs[1:] < 0)[0]
@@ -349,11 +713,31 @@ def _bracket_of(x: np.ndarray, gap: np.ndarray) -> tuple[float, float] | None:
 
 
 def root_search_table(session: Session, phase: Phase = None, site: Site = None) -> pd.DataFrame:
-    """The trials of a root search: the searched value (SI), the signed gap, the value over the mean recharge, the kept trial.
+    """Give the trials of a root search and its closing bracket.
 
-    The closing bracket is in the attrs, in the value and in the ratio, so that the figure brings it
-    to the quantity it draws. The two distances of the network are columns when the session keeps
-    them. Without `phase`, it reads the last one that holds a signed gap.
+    Each row holds the searched value (SI), the signed gap, the value over the mean recharge and
+    whether the trial is kept. The closing bracket is in the attrs, in the value and in the ratio,
+    so that the figure brings it to the quantity it draws. The two distances of the network are
+    columns when the session keeps them.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one that holds a signed gap.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per trial with a signed gap, the brackets and the labels in `attrs`.
+
+    Raises
+    ------
+    DisplayError
+        When no trial holds a signed gap or the phase searched several parameters.
     """
     if phase is None:
         trials = session.trials()
@@ -404,7 +788,26 @@ def root_search_table(session: Session, phase: Phase = None, site: Site = None) 
 def parameter_costs_table(
     session: Session, phase: Phase = None, site: Site = None, *, good_cost_share: GoodShare = 0.1
 ) -> pd.DataFrame:
-    """The trials of a phase, one column per parameter it searched (SI), with trial, cost, kept and good."""
+    """Give the trials of a phase with one column per searched parameter.
+
+    Parameters are in SI, with `trial`, `cost`, `kept` and `good`.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one. From `figures.calibration.phase_of`.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per trial, with `attrs["bounds"]` and `attrs["widths"]`.
+    """
     row = phase_of(session, phase, site)
     names = list(row["parameters"])
     out = _with(trials_of(session, row["name"], site), row, names, good_cost_share)
@@ -418,6 +821,22 @@ def parameter_values_table(
     """The values the histograms draw, one column per parameter, SI.
 
     The sample of a Bayesian method when the phase kept one, else the good trials of the phase.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one. From `figures.calibration.phase_of`.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+
+    Returns
+    -------
+    pd.DataFrame
+        One column per parameter, with `trial` when the rows are the good trials.
     """
     row = phase_of(session, phase, site)
     names = list(row["parameters"])
@@ -436,11 +855,34 @@ def fitted_series_table(
     site: Site = None,
     good_cost_share: GoodShare = 0.1,
 ) -> pd.DataFrame:
-    """The measured series of the series targets of a phase against the kept trial and the band of the good trials, SI.
+    """Give the measured series of a phase against the kept and good trials.
 
-    Columns: target, station, variable, start and end of each step (the end is the stamp of the
-    series), observed, kept (the simulated values of the kept trial), low and high (the envelope of
-    the good trials). The calibration and check periods of each target are in the attrs.
+    The columns are target, station, variable, start and end of each step (the end is the stamp of
+    the series), observed, kept (the simulated values of the kept trial), low and high (the envelope
+    of the good trials), all in SI. The calibration and check periods of each target are in the
+    attrs.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per target, station and step, with the periods, the title and the legend text in
+        `attrs`.
+
+    Raises
+    ------
+    DisplayError
+        When the phase scores no series, or the kept trial has none that can be drawn.
     """
     row = phase_of(session, phase, site)
     name = row["name"]
@@ -467,6 +909,18 @@ def fitted_series_table(
                 ) from None
 
     def aligned(trial: int) -> pd.DataFrame:
+        """Give the series of one trial in a fixed row order.
+
+        Parameters
+        ----------
+        trial : int
+            Number of the trial. Set in `figures.calibration.fitted_series_table`.
+
+        Returns
+        -------
+        pd.DataFrame
+            Rows of the series targets, sorted by target, station and time.
+        """
         frame = frames[trial]
         frame = frame[frame["target"].isin(variables)]
         return frame.sort_values(["target", "station", "time"]).reset_index(drop=True)
@@ -507,13 +961,35 @@ def fitted_series_table(
 
 
 def _star(ax, x, y) -> None:
-    """The kept trial as a star."""
+    """The kept trial as a star.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to draw on.
+    x : float
+        Position of the kept trial along x.
+    y : float
+        Position of the kept trial along y.
+    """
     style = theme.style_of(ax)
     ax.scatter([x], [y], marker="*", s=90, color=style.colours.best, linewidths=0, label="kept", zorder=5, clip_on=False)  # fmt: skip
 
 
 def _found_text(row: dict) -> str:
-    """The values found in a phase, each with the interval of its width, on one line."""
+    """The values found in a phase, each with the interval of its width, on one line.
+
+    Parameters
+    ----------
+    row : dict
+        Row of the phase, from the session document. Set in
+        `figures.calibration.calibration_progress`.
+
+    Returns
+    -------
+    str
+        Kept value of each parameter with its interval, on one line.
+    """
     widths = widths_of(row)
     lines = []
     for name, value in (row.get("best") or {}).get("values", {}).items():
@@ -539,6 +1015,22 @@ def calibration_progress(
     The panels do not share a cost axis: two phases do not share a unit. The title of a panel gives
     the phase and, when it did not end, its status; the values found sit on its right, never over
     the points.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    site : Site, optional
+        Site to keep, None for all the trials.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     table = calibration_progress_table(session, site)
     rows = {row["name"]: row for row in phases_of(session)}
@@ -576,6 +1068,26 @@ def calibration_landscape(
 
     The axes are the ones of the search, between its bounds. The kept trial is a star and the good
     trials are ringed.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     table = calibration_landscape_table(session, phase, site, good_cost_share=good_cost_share)
     row = phase_of(session, phase, site)
@@ -633,6 +1145,26 @@ def root_search(
     The axis is log when the parameter is searched in log, the ratio included, and the bracket is
     brought to the quantity drawn. The ratio is drawn only for a conductivity in m/s. The two
     distances of the network go in a second panel when the session keeps them.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one that holds a signed gap.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    against : Against, optional
+        x axis, the searched "value" or its "ratio" over the mean recharge of each trial.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     table = root_search_table(session, phase, site)
     name = table.attrs["parameter"]
@@ -693,6 +1225,24 @@ def parameter_costs(
     """The cost against each parameter of the phase, one panel each, with the interval found shaded.
 
     A trial that holds no value of the parameter is left out and counted in the title of the panel.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     row = phase_of(session, phase, site)
     table = parameter_costs_table(session, row["name"], site)
@@ -746,6 +1296,35 @@ def parameter_values(
     The bins cover the whole range of the search, so that one value fills one bin; below `few_trials`
     values, one tick is drawn per value and no histogram. The bounds of the search are the limits of
     the axis.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    bins : int, optional
+        Number of bins of the histograms, over the whole range of the search.
+    few_trials : int, optional
+        Number of values below which one tick per value replaces the histogram.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When `bins` is below 1.
     """
     if bins < 1:
         raise DisplayError(f"bins takes one bin at least, got {bins}", code="E700")
@@ -812,6 +1391,26 @@ def fitted_series(
 
     The series are drawn as steps over their period, and the calibration and check periods are
     shaded up to their last day, a period the series hold no value of is not shaded.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+    phase : Phase, optional
+        Name of a phase of the session, None for the last one.
+    site : Site, optional
+        Site of a phase that searched one site at a time.
+    good_cost_share : GoodShare, optional
+        Share of the best cost within which a trial is good, when the phase found no interval.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
     """
     table = fitted_series_table(session, phase=phase, site=site, good_cost_share=good_cost_share)
     periods = table.attrs["periods"]
@@ -847,7 +1446,20 @@ def fitted_series(
 
 
 def signed(fig: Figure, session: Session) -> Figure:
-    """The figure with a line under it: the session, its state and the version of HydroModPy."""
+    """The figure with a line under it: the session, its state and the version of HydroModPy.
+
+    Parameters
+    ----------
+    fig : Figure
+        Figure to sign. From `figures.theme.new_figure`.
+    session : Session
+        Calibration session, from `calibration.journal.open_session`.
+
+    Returns
+    -------
+    Figure
+        The same figure.
+    """
     text = f"{session.name} · HydroModPy {version('hydromodpy')} · {session.status}"
     style = theme.style_of(fig)
     fig.supxlabel(text, fontsize=style.tiny_size, color=style.colours.muted)

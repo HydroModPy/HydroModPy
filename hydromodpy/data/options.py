@@ -51,7 +51,13 @@ class DataBase(Options):
     )
 
     def declared_kinds(self) -> tuple[str, ...]:
-        """The kinds of data written in the section, in the order of the schema."""
+        """The kinds of data written in the section, in the order of the schema.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Names of the kinds of data that are written.
+        """
         extra = DataBase.model_fields
         return tuple(
             name
@@ -65,6 +71,11 @@ def _plugin_options() -> dict[str, list[type[Options]]]:
 
     A plugin source `<kind>_<name>` carries its options class in `.options`, whose
     `source` field takes the one word `<name>`.
+
+    Returns
+    -------
+    dict[str, list[type[Options]]]
+        Options classes of the plugin sources that can be named in a project, by kind of data.
     """
     found: dict[str, list[type[Options]]] = {}
     for key, function in with_plugins("data.source", SOURCES).items():
@@ -88,7 +99,20 @@ def _plugin_options() -> dict[str, list[type[Options]]]:
 
 
 def _with_sources(section: type[Options], added: list[type[Options]]) -> type[Options]:
-    """The section whose `sources` also reads the plugin options."""
+    """The section whose `sources` also reads the plugin options.
+
+    Parameters
+    ----------
+    section : type[Options]
+        Section class of one kind of data, from `data.SECTIONS`.
+    added : list[type[Options]]
+        Options classes of the plugin sources of this kind, from `data.options._plugin_options`.
+
+    Returns
+    -------
+    type[Options]
+        Subclass of the section, the shipped class is left unchanged.
+    """
     field = copy(section.model_fields["sources"])  # the shipped section keeps its own
     union = Union[(*classes_of(entry_annotation(field.annotation, list)), *added)]  # noqa: UP007
     entries = list[Annotated[union, Field(discriminator="source")]]
@@ -98,14 +122,38 @@ def _with_sources(section: type[Options], added: list[type[Options]]) -> type[Op
 
 
 def _said(section: type[Options]) -> str:
-    """The first line of the docstring of a section, without the name of its table."""
+    """The first line of the docstring of a section, without the name of its table.
+
+    Parameters
+    ----------
+    section : type[Options]
+        Section class whose docstring is read. Set in `data.options.data_class`.
+
+    Returns
+    -------
+    str
+        First line of the docstring, without the table name and with a capital first letter.
+    """
     line = (section.__doc__ or "").split("\n")[0]
     said = line.partition("]")[2].lstrip(": ") or line
     return said[:1].upper() + said[1:]
 
 
 def _example(kind: str, section: type[Options]) -> str:
-    """The first service that is read by its name alone, or a file of the project."""
+    """The first service that is read by its name alone, or a file of the project.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of data, a key of `data.SECTIONS`. Set in `data.options.data_class`.
+    section : type[Options]
+        Section class of this kind. Set in `data.options.data_class`.
+
+    Returns
+    -------
+    str
+        First source name accepted alone, else `data:<kind>`.
+    """
     for source in classes_of(entry_annotation(section.model_fields["sources"].annotation, list)):
         word = get_args(source.model_fields["source"].annotation)[0]
         if word in ("file", "url"):
@@ -120,7 +168,13 @@ def _example(kind: str, section: type[Options]) -> str:
 
 @cache
 def data_class() -> type[BaseModel]:
-    """`DataBase` with one section per kind of `SECTIONS`, the plugin sources included."""
+    """`DataBase` with one section per kind of `SECTIONS`, the plugin sources included.
+
+    Returns
+    -------
+    type[BaseModel]
+        Model named DataOptions, one optional field per kind of data.
+    """
     added = _plugin_options()
     classes = {
         name: _with_sources(cls, added[name]) if name in added else cls

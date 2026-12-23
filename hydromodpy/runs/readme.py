@@ -48,7 +48,22 @@ In QGIS a mesh field is a layer once exported: `hmp export <run> head --format n
 
 
 def write_readme(folder: Path, name: str, study: Study) -> Path:
-    """Write the README of a run from what is in its folder."""
+    """Write the README of a run from what is in its folder.
+
+    Parameters
+    ----------
+    folder : Path
+        Run folder whose content is listed. From `RunFolder.path`.
+    name : str
+        Name of the run. From `RunFolder.name`.
+    study : Study
+        Description of the study.
+
+    Returns
+    -------
+    Path
+        Path of the `README.md` written.
+    """
     lines = [f"# {study.title or name}", ""]
     if study.objective:
         lines += [study.objective, ""]

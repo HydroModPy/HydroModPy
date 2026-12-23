@@ -61,7 +61,18 @@ ERROR_LINES = 20
 
 
 def _labels(keep: frozenset[str] | None) -> list[str] | None:
-    """The MODFLOW names of the records that give the fields of `keep`, None for all."""
+    """The MODFLOW names of the records that give the fields of `keep`, None for all.
+
+    Parameters
+    ----------
+    keep : frozenset[str] | None
+        Names of the fields to read, None for all.
+
+    Returns
+    -------
+    list[str] | None
+        MODFLOW record names of these fields, None for all.
+    """
     if keep is None:
         return None
     labels = [label for label, name in COMPONENTS.items() if name in keep]
@@ -72,7 +83,30 @@ def _labels(keep: frozenset[str] | None) -> list[str] | None:
 
 
 def _step(shape, kstp, kper, dt, time, head, flows: dict[str, np.ndarray]) -> Step:
-    """A `Step` from the flat arrays of MODFLOW 6, under the names of `FIELDS`."""
+    """A `Step` from the flat arrays of MODFLOW 6, under the names of `FIELDS`.
+
+    Parameters
+    ----------
+    shape : tuple[int, int]
+        Shape (nlay, n) of a field.
+    kstp : int
+        Time step in the period, from 0.
+    kper : int
+        Stress period, from 0.
+    dt : float
+        Length of the step, in s.
+    time : float
+        End of the step, in s since the start of the run.
+    head : np.ndarray | None
+        Head of each cell in m, flat or shaped, None when not read.
+    flows : dict[str, np.ndarray]
+        Flat arrays of MODFLOW 6 by record name.
+
+    Returns
+    -------
+    Step
+        The step, with arrays in the shape of the column.
+    """
     others = {}
     if FACE_FLOW in flows:
         others["connection_flow"] = flows[FACE_FLOW]
@@ -99,6 +133,15 @@ class _TimeLimit:
     """Calls `end` once the solver has run `seconds`; the clock stops while it waits for an answer."""
 
     def __init__(self, seconds: float | None, end) -> None:
+        """Set the seconds the solver may run.
+
+        Parameters
+        ----------
+        seconds : float | None
+            Seconds of solver time allowed, None for no limit.
+        end : Callable
+            Function called once the seconds are over.
+        """
         self.left = seconds
         self.passed = threading.Event()
         self._end = end
@@ -106,6 +149,7 @@ class _TimeLimit:
         self._started = 0.0
 
     def start(self) -> None:
+        """Start or resume the clock."""
         if self.left is None:
             return
         self._started = monotonic()
@@ -114,12 +158,14 @@ class _TimeLimit:
         self._timer.start()
 
     def pause(self) -> None:
+        """Stop the clock and keep the seconds that are left."""
         if self._timer is not None:
             self._timer.cancel()
             self.left -= monotonic() - self._started
             self._timer = None
 
     def _late(self) -> None:
+        """Record that the time is over and call `end`."""
         self.passed.set()
         self._end()
 
@@ -144,6 +190,42 @@ def library_steps(
     `forcing` is a `forcing.Forcing`: before each step the child sends the head and
     the stages of the previous step, `forcing.ask` answers with the values to write, and
     `forcing.note` records the step once it is solved. `periods` is their number, to say how far it is.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder that holds the simulation.
+    model_name : str
+        Name of the flow model in the simulation. From `Sim.native`.
+    shape : tuple[int, int]
+        Shape (nlay, n) of the column. From `Column.botm`.
+    call : Call
+        Stop flag of this run. From `Sim.call`.
+    limit_s : float | None, optional
+        Seconds the solver may run, None for no limit. From `solvers.time_limit`.
+    keep : frozenset[str] | None, optional
+        Names of the fields to read, None for all.
+    with_head : bool, optional
+        True reads the head of each step.
+    bands : list[dict], optional
+        Lakes whose runoff is set at each step, from `solvers.modflow6.lakes.lake_bands`.
+    forcing : Forcing | None, optional
+        Forcings set by a function during the run, None without one. Set in
+        `solvers.modflow6.coupled_transport.play_both` or `solvers.modflow6.flow.run`.
+    periods : int | None, optional
+        Number of stress periods, for the progress count, None to count nothing. From
+        `TimeAxis.ends`.
+
+    Yields
+    ------
+    Step
+        One `Step` per time step, as it ends.
+
+    Raises
+    ------
+    SolverError
+        When the library is missing or of another version, the solve diverges, runs over `limit_s`
+        or stops with an error.
     """
     library = bin_dir() / binary_name("libmf6", library=True)
     if not library.is_file():
@@ -242,9 +324,30 @@ def library_steps(
 def steps(
     sim: Sim, folder: Path, keep: frozenset[str] | None, with_head: bool, session=None
 ) -> Iterator[Step]:
-    """The steps libmf6 plays in `folder`, which holds the simulation of `sim`, alone or with a transport.
+    """Give the steps libmf6 plays in the folder of a simulation.
+
+    The folder holds the simulation of `sim`, alone or with a transport.
 
     `session` is the `forcing.Forcing` of a run with a forcing function, None without one.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run.
+    folder : Path
+        Folder that holds the simulation, alone or with a transport. From `Sim.folder`.
+    keep : frozenset[str] | None
+        Names of the fields to read, None for all.
+    with_head : bool
+        True reads the head of each step.
+    session : Forcing | None, optional
+        Forcings of a run with a forcing function, None without one. Set in
+        `solvers.modflow6.coupled_transport.play_both` or `solvers.modflow6.flow.run`.
+
+    Returns
+    -------
+    Iterator[Step]
+        The steps libmf6 plays.
     """
     return library_steps(
         folder,
@@ -265,7 +368,19 @@ _VERSION = re.compile(r"VERSION\s+(\d+(?:\.\d+)+)")
 
 
 def _tail(path: Path) -> str:
-    """The last lines of a text file on one line, empty when the file does not exist."""
+    """The last lines of a text file on one line, empty when the file does not exist.
+
+    Parameters
+    ----------
+    path : Path
+        Text file, such as the output of MODFLOW 6. Set in
+        `solvers.modflow6.run_modflow.library_steps`.
+
+    Returns
+    -------
+    str
+        Its last lines on one line, empty when the file does not exist.
+    """
     if not path.is_file():
         return ""
     return " ".join(path.read_text(errors="replace").split("\n")[-ERROR_LINES:]).strip()
@@ -287,6 +402,30 @@ def binary_steps(
     """Run the mf6 program in `folder`, then yield the steps of its budget file.
 
     The head of a step is None when MODFLOW 6 did not save it.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder that holds the simulation. From `Sim.folder`.
+    name : str
+        Name of the run, the stem of the head and budget files. From `Sim.native`.
+    exe : Path
+        The mf6 program. Set in `solvers.modflow6.flow.run`.
+    shape : tuple[int, int]
+        Shape (nlay, n) of the column. From `Column.botm`.
+    call : Call
+        Stop flag of this run. From `Sim.call`.
+    limit_s : float | None, optional
+        Seconds the program may run, None for no limit. From `solvers.time_limit`.
+    keep : frozenset[str] | None, optional
+        Names of the fields to read, None for all.
+    with_head : bool, optional
+        True reads the saved heads. Set in `solvers.modflow6.flow.run`.
+
+    Yields
+    ------
+    Step
+        One `Step` per time step of the budget file.
     """
     import flopy
 
@@ -325,7 +464,23 @@ def binary_steps(
 
 
 def _flat(record: np.ndarray, label: str, n_cells: int) -> np.ndarray:
-    """A budget record as one value per cell; a dense record is flat already."""
+    """A budget record as one value per cell; a dense record is flat already.
+
+    Parameters
+    ----------
+    record : np.ndarray
+        One record of the budget file, a dense array or a list of rows. Set in
+        `solvers.modflow6.run_modflow.binary_steps`.
+    label : str
+        Name of the record in MODFLOW 6. Set in `solvers.modflow6.run_modflow.binary_steps`.
+    n_cells : int
+        Number of cells over all layers. Set in `solvers.modflow6.run_modflow.binary_steps`.
+
+    Returns
+    -------
+    np.ndarray
+        One value per cell, (n_cells,), or (3, n_cells) for the specific discharge.
+    """
     if record.dtype.names is None:
         return np.asarray(record, dtype=float).reshape(-1)
     cells = record["node"] - 1
@@ -346,6 +501,16 @@ def profile_tree(listing: Path) -> list[tuple[str, float, int]]:
     """The timing tree at the end of `mfsim.lst`, as rows (path, seconds, calls).
 
     MODFLOW 6 writes it with the option `mf6_profile`; the list is empty without it.
+
+    Parameters
+    ----------
+    listing : Path
+        The `mfsim.lst` file of a run. Set in `solvers.modflow6.flow.run`.
+
+    Returns
+    -------
+    list[tuple[str, float, int]]
+        Rows (path, seconds, calls), empty without a timing tree.
     """
     text = Path(listing).read_text(encoding="utf-8", errors="replace")
     _, _, tree = text.partition("Profiler: Call Stack")
@@ -360,7 +525,17 @@ def profile_tree(listing: Path) -> list[tuple[str, float, int]]:
 
 
 def add_profile(clock, tree: list[tuple[str, float, int]], prefix: str = "mf6") -> None:
-    """Add the timing tree of MODFLOW 6 to the clock of the call, under the span that runs."""
+    """Add the timing tree of MODFLOW 6 to the clock of the call, under the span that runs.
+
+    Parameters
+    ----------
+    clock : Clock
+        Clock of the call that receives the spans. From `Call.clock`.
+    tree : list[tuple[str, float, int]]
+        Rows (path, seconds, calls), from `solvers.modflow6.run_modflow.profile_tree`.
+    prefix : str, optional
+        Name put before each path.
+    """
     for path, seconds, calls in tree:
         clock.add(f"{prefix}/{path}", seconds, calls)
 
@@ -374,6 +549,25 @@ def open_forcing(sim: Sim, function, folder: Path) -> forcing.Forcing:
     The mf6 program cannot take a value during a run, and a forcing written as a TS6 time
     series is interpolated again by MODFLOW 6 at each step, which would erase the value the
     function sets.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run.
+    function : Callable
+        Function of one StepStart argument that gives the forcings.
+    folder : Path
+        Folder where the applied forcings are recorded. From `Sim.folder`.
+
+    Returns
+    -------
+    forcing.Forcing
+        Open forcing with its recorder.
+
+    Raises
+    ------
+    SolverError
+        When `function` is not callable, the runner is not "api" or a lake forcing is a TS6 series.
     """
     if not callable(function):
         raise SolverError(
@@ -397,7 +591,18 @@ def open_forcing(sim: Sim, function, folder: Path) -> forcing.Forcing:
 
 
 def refuse_ts6_lake_forcings(sim: Sim) -> None:
-    """Refuse (E407) a lake runoff or withdrawal written as a TS6 series name."""
+    """Refuse (E407) a lake runoff or withdrawal written as a TS6 series name.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built run.
+
+    Raises
+    ------
+    SolverError
+        When a lake forcing that a function can set is a TS6 series.
+    """
     lak = sim.native["gwf"].get_package("LAK")
     if lak is None:
         return

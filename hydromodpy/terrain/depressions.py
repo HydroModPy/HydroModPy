@@ -55,8 +55,25 @@ DRY, FLAT, SLOPED = 0, 1, 2
 
 
 def flat_step(highest: float, dx: float, dy: float) -> float:
-    """The drop in m from one cell to the next on a flat: the smallest a float64 holds beside
-    the highest elevation, times the cell diagonal. At 100 m on cells of 75 m, 1.07e-10 m."""
+    """Compute the drop from one cell to the next on a flat.
+
+    It is the smallest a float64 holds beside the highest elevation, times the cell diagonal. At 100
+    m on cells of 75 m, 1.07e-10 m.
+
+    Parameters
+    ----------
+    highest : float
+        Highest elevation of the DEM, in m. Set in `terrain.numpy_d8.condition`.
+    dx : float
+        Width of a cell, in m. Set in `terrain.numpy_d8.condition`.
+    dy : float
+        Height of a cell, in m. Set in `terrain.numpy_d8.condition`.
+
+    Returns
+    -------
+    float
+        Drop in m.
+    """
     digits = len(str(int(highest)))
     return 1.0 / 10.0 ** (ELEVATION_DIGITS - digits) * math.ceil(math.hypot(dx, dy))
 
@@ -69,7 +86,17 @@ def flat_step(highest: float, dx: float, dy: float) -> float:
 
 @compiled
 def _rise(keys, cells, at):
-    """Move the entry `at` towards the top while it is lower than its parent."""
+    """Move the entry `at` towards the top while it is lower than its parent.
+
+    Parameters
+    ----------
+    keys : np.ndarray
+        Keys of the binary heap.
+    cells : np.ndarray
+        Cell of each entry, moved with its key.
+    at : int
+        Position of the entry to move.
+    """
     key, cell = keys[at], cells[at]
     while at > 0:
         parent = (at - 1) // 2
@@ -82,7 +109,26 @@ def _rise(keys, cells, at):
 
 @compiled
 def _push(keys, cells, size, key, cell):
-    """Add a cell to a queue of `size` entries. Returns the new size."""
+    """Add a cell to a queue of `size` entries. Returns the new size.
+
+    Parameters
+    ----------
+    keys : np.ndarray
+        Keys of the binary heap.
+    cells : np.ndarray
+        Cell of each entry.
+    size : int
+        Number of entries in the queue.
+    key : float
+        Key of the new entry.
+    cell : int
+        Flat index of the cell to add.
+
+    Returns
+    -------
+    int
+        New size.
+    """
     keys[size], cells[size] = key, cell
     _rise(keys, cells, size)
     return size + 1
@@ -90,8 +136,24 @@ def _push(keys, cells, size, key, cell):
 
 @compiled
 def _pop(keys, cells, size):
-    """Take the lowest cell of a queue of `size` entries. Returns its key, the cell and the
-    new size."""
+    """Take the lowest cell of a queue of `size` entries.
+
+    Returns its key, the cell and the new size.
+
+    Parameters
+    ----------
+    keys : np.ndarray
+        Keys of the binary heap.
+    cells : np.ndarray
+        Cell of each entry.
+    size : int
+        Number of entries in the queue.
+
+    Returns
+    -------
+    tuple[float, int, int]
+        Key of the lowest entry, its cell and the new size.
+    """
     top_key, top_cell = keys[0], cells[0]
     size -= 1
     if size > 0:
@@ -111,8 +173,22 @@ def _pop(keys, cells, size):
 
 
 def _lowest_beside(dem: np.ndarray) -> np.ndarray:
-    """The lowest of the eight neighbours of each cell, for a DEM with a ring of NaN around it.
-    NaN on the ring and beside a cell with no data, where the water leaves the DEM."""
+    """Find the lowest of the eight neighbours of each cell.
+
+    The DEM has a ring of NaN around it. The result is NaN on the ring and beside a cell with no
+    data, where the water leaves the DEM.
+
+    Parameters
+    ----------
+    dem : np.ndarray
+        Elevations in m, with a ring of NaN. Set in `terrain.depressions.breach` or
+        `terrain.depressions.fill`.
+
+    Returns
+    -------
+    np.ndarray
+        Lowest neighbour elevation of each cell, same shape.
+    """
     rows, cols = dem.shape
     lowest = np.full(dem.shape, np.nan)
     inner = np.full((rows - 2, cols - 2), np.inf)
@@ -128,7 +204,26 @@ def _lowest_beside(dem: np.ndarray) -> np.ndarray:
 
 @compiled
 def _dig(out, came_from, steps, row, col, z, step):
-    """Lower the cells between the end (row, col) of a path and its pit, of elevation `z`."""
+    """Lower the cells between the end (row, col) of a path and its pit, of elevation `z`.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m with a ring of NaN, lowered in place. Set in `terrain.depressions.breach`.
+    came_from : np.ndarray
+        Direction from each cell back towards the pit, -1 at the pit. Set in
+        `terrain.depressions._breach`.
+    steps : np.ndarray
+        Number of cells between the pit and each cell. Set in `terrain.depressions._breach`.
+    row : int
+        Row of the end of the path. Set in `terrain.depressions._breach`.
+    col : int
+        Column of the end of the path. Set in `terrain.depressions._breach`.
+    z : float
+        Elevation of the pit, in m. Set in `terrain.depressions.breach`.
+    step : float
+        Drop per cell along the channel, in m. From `terrain.depressions.flat_step`.
+    """
     while came_from[row, col] >= 0:
         back = came_from[row, col]
         row, col = row + DROW[back], col + DCOL[back]
@@ -137,8 +232,29 @@ def _dig(out, came_from, steps, row, col, z, step):
 
 @compiled
 def _can_drain(out, row, col, z, reach):
-    """Whether lower ground, a cell with no data or the edge of the grid lies within `reach`
-    cells. Without one of them the search of a channel would visit every cell for nothing."""
+    """Test whether a channel could drain within `reach` cells.
+
+    It looks for lower ground, a cell with no data or the edge of the grid. Without one of them the
+    search of a channel would visit every cell for nothing.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m, NaN where there is no data. Set in `terrain.depressions.breach`.
+    row : int
+        Row of the pit. Set in `terrain.depressions._breach`.
+    col : int
+        Column of the pit. Set in `terrain.depressions._breach`.
+    z : float
+        Elevation of the pit, in m. Set in `terrain.depressions.breach`.
+    reach : int
+        Half width of the search window, in cells. Set in `terrain.depressions._breach`.
+
+    Returns
+    -------
+    bool
+        True when the window holds lower ground or no data.
+    """
     rows, cols = out.shape
     left, right = max(col - reach, 0), min(col + reach + 1, cols)
     for away in range(reach + 1):  # the near rows first, where the answer often is
@@ -152,8 +268,23 @@ def _can_drain(out, row, col, z, reach):
 
 @compiled
 def _breach(out, pits, step, max_steps, max_cost):
-    """Dig a channel from each of the `pits`, in this order, in the grid `out`, which has one
-    ring of NaN around it."""
+    """Dig a channel from each of the `pits`, in this order.
+
+    The grid `out` has one ring of NaN around it.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m, lowered in place. Set in `terrain.depressions.breach`.
+    pits : np.ndarray
+        Flat indices of the pits in `out`. Set in `terrain.depressions.breach`.
+    step : float
+        Drop per cell along a channel, in m, from `terrain.depressions.flat_step`.
+    max_steps : int
+        Longest channel, in cells.
+    max_cost : float
+        Most ground one channel may remove, the sum in m of the cell losses.
+    """
     rows, cols = out.shape
     came_from = np.full((rows, cols), -1, dtype=np.int8)  # direction back to the pit
     steps = np.zeros((rows, cols), dtype=np.int32)  # cells between the pit and here
@@ -220,6 +351,23 @@ def breach(dem: np.ndarray, step: float, max_steps: int, max_cost: float = math.
 
     `max_steps` is the longest channel in cells. `max_cost` is the most ground one channel may
     remove, the sum in m of what each of its cells loses. A depression beyond these limits stays.
+
+    Parameters
+    ----------
+    dem : np.ndarray
+        Elevations in m, (rows, columns) float64, NaN where there is no data. Set in
+        `terrain.numpy_d8.condition`.
+    step : float
+        Drop per cell along a channel, in m, from `terrain.depressions.flat_step`.
+    max_steps : int
+        Longest channel, in cells.
+    max_cost : float, optional
+        Most ground one channel may remove, the sum in m of what each of its cells loses.
+
+    Returns
+    -------
+    np.ndarray
+        Breached elevations in m.
     """
     out = np.pad(dem, 1, constant_values=np.nan)
     lowest = _lowest_beside(out)
@@ -237,8 +385,30 @@ def breach(dem: np.ndarray, step: float, max_steps: int, max_cost: float = math.
 
 @compiled
 def _flood(out, start, state, levels, cells):
-    """Let the water rise from the cell `start` until it spills. Returns the outlets, the cells
-    it spills from, and their level. Every cell the water reached is left `SEEN`."""
+    """Let the water rise from the cell `start` until it spills.
+
+    Returns the outlets, the cells it spills from, and their level. Every cell the water reached is
+    left `SEEN`.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m, with a ring of NaN. Set in `terrain.depressions.fill`.
+    start : int
+        Flat index of the starting cell. Set in `terrain.depressions._fill`.
+    state : np.ndarray
+        State of each cell (`UNSEEN`, `SEEN`, `OUTSIDE`), updated in place. Set in
+        `terrain.depressions._fill`.
+    levels : np.ndarray
+        Work array for the keys of the queue. Set in `terrain.depressions._fill`.
+    cells : np.ndarray
+        Work array for the cells of the queue. Set in `terrain.depressions._fill`.
+
+    Returns
+    -------
+    tuple[list[int], float]
+        Flat indices of the outlets and the spill level in m, infinite without one.
+    """
     cols = out.shape[1]
     outlets = [start]
     outlets.pop()
@@ -271,8 +441,26 @@ def _flood(out, start, state, levels, cells):
 
 @compiled
 def _raise_to_spill(out, sources, spill, state, flats):
-    """Raise the flooded cells to the level `spill`, from the cells `sources` inwards, and
-    clear their state."""
+    """Raise the flooded cells to the level `spill`, from the cells `sources` inwards.
+
+    Their state is cleared.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m, raised in place. Set in `terrain.depressions.fill`.
+    sources : list[int]
+        Flat indices of the cells the walk starts from. From `terrain.depressions._flood` or set in
+        `terrain.depressions._fill`.
+    spill : float
+        Spill level in m, -inf to only clear the state. From `terrain.depressions._flood` or set in
+        `terrain.depressions._fill`.
+    state : np.ndarray
+        State of each cell, updated in place. Set in `terrain.depressions._fill`.
+    flats : np.ndarray
+        State of each cell of a filled depression (`DRY`, `FLAT`, `SLOPED`), updated in place. Set
+        in `terrain.depressions._fill`.
+    """
     cols = out.shape[1]
     queue = list(sources)
     at = 0
@@ -291,8 +479,29 @@ def _raise_to_spill(out, sources, spill, state, flats):
 
 @compiled
 def _slope_flats(out, dem, outlets, step, flats, levels, cells):
-    """Give each filled flat a slope to its outlets: one `step` up per cell away from them,
-    along the lowest ground of the original DEM first."""
+    """Give each filled flat a slope to its outlets.
+
+    One `step` up per cell away from them, along the lowest ground of the original DEM first.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Filled elevations in m, modified in place. Set in `terrain.depressions.fill`.
+    dem : np.ndarray
+        Elevations before any correction, in m, with a ring of NaN. Set in
+        `terrain.depressions.fill`.
+    outlets : list[int]
+        Flat indices of the outlets of the filled depressions. Set in `terrain.depressions._fill`.
+    step : float
+        Drop per cell on a flat, in m, from `terrain.depressions.flat_step`.
+    flats : np.ndarray
+        State of each cell of a filled depression, updated in place. Set in
+        `terrain.depressions._fill`.
+    levels : np.ndarray
+        Work array for the keys of the queue. Set in `terrain.depressions._fill`.
+    cells : np.ndarray
+        Work array for the cells of the queue. Set in `terrain.depressions._fill`.
+    """
     rows, cols = out.shape
     # Raising the depressions closed some outlets: keep the ones with lower ground beside them.
     waiting = 0
@@ -342,8 +551,22 @@ def _slope_flats(out, dem, outlets, step, flats, levels, cells):
 
 @compiled
 def _fill(out, closed, dem, step):
-    """Fill the depressions of the cells `closed`, in this order, in the grid `out`, which has
-    a ring of NaN around it."""
+    """Fill the depressions of the cells `closed`, in this order.
+
+    The grid `out` has a ring of NaN around it.
+
+    Parameters
+    ----------
+    out : np.ndarray
+        Elevations in m, filled in place. Set in `terrain.depressions.fill`.
+    closed : np.ndarray
+        Flat indices of the cells with no lower neighbour. Set in `terrain.depressions.fill`.
+    dem : np.ndarray
+        Elevations before any correction, in m, with a ring of NaN. Set in
+        `terrain.depressions.fill`.
+    step : float
+        Drop per cell on a flat, in m, from `terrain.depressions.flat_step`.
+    """
     rows, cols = out.shape
     state = np.full((rows, cols), UNSEEN, dtype=np.int8)
     state[0, :] = state[-1, :] = OUTSIDE
@@ -365,9 +588,27 @@ def _fill(out, closed, dem, step):
 
 
 def fill(ground: np.ndarray, step: float, dem: np.ndarray | None = None) -> np.ndarray:
-    """The ground with each depression raised to its spill level, plus a slope of `step` m per
-    cell towards the outlet. Across a flat, the water follows the low places of `dem`, the DEM
-    before any correction, `ground` itself when None."""
+    """Raise each depression of the ground to its spill level.
+
+    A slope of `step` m per cell towards the outlet is added. Across a flat, the water follows the
+    low places of `dem`, the DEM before any correction, `ground` itself when None.
+
+    Parameters
+    ----------
+    ground : np.ndarray
+        Elevations in m, (rows, columns), NaN where there is no data. Set in
+        `terrain.numpy_d8.condition`.
+    step : float
+        Drop per cell on a flat, in m, from `terrain.depressions.flat_step`.
+    dem : np.ndarray | None, optional
+        Elevations before any correction, in m, None to use `ground`. Set in
+        `terrain.numpy_d8.condition`.
+
+    Returns
+    -------
+    np.ndarray
+        Filled elevations in m.
+    """
     before = np.pad(ground if dem is None else dem, 1, constant_values=np.nan)
     out = np.pad(ground, 1, constant_values=np.nan)
     closed = np.flatnonzero(out <= _lowest_beside(out))

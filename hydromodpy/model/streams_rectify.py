@@ -40,6 +40,31 @@ def rectify_reaches(
     `traced` are the reaches cut on the cells, in downstream order within each traced line;
     their cells are where the paths start. `lake_of_cell` gives the lake of each lake cell.
     `spillway_cells` are the dam-toe cells: the channel is drawn up to each of them.
+
+    Parameters
+    ----------
+    traced : list[dict]
+        Reaches cut on the cells, in downstream order within each traced line. Set in
+        `model.streams.resolve_trace_network`.
+    options : ReachNetworkOptions
+        Table of the network in `[model.streams]`. Set in `model.model.streams_on_the_mesh`.
+    grid : Grid
+        Mesh the channel is drawn on, from `pipeline.mesh.mesh_of`.
+    column : Column
+        Layers of the mesh, with cell tops and active cells. Set in `model.model.build`.
+    descent : Descent
+        Receivers of the model top, from `model.descent.descent_of`.
+    lake_of_cell : dict[int, int]
+        Lake number, from 0, of each lake cell. Set in `model.streams.resolve_trace_network`.
+    spillway_cells : tuple[int, ...], optional
+        Dam-toe cells the channel is drawn up to. Set in `model.model.streams_on_the_mesh`.
+
+    Returns
+    -------
+    reaches : list[dict]
+        One reach per channel cell, as dicts with `cellid`, `rlen` in m and `rtp` in m.
+    links : list[tuple[int, int]]
+        Pairs (upstream, downstream) of reach indices.
     """
     starts: dict[int, dict] = {}
     for reach in traced:
@@ -106,6 +131,23 @@ def _lake_reached(
     shore and discharges into it, whatever the descent does further. Between two lakes, the
     lower neighbour takes the water. A quad mesh descent can also step into a lake across a
     corner, from the cell to `below`.
+
+    Parameters
+    ----------
+    column : Column
+        Layers of the mesh, whose cell tops choose between two lakes. Set in `model.model.build`.
+    shore : np.ndarray | tuple
+        Face neighbours of the cell, empty for a dam toe. Set in
+        `model.streams_rectify.rectify_reaches`.
+    below : int
+        Receiver of the cell, -1 for none. Set in `model.model.build`.
+    lake_of_cell : dict[int, int]
+        Lake number, from 0, of each lake cell. Set in `model.streams.resolve_trace_network`.
+
+    Returns
+    -------
+    int | None
+        Lake that takes the water of the cell, None away from the lakes.
     """
     lakes = [int(nb) for nb in shore if int(nb) in lake_of_cell]
     if lakes:
@@ -114,7 +156,19 @@ def _lake_reached(
 
 
 def _upstream_of(downstream: dict[int, int | None]) -> dict[int, list[int]]:
-    """The cells feeding each channel cell."""
+    """The cells feeding each channel cell.
+
+    Parameters
+    ----------
+    downstream : dict[int, int | None]
+        Cell each channel cell feeds, None at the end of a path. Set in
+        `model.streams_rectify.rectify_reaches`.
+
+    Returns
+    -------
+    dict[int, list[int]]
+        Channel cells feeding each channel cell.
+    """
     upstream: dict[int, list[int]] = {cell: [] for cell in downstream}
     for cell, below in downstream.items():
         if below in upstream:
@@ -130,6 +184,22 @@ def _without_side_threads(
     A head cell with at most `max_upstream` channel cells above it, sharing a face with a
     cell that drains more and is not the one it feeds, runs beside the channel. Such cells are
     removed from the head down. A negative `max_upstream` keeps every cell.
+
+    Parameters
+    ----------
+    downstream : dict[int, int | None]
+        Cell each channel cell feeds, None at the end of a path. Set in
+        `model.streams_rectify.rectify_reaches`.
+    grid : Grid
+        Mesh that gives the face neighbours. From `Given.grid`.
+    max_upstream : int
+        Most channel cells above a head cell of a side thread, negative to keep every cell. From
+        `ReachNetworkOptions.rectify_stub_max_upstream`.
+
+    Returns
+    -------
+    set[int]
+        Channel cells left.
     """
     upstream = _upstream_of(downstream)
     drained = dict.fromkeys(downstream, 0)
@@ -163,7 +233,24 @@ def _without_side_threads(
 def _without_small_pieces(
     downstream: dict[int, int | None], kept: set[int], min_cells: int
 ) -> set[int]:
-    """The kept cells that belong to a connected piece of at least `min_cells` cells."""
+    """The kept cells that belong to a connected piece of at least `min_cells` cells.
+
+    Parameters
+    ----------
+    downstream : dict[int, int | None]
+        Cell each channel cell feeds, None at the end of a path. Set in
+        `model.streams_rectify.rectify_reaches`.
+    kept : set[int]
+        Channel cells that are candidates to stay. Set in `model.streams_rectify.rectify_reaches`.
+    min_cells : int
+        Fewest cells of a connected piece for it to stay. From
+        `ReachNetworkOptions.rectify_min_component_cells`.
+
+    Returns
+    -------
+    set[int]
+        Cells of the large enough pieces.
+    """
     linked: dict[int, list[int]] = {cell: [] for cell in kept}
     for cell in kept:
         below = downstream[cell]
@@ -194,7 +281,31 @@ def _reaches_of(
     grid: Grid,
     column: Column,
 ) -> tuple[list[dict], list[tuple[int, int]]]:
-    """One reach per channel cell, and the links between them."""
+    """One reach per channel cell, and the links between them.
+
+    Parameters
+    ----------
+    downstream : dict[int, int | None]
+        Cell each channel cell feeds, None at the end of a path. Set in
+        `model.streams_rectify.rectify_reaches`.
+    source : dict[int, dict]
+        Traced reach whose attributes each channel cell takes. Set in
+        `model.streams_rectify.rectify_reaches`.
+    lake_of : dict[int, int]
+        Lake number of the channel cells that end in a lake. Set in
+        `model.streams_rectify.rectify_reaches`.
+    grid : Grid
+        Mesh that gives the cell centres and areas. From `Given.grid`.
+    column : Column
+        Layers of the mesh, with cell tops and active cells. Set in `model.model.build`.
+
+    Returns
+    -------
+    reaches : list[dict]
+        One reach per channel cell, as dicts.
+    links : list[tuple[int, int]]
+        Pairs (upstream, downstream) of reach indices.
+    """
     layer = top_active_layer(column.idomain)
     fed = set(downstream.values())
     index = {cell: i for i, cell in enumerate(downstream)}

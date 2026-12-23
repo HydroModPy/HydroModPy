@@ -34,20 +34,58 @@ SAVED_AS = ("png", "svg", "pdf")
 
 
 def figure_named(name: str) -> Callable[..., Any]:
-    """The function that draws a figure."""
+    """The function that draws a figure.
+
+    Parameters
+    ----------
+    name : str
+        Name of the figure in FIGURES.
+
+    Returns
+    -------
+    Callable[..., Any]
+        Function that draws the figure.
+
+    Raises
+    ------
+    DisplayError
+        When no figure has this name.
+    """
     if name not in FIGURES:
         raise DisplayError(f"no figure {name!r}{nearest(name, FIGURES)}", code="E701")
     return FIGURES[name]
 
 
 def subject_of(name: str) -> str:
-    """What a figure draws: `run`, `session` or `sites`."""
+    """What a figure draws: `run`, `session` or `sites`.
+
+    Parameters
+    ----------
+    name : str
+        Name of the figure in FIGURES.
+
+    Returns
+    -------
+    str
+        "run", "session" or "sites", the name of the first argument of the figure.
+    """
     return next(iter(inspect.signature(figure_named(name)).parameters))
 
 
 @cache
 def options_class(name: str) -> type[Options]:
-    """The options of a figure, read in the signature of its function."""
+    """The options of a figure, read in the signature of its function.
+
+    Parameters
+    ----------
+    name : str
+        Name of the figure in FIGURES.
+
+    Returns
+    -------
+    type[Options]
+        Options class built from the signature of the figure, without `style`.
+    """
     function = figure_named(name)
     _, *options = inspect.signature(function, eval_str=True).parameters.values()
     fields = {}
@@ -69,7 +107,26 @@ def options_class(name: str) -> type[Options]:
 
 
 def options_of(name: str, given: Mapping[str, Any]) -> Options:
-    """The options of a figure, checked against its signature."""
+    """The options of a figure, checked against its signature.
+
+    Parameters
+    ----------
+    name : str
+        Name of the figure in FIGURES.
+    given : Mapping[str, Any]
+        Options to check, by name, a bare date of TOML being accepted. Set in
+        `config.figures.FiguresOptions._known_figures_and_options` or `figures.request.draw`.
+
+    Returns
+    -------
+    Options
+        Checked options of the figure.
+
+    Raises
+    ------
+    DisplayError
+        When an option is unknown or its value is refused.
+    """
     known = options_class(name)
     try:
         return known(**{key: _written(value) for key, value in given.items()})
@@ -84,14 +141,37 @@ def options_of(name: str, given: Mapping[str, Any]) -> Options:
 
 
 def _written(value: Any) -> Any:
-    """A bare date of TOML as the text an option reads."""
+    """A bare date of TOML as the text an option reads.
+
+    Parameters
+    ----------
+    value : Any
+        Value of an option, possibly a list. Set in `figures.request.options_of`.
+
+    Returns
+    -------
+    Any
+        Same value, each date written as ISO text.
+    """
     if isinstance(value, list):
         return [_written(one) for one in value]
     return value.isoformat() if isinstance(value, date) else value
 
 
 def catalogue(subject: Any = None) -> pd.DataFrame:
-    """The figures there are, with the first line of their help, or the ones that draw `subject`."""
+    """The figures there are, with the first line of their help, or the ones that draw `subject`.
+
+    Parameters
+    ----------
+    subject : Any, optional
+        Run, session or sites table whose figures are listed, None for all of them. Set in
+        `api.verbs.figure`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `figure`, `draws` and `shows`, one row per figure.
+    """
     kind = None if subject is None else kind_of(subject)
     rows = [
         {"figure": name, "draws": subject_of(name), "shows": options_class(name).__doc__}
@@ -102,7 +182,18 @@ def catalogue(subject: Any = None) -> pd.DataFrame:
 
 
 def kind_of(subject: Any) -> str:
-    """What a subject is for a figure: `run`, `session` or `sites`."""
+    """What a subject is for a figure: `run`, `session` or `sites`.
+
+    Parameters
+    ----------
+    subject : Any
+        What a figure draws.
+
+    Returns
+    -------
+    str
+        "run" for a run, "session" for a calibration session, "sites" for anything else.
+    """
     if isinstance(subject, Run):
         return "run"
     return "session" if isinstance(subject, Session) else "sites"
@@ -118,6 +209,28 @@ def draw(
     """The figure `name` of a run, a session or a sites table, with its options checked.
 
     `style` is the look of the figures. A figure that takes no `style` argument keeps its own.
+
+    Parameters
+    ----------
+    name : str
+        Name of the figure in FIGURES.
+    subject : Any
+        Run, calibration session or sites table that the figure draws.
+    options : Mapping[str, Any] | None, optional
+        Options of the figure by name, None for the defaults.
+    style : Style | None, optional
+        Look of the figures, None for the default one. A figure that takes no `style` argument keeps
+        its own. From `FiguresOptions.style` or `api.verbs._look_of`.
+
+    Returns
+    -------
+    Any
+        Drawn figure.
+
+    Raises
+    ------
+    DisplayError
+        When the figure is unknown, draws another subject or an option is refused.
     """
     kind = subject_of(name)
     if kind_of(subject) != kind:
@@ -132,7 +245,25 @@ def draw(
 
 
 def write(figure: Any, path: Path, formats: Iterable[str] = ("png",)) -> list[Path]:
-    """Save a figure under `path`, one file per format, and give the files."""
+    """Save a figure under `path`, one file per format, and give the files.
+
+    Parameters
+    ----------
+    figure : Any
+        Drawn figure, of matplotlib or of plotly. From `figures.request.draw` or set in
+        `pipeline.overview.overview`.
+    path : Path
+        Path of the files without their suffix. Set in `pipeline.figures.draw_asked` or
+        `pipeline.overview.overview`.
+    formats : Iterable[str], optional
+        Suffixes of the files of a matplotlib figure. A plotly figure is always an HTML page. From
+        `FiguresOptions.formats` or set in `pipeline.overview.overview`.
+
+    Returns
+    -------
+    list[Path]
+        Files written.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     if not isinstance(figure, Figure):  # an interactive figure of plotly
         page = path.with_name(path.name + ".html")

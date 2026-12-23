@@ -15,8 +15,30 @@ from hydromodpy.errors import DataError, NotFoundError
 
 
 def read_mask(path: Path | str) -> tuple[Any, str]:
-    """The polygon of a mask file and its CRS: the union of its features for a vector, the
-    convex hull of its valid cells for a raster."""
+    """Read the polygon of a mask file and its CRS.
+
+    A vector mask gives the union of its features, a raster mask the convex hull of its valid cells.
+
+    Parameters
+    ----------
+    path : Path | str
+        Mask file, a vector (shp, gpkg, geojson) or a raster (tif). From `data.source.input_path`.
+
+    Returns
+    -------
+    shape : Any
+        Polygon of the mask (shapely), in the CRS of the file.
+    crs : str
+        CRS of the mask file.
+
+    Raises
+    ------
+    DataError
+        When the format is not supported, a vector holds no polygon, a raster has no valid cell or
+        the file declares no CRS.
+    NotFoundError
+        When the file does not exist.
+    """
     file = Path(path)
     if not file.is_file():
         raise NotFoundError(f"mask file {file} does not exist. Give an existing file", code="E211")
@@ -47,6 +69,23 @@ def _raster_hull(path: Path) -> tuple[Any, Any]:
     A catchment mask is 1 on the catchment and no-data elsewhere, so its footprint and its
     catchment are not the same box: on a 10x10 mask whose valid region is the central 4x4,
     the hull is the central 4x4, not the whole raster.
+
+    Parameters
+    ----------
+    path : Path
+        Raster mask file, from `data.masks.read_mask`.
+
+    Returns
+    -------
+    hull : Any
+        Convex hull of the valid cells (shapely).
+    crs : Any
+        CRS of the raster, None when it declares none.
+
+    Raises
+    ------
+    DataError
+        When the raster holds no valid cell.
     """
     import rasterio
     from rasterio.features import shapes

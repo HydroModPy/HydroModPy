@@ -79,7 +79,25 @@ METRES_PER_DEGREE_LATITUDE = 111_320.0
 
 
 def _xy_points(values: np.ndarray, name: str) -> np.ndarray:
-    """Validate and return an ``(n, 2)`` float array of planar coordinates in metres."""
+    """Validate and return an ``(n, 2)`` float array of planar coordinates in metres.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Points (x, y) in m, (n, 2), or an empty array.
+    name : str
+        Name of the array in the refusal.
+
+    Returns
+    -------
+    np.ndarray
+        Float array (n, 2), (0, 2) when empty.
+
+    Raises
+    ------
+    TerrainError
+        When the array is not (n, 2).
+    """
     array = np.asarray(values, dtype=float)
     if array.size == 0:
         return np.empty((0, 2), dtype=float)
@@ -95,10 +113,19 @@ def _xy_points(values: np.ndarray, name: str) -> np.ndarray:
 class HeadCandidates:
     """Free ends of a mapped stream network in the mesh CRS, paired with their reach ends.
 
-    `head_xy` holds each candidate free end (m), `reach_end_xy` the other end of its merged
-    reach (m), row for row. `map_points_xy` samples the mapped lines (m) for measuring trace
-    proximity to the map. `forced_cells` are model cell indices traced directly as heads (such
-    as dam feet). `n_cut_ends` counts free ends discarded because they lie on the cut outline.
+    Parameters
+    ----------
+    head_xy : np.ndarray
+        Candidate free ends, (n, 2), in m in the mesh CRS.
+    reach_end_xy : np.ndarray
+        Other end of the merged reach of each free end, (n, 2), in m, row for row.
+    map_points_xy : np.ndarray
+        Points sampled along the mapped lines, (m, 2), in m, used to measure how near the trace runs
+        to the map.
+    forced_cells : np.ndarray | None, optional
+        Indices of model cells traced directly as heads, such as dam feet, None for none.
+    n_cut_ends : int, optional
+        Number of free ends dropped because they lie on the cut outline.
     """
 
     head_xy: np.ndarray
@@ -108,6 +135,13 @@ class HeadCandidates:
     n_cut_ends: int = 0
 
     def __post_init__(self) -> None:
+        """Check the point arrays and sort the forced cells without duplicates.
+
+        Raises
+        ------
+        TerrainError
+            When an array has the wrong shape or heads and reach ends do not match row for row.
+        """
         heads = _xy_points(self.head_xy, "head_xy")
         ends = _xy_points(self.reach_end_xy, "reach_end_xy")
         if heads.shape != ends.shape:
@@ -137,12 +171,27 @@ class HeadCandidates:
 
 @dataclass(frozen=True, slots=True)
 class HeadsSettings:
-    """Landing rule for channel heads: search radius (m) and minimum drained area (m2)."""
+    """Landing rule for channel heads: search radius (m) and minimum drained area (m2).
+
+    Parameters
+    ----------
+    snap_radius_m : float
+        Search radius around a channel head, in m.
+    min_drained_area_m2 : float
+        Smallest drained area of the cell a head lands on, in m2.
+    """
 
     snap_radius_m: float
     min_drained_area_m2: float
 
     def __post_init__(self) -> None:
+        """Refuse a radius or an area that is negative or not finite.
+
+        Raises
+        ------
+        TerrainError
+            When a value is negative or not finite.
+        """
         radius = float(self.snap_radius_m)
         min_area = float(self.min_drained_area_m2)
         if not np.isfinite(radius) or radius < 0.0:
@@ -163,11 +212,27 @@ class HeadsSettings:
 class HeadTrace:
     """Mapped stream network traced downslope from its channel heads.
 
-    `traced` is the `(n_cells,)` boolean mask of the drawn map. `head_xy` holds the kept
-    upstream heads (m), `head_cell` the landing cell index (-1 when lost), and
-    `snap_distance_m` the planar snap distance in m (NaN when lost). `forced_cell` lists the
-    active forced cells traced as heads. `near_map_share` is the fraction of traced cells
-    within `settings.snap_radius_m` of `map_points_xy` (NaN if no map samples were given).
+    Parameters
+    ----------
+    traced : np.ndarray
+        Drawn map, boolean (n_cells,).
+    head_xy : np.ndarray
+        Kept upstream heads, (n, 2), in m.
+    head_cell : np.ndarray
+        Cell index where each head lands, -1 when the head is lost.
+    snap_distance_m : np.ndarray
+        Planar distance from each head to its cell, in m, NaN when lost.
+    forced_cell : np.ndarray
+        Active forced cells traced as heads.
+    n_candidates : int
+        Number of free ends examined.
+    near_map_share : float
+        Fraction of traced cells within `settings.snap_radius_m` of the map points, NaN without map
+        points.
+    settings : HeadsSettings
+        Landing rule used for the trace.
+    n_cut_ends : int, optional
+        Number of free ends dropped on the cut outline.
     """
 
     traced: np.ndarray
@@ -193,6 +258,24 @@ def _window_max_drained_area(
 
     A mapped confluence often lies beside the model talweg, so reading the maximum drained area
     in the snap window avoids picking a neighbouring hillslope cell.
+
+    Parameters
+    ----------
+    tree : scipy.spatial.cKDTree
+        Search tree of the centres of the usable cells. Set in
+        `terrain.network_heads.trace_from_heads`.
+    drained_m2 : np.ndarray
+        Drained area of each cell of the tree, in m2. From
+        `terrain.routing.accumulate_on_downhill_graph`.
+    points_xy : np.ndarray
+        Query points, (n, 2), in m. From `HeadCandidates.head_xy` or `HeadCandidates.reach_end_xy`.
+    radius_m : float
+        Radius of the search window, in m. From `HeadsSettings.snap_radius_m`.
+
+    Returns
+    -------
+    np.ndarray
+        Largest drained area of each point, in m2.
     """
     nearest = tree.query(points_xy)[1]
     area = drained_m2[nearest].astype(float)
@@ -205,7 +288,27 @@ def _window_max_drained_area(
 def _land_heads(
     centres_xy: np.ndarray, landing_cells: np.ndarray, head_xy: np.ndarray, radius_bound_m: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Snap each head to the nearest eligible cell within `radius_bound_m` (-1 and NaN if lost)."""
+    """Snap each head to the nearest eligible cell within `radius_bound_m` (-1 and NaN if lost).
+
+    Parameters
+    ----------
+    centres_xy : np.ndarray
+        Cell centres, (n_cells, 2), in m. From `DownslopeMetric.centroids`.
+    landing_cells : np.ndarray
+        Indices of the cells a head may land on. Set in `terrain.network_heads.trace_from_heads`.
+    head_xy : np.ndarray
+        Channel heads, (n, 2), in m. From `HeadCandidates.head_xy`.
+    radius_bound_m : float
+        Exclusive upper bound of the snap distance, in m. Set in
+        `terrain.network_heads.trace_from_heads`.
+
+    Returns
+    -------
+    head_cell : np.ndarray
+        Cell index of each head, -1 when lost.
+    snap_distance : np.ndarray
+        Distance from each head to its cell, in m, NaN when lost.
+    """
     from scipy.spatial import cKDTree
 
     head_cell = np.full(head_xy.shape[0], -1, dtype=np.int64)
@@ -221,7 +324,20 @@ def _land_heads(
 
 
 def _trace_down(downstream: np.ndarray, starts: list[int]) -> np.ndarray:
-    """Follow single-flow receivers from every start cell until the graph ends or merges."""
+    """Follow single-flow receivers from every start cell until the graph ends or merges.
+
+    Parameters
+    ----------
+    downstream : np.ndarray
+        Receiver of each cell, -1 where the descent ends. From `DownslopeMetric.graph`.
+    starts : list[int]
+        Indices of the cells the walks start from. Set in `terrain.network_heads.trace_from_heads`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n_cells,) of the cells on the walks.
+    """
     traced = np.zeros(downstream.size, dtype=bool)
     for start in starts:
         cell = int(start)
@@ -245,6 +361,29 @@ def trace_from_heads(
     `settings.snap_radius_m` draining at least `settings.min_drained_area_m2`, else is lost.
     Receivers are walked from every landed head and every active forced cell without stopping
     at the outlet; cutting to the scored catchment happens downstream.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Receiver graph of the mesh, with the cell centres in m. From
+        `terrain.network._conditioned_receiver_graph`.
+    candidates : HeadCandidates
+        Free ends and map points, from `terrain.network_heads.network_head_candidates`.
+    cell_area_m2 : np.ndarray
+        Area of each cell, in m2. Set in `terrain.network.build_network_geometry`.
+    settings : HeadsSettings
+        Snap radius and smallest drained area of a head. Set in
+        `terrain.network.build_network_geometry`.
+
+    Returns
+    -------
+    HeadTrace
+        Traced network with its heads and diagnostics.
+
+    Raises
+    ------
+    TerrainError
+        When the areas do not match the graph or no head can draw a stream.
     """
     from scipy.spatial import cKDTree
 
@@ -266,6 +405,18 @@ def trace_from_heads(
     min_area = settings.min_drained_area_m2
 
     def refuse(reason: str) -> TerrainError:
+        """Build the refusal of a heads rule that draws no stream.
+
+        Parameters
+        ----------
+        reason : str
+            Why no stream is drawn.
+
+        Returns
+        -------
+        TerrainError
+            Error to raise.
+        """
         return TerrainError(
             f"heads rule draws no stream ({reason}); "
             "widen snap_radius_m or lower min_drained_area_m2",
@@ -315,7 +466,18 @@ def trace_from_heads(
 
 
 def head_indices(trace: HeadTrace) -> dict[str, float]:
-    """Diagnostic indices published for a heads-rule trace."""
+    """Diagnostic indices published for a heads-rule trace.
+
+    Parameters
+    ----------
+    trace : HeadTrace
+        Traced network, from `terrain.network_heads.trace_from_heads`.
+
+    Returns
+    -------
+    dict[str, float]
+        Head counts, 90th percentile of the snap distance in m and share of the trace near the map.
+    """
     landed = trace.snap_distance_m[np.isfinite(trace.snap_distance_m)]
     return {
         "n_heads": float(trace.head_cell.size),
@@ -328,11 +490,47 @@ def head_indices(trace: HeadTrace) -> dict[str, float]:
 
 
 def _reproject_geometries(geometries: Sequence, source_crs, target_crs) -> list:
-    """Reproject non-empty geometries from `source_crs` to `target_crs`."""
+    """Reproject non-empty geometries from `source_crs` to `target_crs`.
+
+    Parameters
+    ----------
+    geometries : Sequence
+        Shapely geometries in `source_crs`, None and empty ones allowed. Set in
+        `runs.network.prepare_network`.
+    source_crs : str or pyproj.CRS
+        CRS of the geometries. Set in `runs.network.prepare_network`.
+    target_crs : str or pyproj.CRS
+        CRS of the result. From `NetworkGround.grid`.
+
+    Returns
+    -------
+    list
+        Non-empty geometries in the target CRS.
+    """
     from pyproj import CRS, Transformer
     from shapely.ops import transform
 
     def require_crs(label, name: str):
+        """Read a CRS label and refuse a missing one.
+
+        Parameters
+        ----------
+        label : str or pyproj.CRS
+            CRS to read, None or blank when missing. From `NetworkGround.grid` or set in
+            `runs.network.prepare_network`.
+        name : str
+            Name of the CRS in the refusal.
+
+        Returns
+        -------
+        pyproj.CRS
+            The parsed CRS.
+
+        Raises
+        ------
+        TerrainError
+            When the CRS is missing.
+        """
         if label is None or (isinstance(label, str) and not label.strip()):
             raise TerrainError(
                 f"{name} is missing; declare the CRS of the lines and the mesh", code="E1003"
@@ -349,7 +547,25 @@ def _reproject_geometries(geometries: Sequence, source_crs, target_crs) -> list:
 
 
 def _distance_to_outline(points_xy: np.ndarray, outline, mesh_crs, cut_crs) -> np.ndarray:
-    """Distance from mesh-CRS points to `outline.boundary`, evaluated in `cut_crs`."""
+    """Distance from mesh-CRS points to `outline.boundary`, evaluated in `cut_crs`.
+
+    Parameters
+    ----------
+    points_xy : np.ndarray
+        Points (n, 2) in the mesh CRS. Set in `terrain.network_heads.network_head_candidates`.
+    outline : shapely geometry
+        Polygon whose boundary is measured, in `cut_crs`. Set in `runs.network.prepare_network`.
+    mesh_crs : str or pyproj.CRS
+        CRS of the points. From `NetworkGround.grid`.
+    cut_crs : str or pyproj.CRS
+        CRS of the outline, in which the distance is evaluated. Set in
+        `terrain.network_heads.network_head_candidates`.
+
+    Returns
+    -------
+    np.ndarray
+        Distance of each point to the boundary, in the unit of `cut_crs`.
+    """
     import shapely
     from pyproj import CRS, Transformer
 
@@ -365,7 +581,20 @@ def _distance_to_outline(points_xy: np.ndarray, outline, mesh_crs, cut_crs) -> n
 
 
 def _cut_tolerance(cut_crs, tolerance_m: float) -> float:
-    """Convert a tolerance in m into the units of `cut_crs`."""
+    """Convert a tolerance in m into the units of `cut_crs`.
+
+    Parameters
+    ----------
+    cut_crs : str or pyproj.CRS
+        CRS the tolerance is expressed in. Set in `terrain.network_heads.network_head_candidates`.
+    tolerance_m : float
+        Tolerance, in m. From `MapLineNumbers.cut_tolerance`.
+
+    Returns
+    -------
+    float
+        Tolerance in the unit of `cut_crs`, degrees for a geographic CRS.
+    """
     from pyproj import CRS
 
     cut = CRS.from_user_input(cut_crs)
@@ -391,6 +620,29 @@ def network_head_candidates(
     endpoint met once; closed rings have none, and a reach meeting a ring ends at a junction.
     `cut_outline` (in `cut_crs`) discards free ends created by clipping the map to the
     catchment and counts them in `n_cut_ends`. `map_lines` holds the tolerances of this reading.
+
+    Parameters
+    ----------
+    lines : Sequence
+        Mapped stream lines in `geometry_crs`. Set in `runs.network.prepare_network`.
+    mesh_crs : str or pyproj.CRS
+        CRS of the mesh, in which the ends are returned. From `NetworkGround.grid`.
+    geometry_crs : str or pyproj.CRS
+        CRS of the lines. Set in `runs.network.prepare_network`.
+    map_lines : MapLineNumbers, optional
+        Tolerances that read the free ends, from `[calibration.targets.<name>.map_lines]`.
+    cut_outline : shapely geometry, optional
+        Catchment polygon that clipped the map, in `cut_crs`, None to keep every free end. Set in
+        `runs.network.prepare_network`.
+    cut_crs : str or pyproj.CRS, optional
+        CRS of `cut_outline`, the mesh CRS when None. From `NetworkGround.grid`.
+    forced_cells : np.ndarray | None, optional
+        Indices of model cells to trace as heads, None for none. From `NetworkGround.dam_foot`.
+
+    Returns
+    -------
+    HeadCandidates
+        Free ends, their reach ends and the map points.
     """
     import shapely
 

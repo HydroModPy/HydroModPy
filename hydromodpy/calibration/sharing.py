@@ -30,7 +30,17 @@ from .parameters import Parameter, Space
 
 @dataclass(frozen=True)
 class Shared:
-    """The unknowns of a search on several sites, and what each one is on a site."""
+    """The unknowns of a search on several sites, and what each one is on a site.
+
+    Parameters
+    ----------
+    space : Space
+        Space of the unknowns of the search.
+    rows : dict[str, dict[str, tuple[tuple[str, float], ...]]]
+        Site -> parameter -> the unknowns it comes from, with their shares.
+    along : dict[str, tuple[str, float, float]]
+        Parameter -> its column, the least and the most value of the column.
+    """
 
     space: Space
     # site -> parameter -> the unknowns it comes from, with their shares
@@ -38,7 +48,20 @@ class Shared:
     along: dict[str, tuple[str, float, float]]  # parameter -> its column, its least and its most
 
     def on(self, site: str, values: Mapping[str, float]) -> dict[str, float]:
-        """The SI value of each parameter on a site, from the values of the unknowns."""
+        """The SI value of each parameter on a site, from the values of the unknowns.
+
+        Parameters
+        ----------
+        site : str
+            Name of the site.
+        values : Mapping[str, float]
+            Unknown name -> value in SI.
+
+        Returns
+        -------
+        dict[str, float]
+            Parameter name -> value on the site, SI.
+        """
         out = {}
         for name, parts in self.rows[site].items():
             if len(parts) == 1:
@@ -50,7 +73,18 @@ class Shared:
         return out
 
     def laws(self, values: Mapping[str, float]) -> list[str]:
-        """The line each parameter follows in its column, as text: `log10 K = a + b slope`."""
+        """The line each parameter follows in its column, as text: `log10 K = a + b slope`.
+
+        Parameters
+        ----------
+        values : Mapping[str, float]
+            Unknown name -> value in SI.
+
+        Returns
+        -------
+        list[str]
+            One equation per parameter that follows a line in a column.
+        """
         out = []
         for name, (column, low, high) in self.along.items():
             ends = (f"{name}.{column}_low", f"{name}.{column}_high")
@@ -63,7 +97,18 @@ class Shared:
 
 
 def is_shared(options: ParameterOptions) -> bool:
-    """Whether sites share something of a parameter."""
+    """Whether sites share something of a parameter.
+
+    Parameters
+    ----------
+    options : ParameterOptions
+        Options of the parameter, from `[calibration.parameters]`.
+
+    Returns
+    -------
+    bool
+        True when `across` is shared or `classes` or `along` is set.
+    """
     return options.across == "shared" or bool(options.classes or options.along)
 
 
@@ -76,6 +121,25 @@ def shared(
 
     `parameters` holds the parameters of each site with its bounds, `columns` the row of each site
     in the table.
+
+    Parameters
+    ----------
+    options : Mapping[str, ParameterOptions]
+        Parameter name -> its options, from `[calibration.parameters]`.
+    parameters : Mapping[str, Mapping[str, Parameter]]
+        Site -> parameter name -> its `Parameter` with its bounds.
+    columns : Mapping[str, Mapping[str, Any]]
+        Site -> its row in the sites table. Set in `pipeline.calibrate._unknowns`.
+
+    Returns
+    -------
+    Shared
+        The unknowns and how each site reads them.
+
+    Raises
+    ------
+    ConfigError
+        When the sites give different bounds or a column cannot be used.
     """
     sites = list(parameters)
     unknowns: dict[str, Parameter] = {}
@@ -116,6 +180,29 @@ def shared(
 
 
 def _cell(columns: Mapping[str, Mapping[str, Any]], site: str, column: str, name: str) -> Any:
+    """Read the value of a column on a site.
+
+    Parameters
+    ----------
+    columns : Mapping[str, Mapping[str, Any]]
+        Site -> its row in the sites table. Set in `pipeline.calibrate._unknowns`.
+    site : str
+        Name of the site. Set in `calibration.sharing.shared`.
+    column : str
+        Name of the column. Set in `calibration.sharing.shared`.
+    name : str
+        Parameter that reads the column, for the refusal. Set in `calibration.sharing.shared`.
+
+    Returns
+    -------
+    Any
+        The value.
+
+    Raises
+    ------
+    ConfigError
+        When the site has no value in the column.
+    """
     row = columns[site]
     if column not in row or row[column] is None or row[column] != row[column]:
         raise ConfigError(
@@ -125,6 +212,29 @@ def _cell(columns: Mapping[str, Mapping[str, Any]], site: str, column: str, name
 
 
 def _number(columns: Mapping[str, Mapping[str, Any]], site: str, column: str, name: str) -> float:
+    """Read the value of a column on a site as a number.
+
+    Parameters
+    ----------
+    columns : Mapping[str, Mapping[str, Any]]
+        Site -> its row in the sites table. Set in `pipeline.calibrate._unknowns`.
+    site : str
+        Name of the site. Set in `calibration.sharing.shared`.
+    column : str
+        Name of the column. Set in `calibration.sharing.shared`.
+    name : str
+        Parameter that reads the column, for the refusal. Set in `calibration.sharing.shared`.
+
+    Returns
+    -------
+    float
+        The value as a float.
+
+    Raises
+    ------
+    ConfigError
+        When the value is missing or is not a number.
+    """
     value = _cell(columns, site, column, name)
     try:
         return float(value)

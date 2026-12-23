@@ -95,7 +95,21 @@ Period = tuple[date | str, date | str]
 
 @dataclass(frozen=True)
 class Scene:
-    """What a target gets ready on, once per phase."""
+    """What a target gets ready on, once per phase.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the project, from `pipeline.prepare.prepare_model`.
+    site : Site
+        Site of the project.
+    loaded : Mapping[str, Loaded]
+        Kind of `[data]` -> what was loaded, with its records and features.
+    period : tuple | None, optional
+        Days compared, both included.
+    check_period : tuple | None, optional
+        Days scored beside.
+    """
 
     model: Model
     site: Site
@@ -106,7 +120,25 @@ class Scene:
 
 @dataclass(frozen=True)
 class Misfit:
-    """What a trial misses on one target."""
+    """What a trial misses on one target.
+
+    Parameters
+    ----------
+    cost : float
+        Cost of the target, NaN when nothing can be scored.
+    signed : float | None, optional
+        Misfit with its sign, None when the target has none.
+    simulated : np.ndarray, optional
+        Simulated values at the observations.
+    parts : dict[str, float], optional
+        What the cost is made of, by name.
+    log_likelihood : float | None, optional
+        Log-likelihood of the observations, None when their accuracy is unknown.
+    size : int | None, optional
+        Observations the model gives a value for, None without a series.
+    sizes : dict[str, int], optional
+        The same count for each of `parts`.
+    """
 
     cost: float  # NaN when nothing can be scored
     signed: float | None = None
@@ -256,7 +288,35 @@ class SeriesTarget(TargetOptions):
 
 @dataclass(frozen=True)
 class ReadySeries:
-    """A series target on the mesh and the steps of the project."""
+    """A series target on the mesh and the steps of the project.
+
+    Parameters
+    ----------
+    options : SeriesTarget
+        Options of the target, from `[calibration.targets]`.
+    variable : str
+        Variable of the model that is compared, such as discharge, head or stage.
+    places : list[Place]
+        Places read on the mesh.
+    observed : list[Observed]
+        Observations of each place, in SI.
+    checked : list[Observed] | None
+        Observations of the check period per place, None without one.
+    written : bool
+        True when the values are written in the options and not read from a record.
+    accuracy : float
+        Standard error in SI, the one of the options or the spread of the record.
+    known_accuracy : bool
+        True when the options give the accuracy.
+    needs : frozenset[str]
+        Fields the score reads.
+    period : tuple | None, optional
+        Days compared.
+    check_period : tuple | None, optional
+        Days scored beside.
+    solves : bool, optional
+        True when a trial needs the solver.
+    """
 
     options: SeriesTarget
     variable: str
@@ -277,7 +337,13 @@ class ReadySeries:
         return sum(one.size for one in self.observed)
 
     def table(self) -> Any:
-        """One row per observation: its station, its day and its value in SI."""
+        """One row per observation: its station, its day and its value in SI.
+
+        Returns
+        -------
+        Any
+            DataFrame with the columns `station`, `time` and `observed` (SI).
+        """
         import pandas as pd
 
         parts = []
@@ -292,7 +358,22 @@ class ReadySeries:
 
 
 def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySeries:
-    """Find the stations on the mesh, and put their records on the steps of the run."""
+    """Find the stations on the mesh, and put their records on the steps of the run.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    options : SeriesTarget
+        Options of the target, from `[calibration.targets]`.
+    scene : Scene
+        Model, site, records and days of the phase.
+
+    Returns
+    -------
+    ReadySeries
+        The target, ready to score.
+    """
     written = not isinstance(options.observed, str)
     variable = options.variable or OBSERVED[options.observed[5:]]
     ground = ground_of_model(scene.model)
@@ -363,6 +444,22 @@ def _refuse_too_few(
     """Refuse records that are too short on the steps of the run, before any trial.
 
     An efficiency of one observation compares with a spread that is zero.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    options : SeriesTarget
+        Options of the target, from `[calibration.targets]`.
+    places : list[Place]
+        Places read on the mesh. Set in `calibration.targets.prepare_series`.
+    observed : list[Observed]
+        Observations of each place. Set in `calibration.targets.prepare_series`.
+
+    Raises
+    ------
+    CalibrationError
+        When a place has too few observations for the metric or `min_samples`.
     """
     row = metric_row(options.metric)
     size = sum(one.size for one in observed)
@@ -387,6 +484,18 @@ def _refuse_lost_dates(ready: ReadySeries, pairs: list[Pairs]) -> None:
     A head has no value in a dry cell, except with Newton, which keeps one. The dates left are
     often the easy ones: a well that dries in summer keeps its winters, and its score gets better
     as the model gets worse.
+
+    Parameters
+    ----------
+    ready : ReadySeries
+        Series target, from `calibration.targets.prepare_series`.
+    pairs : list[Pairs]
+        Simulated and observed pairs of each place. Set in `calibration.targets.score_series`.
+
+    Raises
+    ------
+    CalibrationError
+        When a place has fewer pairs than `min_samples`.
     """
     for place, one, pair in zip(ready.places, ready.observed, pairs, strict=True):
         if pair.size < ready.options.min_samples:
@@ -399,20 +508,66 @@ def _refuse_lost_dates(ready: ReadySeries, pairs: list[Pairs]) -> None:
 
 
 def _spread(values: np.ndarray) -> float:
-    """The standard deviation of the measurements, their mean size when there is a single one."""
+    """The standard deviation of the measurements, their mean size when there is a single one.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Measurements, NaN where unknown. Set in `calibration.targets.prepare_series`.
+
+    Returns
+    -------
+    float
+        Standard deviation, else the mean size, else 1.
+    """
     known = values[np.isfinite(values)]
     return float(np.std(known)) or float(np.mean(np.abs(known))) or 1.0
 
 
 def _steps(model: Model) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """The start and the end of each period, None for a run without dates."""
+    """The start and the end of each period, None for a run without dates.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the project. From `Scene.model`.
+
+    Returns
+    -------
+    starts : np.ndarray | None
+        Start of each period, None for a run without dates.
+    ends : np.ndarray | None
+        End of each period, None for a run without dates.
+    """
     if not model.time.dated:
         return None, None
     return starts(model.time).astype("datetime64[s]"), model.time.ends.astype("datetime64[s]")
 
 
 def _records(name: str, options: SeriesTarget, variable: str, scene: Scene) -> list:
-    """The records a target compares: the stations it names, else the ones that were loaded."""
+    """The records a target compares: the stations it names, else the ones that were loaded.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    options : SeriesTarget
+        Options of the target, from `[calibration.targets]`.
+    variable : str
+        Variable of the model that is compared.
+    scene : Scene
+        Model, site, records and days of the phase.
+
+    Returns
+    -------
+    list
+        One record per station compared.
+
+    Raises
+    ------
+    CalibrationError
+        When no record is loaded or the stations do not fit the place.
+    """
     kind = options.observed[5:]
     records = scene.loaded[kind].records if kind in scene.loaded else ()
     if not records:
@@ -441,7 +596,21 @@ def _records(name: str, options: SeriesTarget, variable: str, scene: Scene) -> l
 
 
 def _si_series(record: Any, variable: str) -> Any:
-    """A record as a dated series in SI."""
+    """A record as a dated series in SI.
+
+    Parameters
+    ----------
+    record : Any
+        Record of a station, with its values, unit and stamps. From `calibration.targets._records`
+        or set in `calibration.targets.prepare_series`.
+    variable : str
+        Variable of the model, which gives the unit kind.
+
+    Returns
+    -------
+    Any
+        Dated series in SI.
+    """
     import pandas as pd
 
     values = to_si(np.asarray(record.values, dtype=float), record.unit, unit_kind(variable))
@@ -449,7 +618,31 @@ def _si_series(record: Any, variable: str) -> Any:
 
 
 def _written_place(name: str, options: SeriesTarget, variable: str, ground: Any, model: Model):
-    """The place a target names itself: a point, a cell, a lake, a boundary, or the catchment."""
+    """The place a target names itself: a point, a cell, a lake, a boundary, or the catchment.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    options : SeriesTarget
+        Options of the target, from `[calibration.targets]`.
+    variable : str
+        Variable of the model that is compared. Set in `calibration.targets.prepare_series`.
+    ground : Any
+        Model on its mesh, from `runs.network.ground_of_model`.
+    model : Model
+        Model of the project. From `Scene.model`.
+
+    Returns
+    -------
+    Place
+        The place read on the mesh.
+
+    Raises
+    ------
+    CalibrationError
+        When the cell is not an active cell of the mesh.
+    """
     if options.boundary is not None:
         return Place(options.boundary, cells=_boundary_cells(name, options.boundary, model))
     if options.cell is not None:
@@ -471,7 +664,27 @@ def _written_place(name: str, options: SeriesTarget, variable: str, ground: Any,
 
 
 def _boundary_cells(name: str, boundary: str, model: Model) -> np.ndarray:
-    """The cells a fixed-head boundary holds, (layer, face)."""
+    """The cells a fixed-head boundary holds, (layer, face).
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    boundary : str
+        Name of the fixed-head boundary. From `SeriesTarget.boundary`.
+    model : Model
+        Model of the project. From `Scene.model`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (layer, face) of the cells the boundary holds.
+
+    Raises
+    ------
+    CalibrationError
+        When the model has no such boundary.
+    """
     rows = [row for row in model.boundaries if hasattr(row, "head")]
     mask = np.zeros(np.asarray(model.column.botm).shape, dtype=bool)
     names: list[str] = []
@@ -490,7 +703,22 @@ def _boundary_cells(name: str, boundary: str, model: Model) -> np.ndarray:
 
 
 def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
-    """Compare the simulated series with the records."""
+    """Compare the simulated series with the records.
+
+    Parameters
+    ----------
+    ready : ReadySeries
+        Series target, from `calibration.targets.prepare_series`.
+    model : Model
+        Model of the trial.
+    outputs : Outputs
+        What the run of the trial gave, from `runs.score.outputs_of_store`.
+
+    Returns
+    -------
+    Misfit
+        The misfit on this target.
+    """
     metric = ready.options.metric
     values = [simulated(outputs, ready.variable, place) for place in ready.places]
     if ready.written:
@@ -526,7 +754,27 @@ def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
 
 
 def _steps_meant(ready: ReadySeries, values: np.ndarray, outputs: Outputs) -> np.ndarray:
-    """The simulated values the written ones stand for."""
+    """The simulated values the written ones stand for.
+
+    Parameters
+    ----------
+    ready : ReadySeries
+        Series target with written values.
+    values : np.ndarray
+        Simulated values of the steps of the run. Set in `calibration.targets.score_series`.
+    outputs : Outputs
+        What the run of the trial gave, not used here.
+
+    Returns
+    -------
+    np.ndarray
+        Values matching the written ones.
+
+    Raises
+    ------
+    CalibrationError
+        When the count differs from the written one.
+    """
     when, expected = ready.options.when, ready.observed[0].values.size
     reduced = {
         "all": values,
@@ -545,7 +793,23 @@ def _steps_meant(ready: ReadySeries, values: np.ndarray, outputs: Outputs) -> np
 
 
 def metric_row(metric: str) -> Any:
-    """The row of a metric in `METRICS`, None for a function named by its module."""
+    """The row of a metric in `METRICS`, None for a function named by its module.
+
+    Parameters
+    ----------
+    metric : str
+        Name of a metric, or `module:function`.
+
+    Returns
+    -------
+    Any
+        The row in `METRICS`, None for a function named by its module.
+
+    Raises
+    ------
+    ValueError
+        When no metric of this name can be fitted on.
+    """
     if ":" in metric:
         return None
     if metric not in METRICS or not METRICS[metric].trial:
@@ -555,7 +819,22 @@ def metric_row(metric: str) -> Any:
 
 
 def _cost_of_pairs(metric: str, pairs: list[Pairs], numbers: MetricNumbers) -> float:
-    """The cost of the pairs of every station, on one pool or as the mean of the stations."""
+    """The cost of the pairs of every station, on one pool or as the mean of the stations.
+
+    Parameters
+    ----------
+    metric : str
+        Name of a metric, or `module:function`. From `SeriesTarget.metric`.
+    pairs : list[Pairs]
+        Simulated and observed pairs of each station. Set in `calibration.targets.score_series`.
+    numbers : MetricNumbers
+        Numbers a metric reads beside the two series. From `SeriesTarget.scoring`.
+
+    Returns
+    -------
+    float
+        The cost.
+    """
     row = metric_row(metric)
     if row is None:
         return float(np.mean([score_pairs(outside_metric(metric), pair) for pair in pairs]))
@@ -576,6 +855,22 @@ def _log_likelihood(metric: str, pair: Pairs, accuracy: float, numbers: MetricNu
 
     A metric on logarithms takes the errors on logarithms, `accuracy` being the one at the median
     of the measurements.
+
+    Parameters
+    ----------
+    metric : str
+        Name of the metric. From `SeriesTarget.metric`.
+    pair : Pairs
+        Simulated and observed values. Set in `calibration.targets.score_series`.
+    accuracy : float
+        Standard error of a measurement, in SI. From `ReadySeries.accuracy`.
+    numbers : MetricNumbers
+        Numbers a metric reads beside the two series. From `SeriesTarget.scoring`.
+
+    Returns
+    -------
+    float
+        Log-likelihood up to a constant.
     """
     s, o = pair.simulated, pair.observed
     if metric == "nse_log":
@@ -616,7 +911,18 @@ class NetworkTarget(NetworkOptions, TargetOptions):
 
 
 def fixed_exit(model: BaseModel) -> str | None:
-    """The part of [model] whose conductance does not follow K, None when every exit does."""
+    """The part of [model] whose conductance does not follow K, None when every exit does.
+
+    Parameters
+    ----------
+    model : BaseModel
+        The `[model]` table of the project.
+
+    Returns
+    -------
+    str | None
+        Name of the table, None when every exit follows K.
+    """
     fixed = None if model.drain is None else model.drain.conductance
     if fixed is not None and not (fixed.constant and _is_zero(fixed)):
         return "[model.drain]"
@@ -626,12 +932,34 @@ def fixed_exit(model: BaseModel) -> str | None:
 
 
 def _is_zero(series: Series) -> bool:
-    """Whether a constant conductance is zero, which reads as one that follows K."""
+    """Whether a constant conductance is zero, which reads as one that follows K.
+
+    Parameters
+    ----------
+    series : Series
+        Conductance written as a series with a `value`. Set in `calibration.targets.fixed_exit`.
+
+    Returns
+    -------
+    bool
+        True when the value is zero.
+    """
     return read_si(series.value, "diffusivity") == 0.0  # zero in any unit
 
 
 def conductivities(keys: Collection[str]) -> list[str]:
-    """The keys that move a hydraulic conductivity."""
+    """The keys that move a hydraulic conductivity.
+
+    Parameters
+    ----------
+    keys : Collection[str]
+        Dotted keys of the parameters of the search.
+
+    Returns
+    -------
+    list[str]
+        The keys of a conductivity.
+    """
     of_k = tuple(f"model.{name}" for name in CONDUCTIVITY_IDS)
     return [key for key in keys if ".".join(key.split(".")[:2]) in of_k]
 
@@ -640,6 +968,20 @@ def check_the_floor(name: str, model: Model, options: DrainOptions) -> None:
     """Refuse to look for K on a stream network when the floor of the drains holds a conductance.
 
     `model` is the one at the low bound of K. A drain at its floor does not follow K.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target. Set in `pipeline.trial._check_the_floor`.
+    model : Model
+        Model at the low bound of K.
+    options : DrainOptions
+        Options of the drains, from `[model.drain]`.
+
+    Raises
+    ------
+    CalibrationError
+        When the floor holds a drain conductance.
     """
     floor = options.floor
     if options.band_depth > 0.0:  # the band divides the floor as it divides the conductance
@@ -662,6 +1004,27 @@ def check_the_exits(
     The streams tell the ratio of K to the recharge, as long as the conductance of the exits
     follows K. With a fixed one the search still ends on a number, which means nothing. When
     another parameter moves, the result depends on the conductance, so this is only said.
+
+    Parameters
+    ----------
+    targets : Mapping[str, TargetOptions]
+        Target name -> its options. Set in `pipeline.calibrate._check_every_phase` or
+        `pipeline.trial.prepare_case`.
+    keys : Collection[str]
+        Dotted keys of the parameters of the search. Set in `pipeline.calibrate._check_every_phase`
+        or `pipeline.trial.prepare_case`.
+    model : BaseModel
+        The `[model]` table of the project.
+
+    Returns
+    -------
+    list[str]
+        Sentences to warn with, empty when nothing is to be said.
+
+    Raises
+    ------
+    CalibrationError
+        When the search moves K and an exit keeps a fixed conductance.
     """
     names = [name for name, target in targets.items() if isinstance(target, NetworkTarget)]
     exit_ = fixed_exit(model) if names else None
@@ -685,7 +1048,23 @@ def check_the_exits(
 
 @dataclass(frozen=True)
 class ReadyNetwork:
-    """A network target on the mesh of the project."""
+    """A network target on the mesh of the project.
+
+    Parameters
+    ----------
+    options : NetworkTarget
+        Options of the target, from `[calibration.targets]`.
+    prepared : Any
+        Mapped streams on the mesh, from `runs.network.prepare_network`.
+    accuracy : float
+        Accuracy of the distance, in m.
+    needs : frozenset[str], optional
+        Fields the score reads.
+    solves : bool, optional
+        True when a trial needs the solver.
+    size : int, optional
+        Number of observations.
+    """
 
     options: NetworkTarget
     prepared: Any  # runs.network.PreparedNetwork
@@ -700,11 +1079,31 @@ class ReadyNetwork:
         return self.prepared.verdict
 
     def table(self) -> Any:
-        """The one number to reach: a gap of zero."""
+        """The one number to reach: a gap of zero.
+
+        Returns
+        -------
+        Any
+            One row with the gap to reach, zero.
+        """
         return _one_number("network", 0.0)
 
 
 def _one_number(station: str, value: float) -> Any:
+    """Build the table of a target that has one number to reach.
+
+    Parameters
+    ----------
+    station : str
+        Name written in the column `station`.
+    value : float
+        Value written in the column `observed`.
+
+    Returns
+    -------
+    Any
+        One-row DataFrame with `station`, `time` (NaT) and `observed`.
+    """
     import pandas as pd
 
     undated = np.array(["NaT"], dtype="datetime64[ns]")
@@ -712,7 +1111,27 @@ def _one_number(station: str, value: float) -> Any:
 
 
 def prepare_network_target(name: str, options: NetworkTarget, scene: Scene) -> ReadyNetwork:
-    """Draw the mapped streams on the mesh and keep the ground they are compared on."""
+    """Draw the mapped streams on the mesh and keep the ground they are compared on.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    options : NetworkTarget
+        Options of the target, from `[calibration.targets]`.
+    scene : Scene
+        Model, site, records and days of the phase.
+
+    Returns
+    -------
+    ReadyNetwork
+        The target, ready to score.
+
+    Raises
+    ------
+    CalibrationError
+        When no mapped streams are loaded.
+    """
     from hydromodpy.data.hydrography import permanent_reaches
 
     source, _, part = options.observed.removeprefix("data.").partition(".")
@@ -738,6 +1157,20 @@ def score_network_target(ready: ReadyNetwork, model: Model, outputs: Outputs) ->
     """Compare the streams of a trial with the mapped ones.
 
     A cell seeps above a share of the mean recharge, so the threshold is the one of this trial.
+
+    Parameters
+    ----------
+    ready : ReadyNetwork
+        Network target, from `calibration.targets.prepare_network_target`.
+    model : Model
+        Model of the trial.
+    outputs : Outputs
+        What the run of the trial gave, from `runs.score.outputs_of_store`.
+
+    Returns
+    -------
+    Misfit
+        The misfit on this target.
     """
     prepared = under_recharge(ready.prepared, model)
     bounds = None
@@ -829,7 +1262,27 @@ class BalanceTarget(TargetOptions):
 
 @dataclass(frozen=True)
 class ReadyBalance:
-    """The gauged discharge on the periods of the whole years it covers."""
+    """The gauged discharge on the periods of the whole years it covers.
+
+    Parameters
+    ----------
+    options : BalanceTarget
+        Options of the target, from `[calibration.targets]`.
+    observed : Observed
+        Gauged discharge of each period in m3/s, NaN outside the years kept.
+    seconds : np.ndarray
+        Length of each period, in s.
+    area : float
+        Area of the delineated catchment, in m2.
+    accuracy : float
+        Standard error of the mean discharge, in m3/s.
+    needs : frozenset[str]
+        Fields the score reads.
+    solves : bool, optional
+        True when a trial needs the solver.
+    size : int, optional
+        Number of observations.
+    """
 
     options: BalanceTarget
     observed: Observed
@@ -841,7 +1294,13 @@ class ReadyBalance:
     size: int = 1
 
     def table(self) -> Any:
-        """The one number to reach: the mean discharge over the years kept."""
+        """The one number to reach: the mean discharge over the years kept.
+
+        Returns
+        -------
+        Any
+            One row with the mean discharge over the years kept.
+        """
         kept = np.isfinite(self.observed.values)
         mean = np.average(self.observed.values[kept], weights=self.seconds[kept])
         return _one_number("catchment", float(mean))
@@ -851,6 +1310,25 @@ def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBal
     """Keep the calendar years a gauge covers.
 
     A steady period is left out: it is solved under the mean of all periods, not under its own.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    options : BalanceTarget
+        Options of the target, from `[calibration.targets]`.
+    scene : Scene
+        Model, site, records and days of the phase.
+
+    Returns
+    -------
+    ReadyBalance
+        The target, ready to score.
+
+    Raises
+    ------
+    CalibrationError
+        When there is not one gauge, no dated transient run or no covered year.
     """
     as_series = SeriesTarget(observed=options.observed, metric="rmse", stations=options.stations)
     records = _records(name, as_series, "discharge", scene)
@@ -907,6 +1385,22 @@ def _gauged_days(series: Any, month_step: float, year_step: float) -> np.ndarray
 
     A value stands for the usual step of its record, and for its calendar month or year when the
     step is that long (`month_step` and `year_step` days).
+
+    Parameters
+    ----------
+    series : Any
+        Dated discharge series of the gauge. From `calibration.targets._si_series`.
+    month_step : float
+        Step in days from which a value stands for its calendar month. From
+        `BalanceTarget.month_step`.
+    year_step : float
+        Step in days from which a value stands for its calendar year. From
+        `BalanceTarget.year_step`.
+
+    Returns
+    -------
+    np.ndarray
+        Days the record holds a value for, datetime64.
     """
     import pandas as pd
 
@@ -927,7 +1421,22 @@ def _gauged_days(series: Any, month_step: float, year_step: float) -> np.ndarray
 
 
 def score_balance(ready: ReadyBalance, model: Model, outputs: Outputs | None) -> Misfit:
-    """The mean of recharge and runoff over the years kept, minus the one of the gauge."""
+    """The mean of recharge and runoff over the years kept, minus the one of the gauge.
+
+    Parameters
+    ----------
+    ready : ReadyBalance
+        Balance target, from `calibration.targets.prepare_balance`.
+    model : Model
+        Model of the trial.
+    outputs : Outputs | None
+        Not used, the balance needs no solve.
+
+    Returns
+    -------
+    Misfit
+        The misfit on this target.
+    """
     inside = catchment_cells(model.descent)
     if inside is None:
         inside = (np.asarray(model.column.idomain) > 0).any(axis=0)
@@ -956,6 +1465,19 @@ class Kind:
     What `prepare` gives holds `options`, `accuracy` (SI), `needs` (the fields the score reads),
     `solves`, `size` and `table()`. It may hold `known_accuracy`, False when nobody measured it, and
     `doubts`, sentences on what is wrong with the measurements.
+
+    Parameters
+    ----------
+    Options : type[TargetOptions]
+        Options class of the kind.
+    prepare : Callable[[str, Any, Scene], Any]
+        Gets a target ready from its name, its options and the scene.
+    score : Callable[[Any, Model, Any], Misfit]
+        Scores what is ready from the Model and what it gave.
+    has_unit : Callable[[str], bool]
+        Given a metric, whether the cost is in the unit of the record.
+    signed : Callable[[str], bool], optional
+        Given a metric, whether the misfit is one signed number.
     """
 
     Options: type[TargetOptions]
@@ -988,7 +1510,19 @@ KINDS = with_plugins("calibration.evaluator", KINDS)
 
 
 def kind_of(table: Any) -> str:
-    """The kind of a target table: the one it writes, else the one its other keys imply."""
+    """The kind of a target table: the one it writes, else the one its other keys imply.
+
+    Parameters
+    ----------
+    table : Any
+        Target table of `[calibration.targets]`. Set in
+        `calibration.options.CalibrationOptions._the_kind_of_each`.
+
+    Returns
+    -------
+    str
+        Name of the kind.
+    """
     if not isinstance(table, Mapping):
         return "series"
     if "kind" in table:
@@ -1000,7 +1534,17 @@ def kind_of(table: Any) -> str:
 
 @dataclass(frozen=True)
 class Ready:
-    """The targets of a phase, ready to score its trials."""
+    """The targets of a phase, ready to score its trials.
+
+    Parameters
+    ----------
+    targets : dict[str, Any]
+        Target name -> what its kind got ready.
+    weights : dict[str, float]
+        Target name -> share of the cost, their sum is one.
+    scales : dict[str, float]
+        Target name -> what its cost is divided by.
+    """
 
     targets: dict[str, Any]  # name -> what its kind got ready
     weights: dict[str, float]  # shares of the cost, their sum is one
@@ -1023,7 +1567,18 @@ class Ready:
 
 
 def is_signed(options: TargetOptions) -> bool:
-    """Whether the misfit of a target has a sign."""
+    """Whether the misfit of a target has a sign.
+
+    Parameters
+    ----------
+    options : TargetOptions
+        Options of a target. From `Ready.targets` or set in `calibration.targets.Ready.signed`.
+
+    Returns
+    -------
+    bool
+        True when the misfit is signed.
+    """
     return KINDS[options.kind].signed(options.metric)
 
 
@@ -1037,6 +1592,23 @@ def prepare(
 
     The days of a target are the ones of the phase, else its own, else the ones of the scene.
     `phase` holds the days compared and the days scored beside.
+
+    Parameters
+    ----------
+    targets : Mapping[str, TargetOptions]
+        Target name -> its options, from `[calibration.targets]`.
+    weights : Mapping[str, float]
+        Target name -> weight. Set in `pipeline.trial.prepare_case`.
+    scene : Scene
+        Model, site, records and default days of the phase. Set in `pipeline.trial.prepare_case`.
+    phase : tuple[tuple | None, tuple | None], optional
+        Days compared and days scored beside of the phase, None where it sets none. Set in
+        `pipeline.trial.prepare_case`.
+
+    Returns
+    -------
+    Ready
+        The targets of the phase, ready to score.
     """
     ready = {}
     for name, target in targets.items():
@@ -1056,7 +1628,22 @@ def prepare(
 
 
 def score(ready: Ready, model: Model, outputs: Outputs | None) -> Score:
-    """The score of a trial: the weighted mean of the costs of its targets."""
+    """The score of a trial: the weighted mean of the costs of its targets.
+
+    Parameters
+    ----------
+    ready : Ready
+        Targets of the phase, from `calibration.targets.prepare`.
+    model : Model
+        Model of the trial. From `Prepared.model`.
+    outputs : Outputs | None
+        What the run of the trial gave, from `runs.score.outputs_of_store`, None without a solve.
+
+    Returns
+    -------
+    Score
+        The score of the trial.
+    """
     misfits = {
         name: KINDS[one.options.kind].score(one, model, outputs)
         for name, one in ready.targets.items()
@@ -1090,10 +1677,43 @@ def score_rows(ready: Ready, parts: Mapping[str, float], sizes: Mapping[str, int
 
     A target has one row for the days it was fitted on, one per station when it has several, and
     one for its `check_period`. The value is the metric itself, an NSE of 0.8 and not its cost.
+
+    Parameters
+    ----------
+    ready : Ready
+        Targets of the phase, from `calibration.targets.prepare`.
+    parts : Mapping[str, float]
+        Name of each part -> its cost. From `Score.parts`.
+    sizes : Mapping[str, int]
+        Name of each part -> number of observations the model gave a value for. From `Score.sizes`.
+
+    Returns
+    -------
+    Any
+        DataFrame with one row per scored part.
     """
     import pandas as pd
 
     def row(name: str, part: str, station: str, days: tuple | None) -> dict:
+        """Build one row of the table `metrics`.
+
+        Parameters
+        ----------
+        name : str
+            Name of the target. Set in `calibration.targets.score_rows`.
+        part : str
+            Key of the part in `parts`. Set in `calibration.targets.score_rows`.
+        station : str
+            Station of the row.
+        days : tuple | None
+            First and last day scored, None when the row has no window. Set in
+            `calibration.targets.score_rows`.
+
+        Returns
+        -------
+        dict
+            Row of the table.
+        """
         target = ready.targets[name]
         metric, cost = target.options.metric, parts[part]
         checked = part == f"{name}.check"

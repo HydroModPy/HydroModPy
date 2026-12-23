@@ -35,6 +35,20 @@ def overview(project: ProjectBase, call: CallArg = None, folder: Folder = None) 
     `folder` overrides the destination. The figures are the maps, the records of each
     variable, the climatic summary and the card of the catchment, each drawn only when
     its data loaded. A refused source is reported on the page, it does not stop it.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project whose site and data are drawn.
+    call : CallArg, optional
+        What the run may touch: hosts, roots and the data cache.
+    folder : Folder, optional
+        Destination folder, else `<root>/overview/<site name>/`.
+
+    Returns
+    -------
+    Path
+        Folder of the overview.
     """
     from hydromodpy.figures import site as figures
     from hydromodpy.figures.page import write_page
@@ -67,8 +81,24 @@ def overview(project: ProjectBase, call: CallArg = None, folder: Folder = None) 
 
 
 def _prepared(project: ProjectBase, call: Call) -> tuple[Prepared, dict[str, str]]:
-    """Prepare the project up to its data, and when a source is refused, load each variable of
-    [data] on its own so the overview keeps what loaded, with the refusal per variable."""
+    """Prepare a project up to its data, keeping what loaded.
+
+    When a source is refused, each variable of `[data]` is loaded on its own, with its refusal.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to prepare.
+    call : Call
+        What the run may touch. Set in `pipeline.overview.overview`.
+
+    Returns
+    -------
+    prepared : Prepared
+        Site and loaded data.
+    refused : dict[str, str]
+        One refusal line per variable that did not load.
+    """
     try:
         return prepare(project, call, until="data"), {}
     except HmpError as error:
@@ -100,8 +130,23 @@ def _prepared(project: ProjectBase, call: Call) -> tuple[Prepared, dict[str, str
 
 
 def _only(project: ProjectBase, keep: set[str]) -> ProjectBase:
-    """A copy of the project whose [data] declares only `keep`, without the closure and the
-    gauge check, so one refused source does not refuse the others."""
+    """Copy a project with only some variables in `[data]`.
+
+    The copy has no closure, and no gauge check without discharge, so one refused source does not
+    refuse the others.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to copy.
+    keep : set[str]
+        Kinds of `[data]` to keep. Set in `pipeline.overview._prepared`.
+
+    Returns
+    -------
+    ProjectBase
+        The copy.
+    """
     data = project.data.model_copy(
         update={
             name: (getattr(project.data, name) if name in keep else None)
@@ -115,7 +160,20 @@ def _only(project: ProjectBase, keep: set[str]) -> ProjectBase:
 
 
 def _is_formula_only(project: ProjectBase, kind: str) -> bool:
-    """Whether a [data] section computes its variable from another one and has no source."""
+    """Whether a [data] section computes its variable from another one and has no source.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to read.
+    kind : str
+        Kind of `[data]`. Set in `pipeline.overview._prepared`.
+
+    Returns
+    -------
+    bool
+        True when the section has a formula and no source.
+    """
     section = getattr(project.data, kind, None)
     return (
         section is not None
@@ -125,12 +183,40 @@ def _is_formula_only(project: ProjectBase, kind: str) -> bool:
 
 
 def _one_line(error: HmpError) -> str:
-    """A refusal on one line, whatever the line breaks of its message."""
+    """A refusal on one line, whatever the line breaks of its message.
+
+    Parameters
+    ----------
+    error : HmpError
+        Refusal to write.
+
+    Returns
+    -------
+    str
+        Message on one line.
+    """
     return " ".join(str(error).split())
 
 
 def _asked(site, data, figures, asked_as) -> list[tuple[str, Callable[[], object]]]:
-    """The figures of the overview, each with the call that draws it as `[figures]` asks."""
+    """The figures of the overview, each with the call that draws it as `[figures]` asks.
+
+    Parameters
+    ----------
+    site : Site
+        Site to draw. From `pipeline.overview._prepared`.
+    data : dict
+        Data loaded by kind. From `pipeline.overview._prepared`.
+    figures : module
+        Module of the site figures, `figures.site`.
+    asked_as : FiguresOptions
+        Style and overview options, from `[figures]`.
+
+    Returns
+    -------
+    list[tuple[str, Callable[[], object]]]
+        Name of each figure and the call that draws it.
+    """
     style = asked_as.style
     on = {"style": style, "options": asked_as.overview}
     asked = [

@@ -48,6 +48,16 @@ class _Process:
     """One process, and the connection to it."""
 
     def __init__(self, folder: Path, opening: Callable[[Path], Any]) -> None:
+        """Start a process and send it what opens its bench.
+
+        Parameters
+        ----------
+        folder : Path
+            Folder where the solvers of the process write, deleted with it.
+        opening : Callable[[Path], Any]
+            Function that opens the bench from a folder, such as a partial of
+            `pipeline.trial.open_bench`.
+        """
         self.folder = folder  # where its solvers write, deleted with it
         self.near: Any = None  # what its last call was about
         self.words = folder.with_suffix(".txt")  # what it prints: the terminal is for the display
@@ -69,7 +79,23 @@ class _Process:
         self.link.send_bytes(pickle.dumps(opening))
 
     def _answered(self, door: Listener) -> Connection:
-        """The connection the process opens, refused when it dies before."""
+        """The connection the process opens, refused when it dies before.
+
+        Parameters
+        ----------
+        door : Listener
+            Listener the process connects to. Set in `calibration.workers._Process.__init__`.
+
+        Returns
+        -------
+        Connection
+            Connection to the process.
+
+        Raises
+        ------
+        CalibrationError
+            When the process dies or does not answer within `START_LIMIT_S`.
+        """
         opened: list[Connection] = []
         waiting = threading.Thread(target=lambda: opened.append(door.accept()), daemon=True)
         waiting.start()
@@ -93,6 +119,18 @@ class Workers:
     """`n` processes, each with its bench."""
 
     def __init__(self, n: int, call: Call, opening: Callable[[Path], Any]) -> None:
+        """Set up the workers, without starting a process.
+
+        Parameters
+        ----------
+        n : int
+            Number of processes, 1 to work in this process.
+        call : Call
+            Call of the run, whose root holds the work folders and whose stop flag is read.
+        opening : Callable[[Path], Any]
+            Function that opens the bench from a folder, such as a partial of
+            `pipeline.trial.open_bench`.
+        """
         self.n, self.stops, self.opening = n, call, opening
         self.root = Path(call.root) / ".hmp" / "work" / f"trials-{secrets.token_hex(4)}"
         self._here: Any = None  # the bench of this process, for a single worker
@@ -104,6 +142,13 @@ class Workers:
         self._moved = threading.Condition()
 
     def __enter__(self) -> Workers:
+        """Enter the context of the workers.
+
+        Returns
+        -------
+        Workers
+            The workers themselves.
+        """
         return self
 
     def give_up(self) -> None:
@@ -111,12 +156,25 @@ class Workers:
         self._over.set()
 
     def _go_on(self) -> None:
-        """Raise when the user asked to stop, or when the session gave up."""
+        """Raise when the user asked to stop, or when the session gave up.
+
+        Raises
+        ------
+        StopRequested
+            When the stop flag is set or the session gave up.
+        """
         check_stop(self.stops)
         if self._over.is_set():
             raise StopRequested("the session ended while this trial ran")
 
     def __exit__(self, *_: object) -> None:
+        """Kill every process and delete the work folder.
+
+        Parameters
+        ----------
+        *_ : object
+            Exception details of the context, unused.
+        """
         self.give_up()
         with self._moved:
             processes, self._alive, self._free = self._alive, [], []
@@ -136,6 +194,23 @@ class Workers:
 
         `near` says what the call is about: the free process that saw it last is taken first. Past
         `limit_s` the process is killed. In this process, the function bounds itself.
+
+        Parameters
+        ----------
+        function : Callable[..., Any]
+            Function to call with the bench as its first argument.
+        *args : Any
+            Further arguments of the function.
+        near : Any, optional
+            What the call is about. The free process that saw it last is taken first.
+        limit_s : float | None, optional
+            Time limit in s past which the process is killed, None for no limit. With one worker,
+            the function bounds itself.
+
+        Returns
+        -------
+        Any
+            What the function returns.
         """
         self._go_on()
         if self.n == 1:
@@ -149,7 +224,20 @@ class Workers:
             self._released(process)
 
     def each(self, function: Callable[..., Any], *args: Any) -> list[Any]:
-        """`function(bench, *args)` in every process that was started, once its call is over."""
+        """`function(bench, *args)` in every process that was started, once its call is over.
+
+        Parameters
+        ----------
+        function : Callable[..., Any]
+            Function to call with the bench as its first argument.
+        *args : Any
+            Further arguments of the function.
+
+        Returns
+        -------
+        list[Any]
+            One answer per process that is still alive.
+        """
         if self.n == 1:
             return [function(self._bench_here(), *args)]
         answers = []
@@ -164,7 +252,18 @@ class Workers:
         return answers
 
     def _reserved(self, process: _Process) -> bool:
-        """Wait until a process is free and take it. False when it died in between."""
+        """Wait until a process is free and take it. False when it died in between.
+
+        Parameters
+        ----------
+        process : _Process
+            Process to take, from `calibration.workers.Workers._start`.
+
+        Returns
+        -------
+        bool
+            True once the process is taken, False when it died in between.
+        """
         with self._moved:
             while process in self._alive and process not in self._free:
                 self._moved.wait(LOOK_S)
@@ -176,6 +275,14 @@ class Workers:
             return True
 
     def _released(self, process: _Process | None) -> None:
+        """Give a process back to the free ones.
+
+        Parameters
+        ----------
+        process : _Process | None
+            Process taken for a call, None when none could be started. Set in
+            `calibration.workers.Workers.call` or `calibration.workers.Workers.each`.
+        """
         with self._moved:
             self._busy -= 1
             if process is not None and process in self._alive:
@@ -183,12 +290,30 @@ class Workers:
             self._moved.notify_all()
 
     def _bench_here(self) -> Any:
+        """Open the bench of this process once and give it.
+
+        Returns
+        -------
+        Any
+            Bench of this process, for a single worker.
+        """
         if self._here is None:
             self._here = self.opening(self.root / "0")
         return self._here
 
     def _taken(self, near: Any) -> _Process | None:
-        """A free process, or None when one may be started. It waits for the others."""
+        """A free process, or None when one may be started. It waits for the others.
+
+        Parameters
+        ----------
+        near : Any
+            What the call is about.
+
+        Returns
+        -------
+        _Process | None
+            A free process, or None when a new one may be started.
+        """
         with self._moved:
             while self._busy >= self.n:
                 self._moved.wait(LOOK_S)
@@ -206,6 +331,13 @@ class Workers:
             return self._free.pop(0)
 
     def _start(self) -> _Process:
+        """Start one more process and wait until its bench is open.
+
+        Returns
+        -------
+        _Process
+            The new process.
+        """
         with self._moved:
             self._started += 1
             folder = self.root / str(self._started)
@@ -219,6 +351,13 @@ class Workers:
         return process
 
     def _drop(self, process: _Process) -> None:
+        """Forget a process and kill it.
+
+        Parameters
+        ----------
+        process : _Process
+            Process to remove.
+        """
         with self._moved:
             if process in self._alive:
                 self._alive.remove(process)
@@ -231,7 +370,29 @@ class Workers:
         args: tuple,
         limit_s: float | None = None,
     ) -> Any:
-        """Send a call and wait for its answer, within the time limit and the stop flag."""
+        """Send a call and wait for its answer, within the time limit and the stop flag.
+
+        Parameters
+        ----------
+        process : _Process
+            Process that receives the call.
+        function : Callable[..., Any]
+            Function the process calls with its bench first.
+        args : tuple
+            Further arguments of the function.
+        limit_s : float | None, optional
+            Time limit in s, None for no limit.
+
+        Returns
+        -------
+        Any
+            What the function returns.
+
+        Raises
+        ------
+        CalibrationError
+            When the process dies or the call takes longer than `limit_s`.
+        """
         started = time.monotonic()
         try:
             process.link.send_bytes(pickle.dumps((function, args)))
@@ -261,11 +422,23 @@ class Workers:
 
 
 def _nothing(bench: Any) -> None:
-    """The first call of a process, answered once its bench is open."""
+    """The first call of a process, answered once its bench is open.
+
+    Parameters
+    ----------
+    bench : Any
+        Bench of the process, unused.
+    """
 
 
 def _watch(parent: Any) -> None:
-    """End this process, with the solver it runs, when the one that started it is gone."""
+    """End this process, with the solver it runs, when the one that started it is gone.
+
+    Parameters
+    ----------
+    parent : Any
+        Stream from the parent process, whose end means that it is gone.
+    """
     parent.read()
     kill_process_tree(os.getpid())
 
@@ -290,7 +463,18 @@ def main() -> None:
 
 
 def _portable(error: Exception) -> Exception:
-    """The error as it can cross to the parent: some do not pickle, or lose their message."""
+    """The error as it can cross to the parent: some do not pickle, or lose their message.
+
+    Parameters
+    ----------
+    error : Exception
+        Error raised in the process.
+
+    Returns
+    -------
+    Exception
+        The same error, or a `CalibrationError` with its text when it does not pickle.
+    """
     if not isinstance(error, HmpError):
         error.add_note(where_from(error))
     try:

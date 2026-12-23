@@ -50,6 +50,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- Every function and dataclass of the package has a NumPy docstring: what each argument is, its unit, the meaning of None and where its value comes from. The Python API page shows them.
 - `[site] terrain_engine` has one built-in value, `"numpy_d8"`, now the default. It does all the steps the Whitebox engine did, `breach` and `capped_breach` included, with the same results. `numba` is a new dependency: it compiles the terrain loops at the first run, about ten seconds, once per installation. The code comes in part from the MIT-licensed WhiteboxTools, see `NOTICE`.
 - `hmp run`, `calibrate` and `campaign` show the logo, one line per step with its time, and a bar for the periods, the trials, the catchments and the downloads. `-v` prints every line of the log and `-q` the errors only. `hmp.run(project, show=True)` draws the same from a script. The display goes to the standard error, and a pipe gets plain lines.
 - Every run writes `logs/run.log`, and every calibration `sessions/<name>/logs/run.log`: the steps with their dates, the warnings, the error and the last lines of the solver. There is no project log and no `HMP_NO_PROGRESS` any more.

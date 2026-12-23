@@ -60,7 +60,21 @@ CATCHMENT = "catchment"
 
 @dataclass(frozen=True)
 class Outputs:
-    """What a score reads of a run, from its folder or from a solve that was not recorded."""
+    """What a score reads of a run, from its folder or from a solve that was not recorded.
+
+    Parameters
+    ----------
+    name : str
+        Name of the run or of the trial, quoted in errors.
+    starts : np.ndarray | None
+        Start of each saved step, datetime64[s] (time,), None for a run without dates.
+    ends : np.ndarray | None
+        End of each saved step, datetime64[s] (time,), None for a run without dates.
+    field : Callable[[str], np.ndarray]
+        Function that gives a field of `FIELDS`, time first.
+    table : Callable[[str], pd.DataFrame]
+        Function that gives a table by name.
+    """
 
     name: str
     starts: np.ndarray | None  # datetime64[s] (time,), None for a run without dates
@@ -69,7 +83,25 @@ class Outputs:
     table: Callable[[str], pd.DataFrame]
 
     def series(self, station: str, variable: str) -> np.ndarray:
-        """A series the solver gives at a station: the catchment, a lake, a reach."""
+        """A series the solver gives at a station: the catchment, a lake, a reach.
+
+        Parameters
+        ----------
+        station : str
+            Station of the table `timeseries`: the catchment, a lake or a reach.
+        variable : str
+            Variable of the series.
+
+        Returns
+        -------
+        np.ndarray
+            Values ordered by timestep.
+
+        Raises
+        ------
+        NotFoundError
+            When the station has no such variable.
+        """
         frame = self.table("timeseries")
         rows = frame[(frame["station_id"] == station) & (frame["variable"] == variable)]
         if rows.empty:
@@ -83,7 +115,18 @@ class Outputs:
 
 
 def outputs_of_run(run: Run) -> Outputs:
-    """What a score reads of a run folder."""
+    """What a score reads of a run folder.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder to read.
+
+    Returns
+    -------
+    Outputs
+        What a score reads of the run.
+    """
     data = run.dataset()
     bounds = np.asarray(data["time_bounds"].values) if "time_bounds" in data else None
     dated = bounds is not None and bool(data.attrs.get("dated", True))
@@ -92,9 +135,34 @@ def outputs_of_run(run: Run) -> Outputs:
 
 
 def outputs_of_store(store: MemoryStore, name: str = "the trial") -> Outputs:
-    """What a score reads of a solve handed to a `MemoryStore`."""
+    """What a score reads of a solve handed to a `MemoryStore`.
+
+    Parameters
+    ----------
+    store : MemoryStore
+        Store that received a solve. Set in `pipeline.trial.play_trial`.
+    name : str, optional
+        Name quoted in errors.
+
+    Returns
+    -------
+    Outputs
+        What a score reads of the solve.
+    """
 
     def field(wanted: str) -> np.ndarray:
+        """Give one field of the store by name.
+
+        Parameters
+        ----------
+        wanted : str
+            Name of a field. `groundwater_release` is computed from the release terms.
+
+        Returns
+        -------
+        np.ndarray
+            Values of the field.
+        """
         if wanted == "groundwater_release":
             return release_per_cell(
                 {t: store.fields[t] for t in RELEASE_TERMS if t in store.fields}
@@ -110,7 +178,23 @@ def outputs_of_store(store: MemoryStore, name: str = "the trial") -> Outputs:
 
 @dataclass(frozen=True)
 class Place:
-    """Where a series is read. One of the four is given."""
+    """Where a series is read. One of the four is given.
+
+    Parameters
+    ----------
+    name : str
+        Name of the place.
+    station : str | None, optional
+        Station of the table `timeseries`: the catchment, `lake:<id>` or a reach.
+    cell : tuple[int, int] | None, optional
+        Layer and face of one cell.
+    cells : np.ndarray | None, optional
+        Mask (layer, face) of the cells whose flow is summed.
+    upstream : np.ndarray | None, optional
+        Mask (face,) of the cells that drain to a gauge.
+    area_share : float, optional
+        Area of these cells over the area of the catchment.
+    """
 
     name: str
     station: str | None = None  # of the table `timeseries`: the catchment, lake:<id>, a reach
@@ -121,7 +205,23 @@ class Place:
 
 
 def simulated(outputs: Outputs, variable: str, place: Place) -> np.ndarray:
-    """The series of a variable at a place, one value per saved step."""
+    """The series of a variable at a place, one value per saved step.
+
+    Parameters
+    ----------
+    outputs : Outputs
+        Outputs of the run, from `runs.score.outputs_of_run` or `runs.score.outputs_of_store`.
+    variable : str
+        Variable to read.
+    place : Place
+        Where the series is read. From `runs.score.place_of` or set in
+        `calibration.targets.score_series`.
+
+    Returns
+    -------
+    np.ndarray
+        One value per saved step.
+    """
     if place.station is not None:
         return outputs.series(place.station, variable)
     if variable == "discharge" and place.upstream is not None:
@@ -138,7 +238,18 @@ def simulated(outputs: Outputs, variable: str, place: Place) -> np.ndarray:
 
 
 def _drained(outputs: Outputs) -> np.ndarray:
-    """The water of the aquifer in the discharge of the catchment, (time,). The rest is runoff."""
+    """The water of the aquifer in the discharge of the catchment, (time,). The rest is runoff.
+
+    Parameters
+    ----------
+    outputs : Outputs
+        Outputs of the run.
+
+    Returns
+    -------
+    np.ndarray
+        Aquifer water in the discharge of the catchment, (time,).
+    """
     budgets = outputs.table("budgets")
     zone = CATCHMENT if CATCHMENT in set(budgets["zone_id"]) else "domain"
     rows = budgets[(budgets["zone_id"] == zone) & budgets["term"].isin(SURFACE_TERMS)]
@@ -147,7 +258,23 @@ def _drained(outputs: Outputs) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Ground:
-    """The mesh a place is looked for on, from a Model or from a run."""
+    """The mesh a place is looked for on, from a Model or from a run.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run.
+    active : np.ndarray
+        Mask (layer, face) of the active cells.
+    receiver : np.ndarray | None
+        Cell each one drains to, -1 at an outlet, None without a descent.
+    surface : np.ndarray | None
+        Ground the water runs down, in m, None without a descent.
+    catchment : np.ndarray | None
+        Mask (face,) of the catchment, None when it is the whole domain.
+    routed : bool, optional
+        True when streams or lakes carry the water, not the ground alone.
+    """
 
     grid: Grid
     active: np.ndarray  # (layer, face)
@@ -158,7 +285,18 @@ class Ground:
 
 
 def ground_of_model(model: Model) -> Ground:
-    """The mesh of a Model."""
+    """The mesh of a Model.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run. From `Scene.model`.
+
+    Returns
+    -------
+    Ground
+        Mesh a place is looked for on.
+    """
     descent = model.descent
     return Ground(
         model.grid,
@@ -171,7 +309,18 @@ def ground_of_model(model: Model) -> Ground:
 
 
 def ground_of_run(run: Run) -> Ground:
-    """The mesh of a run folder."""
+    """The mesh of a run folder.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder to read.
+
+    Returns
+    -------
+    Ground
+        Mesh a place is looked for on.
+    """
     data = run.dataset()
     descends = "descent_receiver" in data
     return Ground(
@@ -185,14 +334,46 @@ def ground_of_run(run: Run) -> Ground:
 
 
 def catchment_of(data: Any) -> np.ndarray | None:
-    """The cells that drain to the outlet of a run, None when it has no delineated catchment."""
+    """The cells that drain to the outlet of a run, None when it has no delineated catchment.
+
+    Parameters
+    ----------
+    data : Any
+        Dataset of the run. From `Run.dataset`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Boolean mask of the cells that drain to the outlet, None without a delineated catchment.
+    """
     if "descent_basin" not in data or data["descent_basin"].attrs["basin_rule"] == "largest_basin":
         return None
     return np.asarray(data["descent_basin"].values, dtype=bool)
 
 
 def _face_at(ground: Ground, name: str, at: tuple[float, float]) -> int:
-    """The face that holds a point, refused outside the mesh."""
+    """The face that holds a point, refused outside the mesh.
+
+    Parameters
+    ----------
+    ground : Ground
+        Mesh a point is looked for on. From `runs.score.ground_of_model` or
+        `runs.score.ground_of_run`.
+    name : str
+        Name of the station, quoted in the error.
+    at : tuple[float, float]
+        Point (x, y) in the CRS of the mesh.
+
+    Returns
+    -------
+    int
+        Index of the face that holds the point.
+
+    Raises
+    ------
+    ResultsError
+        When the point is outside the active mesh.
+    """
     face = int(locate(ground.grid, np.array([at], dtype=float))[0])
     if face < 0 or not ground.active[:, face].any():
         raise ResultsError(
@@ -206,7 +387,25 @@ def _face_at(ground: Ground, name: str, at: tuple[float, float]) -> int:
 def cell_place(
     ground: Ground, name: str, at: tuple[float, float], layer: int | None = None
 ) -> Place:
-    """The cell under a point, in a layer or in the first active one."""
+    """The cell under a point, in a layer or in the first active one.
+
+    Parameters
+    ----------
+    ground : Ground
+        Mesh a place is looked for on. From `runs.score.ground_of_model` or
+        `runs.score.ground_of_run`.
+    name : str
+        Name of the station.
+    at : tuple[float, float]
+        Point (x, y) of the station.
+    layer : int | None, optional
+        Layer read, 0 at the top, None for the first active one. From `SeriesTarget.layer`.
+
+    Returns
+    -------
+    Place
+        Place of that cell.
+    """
     face = _face_at(ground, name, at)
     first = int(np.argmax(ground.active[:, face]))
     return Place(name, cell=(first if layer is None else layer, face))
@@ -219,6 +418,29 @@ def gauge_place(
 
     The gauge is moved to the cell that drains most within `snap` metres, one cell width when it is
     not given: coordinates of a gauge fall on the bank, whose cell drains next to nothing.
+
+    Parameters
+    ----------
+    ground : Ground
+        Mesh a place is looked for on. From `runs.score.ground_of_model` or
+        `runs.score.ground_of_run`.
+    name : str
+        Name of the gauge.
+    at : tuple[float, float]
+        Point (x, y) of the gauge.
+    snap : float | None, optional
+        Distance in m within which the gauge moves to the cell that drains most, None for one cell
+        width.
+
+    Returns
+    -------
+    Place
+        Place of the cells that drain to the gauge.
+
+    Raises
+    ------
+    ResultsError
+        When the run does not follow the water on the ground, or the point is outside the mesh.
     """
     if ground.receiver is None or ground.routed:
         raise ResultsError(
@@ -252,7 +474,19 @@ def gauge_place(
 
 @dataclass(frozen=True)
 class Pairs:
-    """What was simulated and what was measured, on the steps that hold both."""
+    """What was simulated and what was measured, on the steps that hold both.
+
+    Parameters
+    ----------
+    simulated : np.ndarray
+        Simulated values.
+    observed : np.ndarray
+        Observed values.
+    days : np.ndarray | None, optional
+        End of each step, in days since the first one kept, None without dates.
+    step_days : float | None, optional
+        Usual length of a step, in days, None without dates.
+    """
 
     simulated: np.ndarray
     observed: np.ndarray
@@ -277,6 +511,24 @@ def steps_in(
     A flow counts when its whole step is inside, a state when the end of its step is. A day
     left to None leaves that side of the period open. With `months`, numbers from 1 to 12, only
     the days of these months count, by the same rule.
+
+    Parameters
+    ----------
+    starts : np.ndarray
+        Start of each step, datetime64.
+    ends : np.ndarray
+        End of each step, datetime64.
+    how : Literal['mean', 'point']
+        "mean" for a flow, "point" for a state read at the end of the step.
+    period : Any
+        First and last day, both included, None on a side for an open one.
+    months : Sequence[int] | None, optional
+        Numbers 1 to 12 of the only months that count, None for all.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the steps inside.
     """
     inside = np.ones(ends.size, dtype=bool)
     if period is not None and period[0] is not None:
@@ -299,13 +551,34 @@ def steps_in(
 
 
 def how_of(variable: str) -> Literal["mean", "point"]:
-    """Whether a step carries the mean of a variable or its value at the end."""
+    """Whether a step carries the mean of a variable or its value at the end.
+
+    Parameters
+    ----------
+    variable : str
+        Name of a variable.
+
+    Returns
+    -------
+    Literal['mean', 'point']
+        "point" for a variable of `STATES`, else "mean".
+    """
     return "point" if variable in STATES else "mean"
 
 
 @dataclass(frozen=True)
 class Observed:
-    """A record on the steps of a run, computed once for the runs that share their time."""
+    """A record on the steps of a run, computed once for the runs that share their time.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Observations in SI, one per step, NaN where unknown or out of the period.
+    days : np.ndarray
+        Date of each value, in days.
+    step_days : float | None
+        Usual length of a step, in days, None without dates.
+    """
 
     values: np.ndarray  # SI, one per step, NaN where nothing is known or out of the period
     days: np.ndarray
@@ -317,7 +590,18 @@ class Observed:
         return int(np.isfinite(self.values).sum())
 
     def against(self, values: np.ndarray) -> Pairs:
-        """The pairs with a simulated series. A step the model gives no value for makes none."""
+        """The pairs with a simulated series. A step the model gives no value for makes none.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Simulated series, one value per step.
+
+        Returns
+        -------
+        Pairs
+            Pairs on the steps where both are finite.
+        """
         kept = np.isfinite(self.values) & np.isfinite(values)
         days = self.days[kept]
         return Pairs(
@@ -336,7 +620,33 @@ def observed_on(
     period: Any = None,
     months: Sequence[int] | None = None,
 ) -> Observed:
-    """A record in SI on the steps of a run, inside a period and, with `months`, in these months."""
+    """A record in SI on the steps of a run, inside a period and, with `months`, in these months.
+
+    Parameters
+    ----------
+    starts : np.ndarray | None
+        Start of each step, datetime64[s].
+    ends : np.ndarray | None
+        End of each step, datetime64[s], None for a run without dates.
+    variable : str
+        Variable the record observes.
+    record : pd.Series
+        Observations in SI indexed by date.
+    period : Any, optional
+        First and last day, both included, None for the whole record.
+    months : Sequence[int] | None, optional
+        Numbers 1 to 12 of the only months that count, None for all.
+
+    Returns
+    -------
+    Observed
+        Record on the steps of the run.
+
+    Raises
+    ------
+    ResultsError
+        When the run has no dates or no observation falls on its steps.
+    """
     if ends is None:
         raise ResultsError(
             f"the run has no dates, so a dated record of {variable} cannot be compared: give "
@@ -365,6 +675,21 @@ def refuse_metric(metric: str | Callable, variable: str, step_days: float | None
 
     The baseflow index filters blocks of five days of a daily discharge (Gustard et al. 1992), so on
     a head or on monthly means it would give a number without a meaning.
+
+    Parameters
+    ----------
+    metric : str | Callable
+        Name in `METRICS`, or a function of (sim, obs), which is never refused.
+    variable : str
+        Variable that is scored.
+    step_days : float | None
+        Usual step length of the run, in days, None without dates. From `runs.score.compared` or set
+        in `calibration.targets.prepare_series`.
+
+    Raises
+    ------
+    ResultsError
+        When the metric does not read this variable or needs a daily series.
     """
     row = METRICS.get(metric) if isinstance(metric, str) else None
     if row is None or row.network:
@@ -390,7 +715,28 @@ def score_pairs(
 ) -> float:
     """The score of the pairs: a metric of `METRICS` by its name, or a function of (sim, obs).
 
-    `numbers` reaches the metrics of `METRICS` that read one."""
+    `numbers` reaches the metrics of `METRICS` that read one.
+
+    Parameters
+    ----------
+    metric : str | Callable
+        Name in `METRICS`, or a function of (sim, obs).
+    pairs : Pairs
+        Simulated and observed values on common steps.
+    numbers : MetricNumbers, optional
+        Numbers the metrics of `METRICS` read beside the two series. From `SeriesTarget.scoring` or
+        set in `runs.run.Run.score`.
+
+    Returns
+    -------
+    float
+        Score, NaN when there is no pair.
+
+    Raises
+    ------
+    ResultsError
+        When the name is no metric of a series.
+    """
     if callable(metric):
         return float(metric(pairs.simulated, pairs.observed))
     if metric not in METRICS or METRICS[metric].network:
@@ -412,7 +758,27 @@ def score_pairs(
 
 
 def record_of(run: Run, variable: str, station: str | None) -> pd.Series:
-    """The record that observes a variable in the table `records` of a run, in SI."""
+    """The record that observes a variable in the table `records` of a run, in SI.
+
+    Parameters
+    ----------
+    run : Run
+        Run that keeps the records.
+    variable : str
+        Variable to observe.
+    station : str | None
+        Station identifier, None when only one station has it.
+
+    Returns
+    -------
+    pd.Series
+        Observations in SI indexed by date, named after the station.
+
+    Raises
+    ------
+    NotFoundError
+        When the run holds no record, or no single station matches.
+    """
     import pandas as pd
 
     kind = STATES.get(variable, variable)
@@ -442,7 +808,18 @@ UNIT_KINDS = {"head": "length", "thickness": "length", "flow": "discharge"}
 
 
 def unit_kind(variable: str) -> str:
-    """The kind of unit a variable is measured in, one of `units.UNITS`."""
+    """The kind of unit a variable is measured in, one of `units.UNITS`.
+
+    Parameters
+    ----------
+    variable : str
+        Name in `SERIES` or `FIELDS`.
+
+    Returns
+    -------
+    str
+        Kind of unit, a key of `units.UNITS`.
+    """
     quantity = SERIES[variable].quantity if variable in SERIES else FIELDS[variable].quantity
     return UNIT_KINDS.get(quantity, quantity)
 
@@ -461,6 +838,35 @@ def place_of(
 
     A discharge is the one of the catchment, unless the gauge is `inside` it. A head is read in the
     cell under the station, and a lake is a station named after it.
+
+    Parameters
+    ----------
+    ground : Ground
+        Mesh a place is looked for on. From `runs.score.ground_of_model` or
+        `runs.score.ground_of_run`.
+    variable : str
+        Variable that is read.
+    station : str | None
+        Station identifier, None for the catchment discharge.
+    at : tuple[float, float] | None
+        Point (x, y) of the station, None when unknown.
+    inside : bool, optional
+        Whether the discharge gauge lies inside the catchment.
+    snap : float | None, optional
+        Distance in m to move an inside gauge, None for one cell width.
+    layer : int | None, optional
+        Layer a head is read in, None for the first active one. From `SeriesTarget.layer`.
+
+    Returns
+    -------
+    Place
+        Place where the series is read.
+
+    Raises
+    ------
+    ResultsError
+        When the station has no coordinates or lies off the active mesh, or the run cannot follow
+        its discharge.
     """
     if variable == "discharge" and not inside:
         return Place(station or CATCHMENT, station=CATCHMENT)
@@ -483,7 +889,34 @@ def compared(
     snap: float | None = None,
     months: Sequence[int] | None = None,
 ) -> tuple[Observed, np.ndarray]:
-    """The measure of a variable and its simulated values on the steps of a run, see `Run.score`."""
+    """The measure of a variable and its simulated values on the steps of a run, see `Run.score`.
+
+    Parameters
+    ----------
+    run : Run
+        Run to compare.
+    variable : str
+        Variable that is compared.
+    station : str | None, optional
+        Station identifier, None when only one fits.
+    observed : pd.Series | None, optional
+        Observations in SI indexed by date, None for the record the run keeps.
+    period : Any, optional
+        First and last day, both included, None for the whole record.
+    at : tuple[float, float] | None, optional
+        Point (x, y) of the station, None for the position of the record.
+    snap : float | None, optional
+        Distance in m to move an inside gauge, None for one cell width.
+    months : Sequence[int] | None, optional
+        Numbers 1 to 12 of the only months that count, None for all.
+
+    Returns
+    -------
+    measured : Observed
+        Observations on the steps of the run.
+    values : np.ndarray
+        Simulated series, one value per step.
+    """
     outputs = outputs_of_run(run)
     inside = at is not None or snap is not None
     if observed is None:
@@ -512,7 +945,36 @@ def score_run(
     months: Sequence[int] | None = None,
     numbers: MetricNumbers = MetricNumbers(),
 ) -> float:
-    """The score of a run on one variable, see `Run.score`."""
+    """The score of a run on one variable, see `Run.score`.
+
+    Parameters
+    ----------
+    run : Run
+        Run to score.
+    variable : str, optional
+        Variable that is scored.
+    metric : str | Callable, optional
+        Name in `METRICS`, or a function of (sim, obs).
+    station : str | None, optional
+        Station identifier, None when only one fits.
+    observed : pd.Series | None, optional
+        Observations in SI indexed by date, None for the record the run keeps.
+    period : Any, optional
+        First and last day, both included, None for the whole record.
+    at : tuple[float, float] | None, optional
+        Point (x, y) of the station, None for the position of the record.
+    snap : float | None, optional
+        Distance in m to move an inside gauge, None for one cell width.
+    months : Sequence[int] | None, optional
+        Numbers 1 to 12 of the only months that count, None for all.
+    numbers : MetricNumbers, optional
+        Numbers the metrics read beside the two series. Set in `runs.run.Run.score`.
+
+    Returns
+    -------
+    float
+        Score of the run.
+    """
     measured, values = compared(run, variable, station, observed, period, at, snap, months)
     refuse_metric(metric, variable, measured.step_days)
     pairs = measured.against(values)
@@ -526,14 +988,43 @@ def score_run(
 
 
 def _stations(run: Run) -> list[str]:
-    """The stations of the simulated series of a run."""
+    """The stations of the simulated series of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `timeseries` is read.
+
+    Returns
+    -------
+    list[str]
+        Station names, empty without the table.
+    """
     if "timeseries" not in run.tables():
         return []
     return [str(name) for name in run.table("timeseries")["station_id"].unique()]
 
 
 def _lake_of(run: Run, station: str | None) -> str:
-    """The lake a station follows: the one of its name, else the only one of the run."""
+    """The lake a station follows: the one of its name, else the only one of the run.
+
+    Parameters
+    ----------
+    run : Run
+        Run that holds the lakes.
+    station : str | None
+        Station asked, None for the only lake. Set in `runs.score.compared`.
+
+    Returns
+    -------
+    str
+        Name of the lake.
+
+    Raises
+    ------
+    NotFoundError
+        When no lake fits.
+    """
     lakes = [name[5:] for name in _stations(run) if name.startswith("lake:")]
     lakes = [name for name in lakes if ":" not in name]
     if station in lakes:

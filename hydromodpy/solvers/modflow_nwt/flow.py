@@ -376,12 +376,44 @@ class Options(OptionsBase):
 
 
 def safe_name(name: str) -> str:
-    """The MODFLOW-NWT name of a model: whitespace collapsed to underscores."""
+    """The MODFLOW-NWT name of a model: whitespace collapsed to underscores.
+
+    Parameters
+    ----------
+    name : str
+        Name of the model.
+
+    Returns
+    -------
+    str
+        Name with each run of whitespace replaced by an underscore.
+    """
     return re.sub(r"\s+", "_", str(name).strip())
 
 
 def _grid_geometry(model: Model) -> tuple[int, int, np.ndarray, np.ndarray, float, float]:
-    """(nrow, ncol, delr, delc, xul, yul) of the regular grid the DIS package reads."""
+    """(nrow, ncol, delr, delc, xul, yul) of the regular grid the DIS package reads.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+
+    Returns
+    -------
+    nrow : int
+        Number of rows.
+    ncol : int
+        Number of columns.
+    delr : np.ndarray
+        Width of each column, (ncol,), in m.
+    delc : np.ndarray
+        Width of each row, (nrow,), in m.
+    xul : float
+        West edge of the grid.
+    yul : float
+        North edge of the grid.
+    """
     grid = model.grid
     nrow, ncol = grid.shape
     verts = np.asarray(grid.vertices, dtype=float)
@@ -393,7 +425,25 @@ def _grid_geometry(model: Model) -> tuple[int, int, np.ndarray, np.ndarray, floa
 
 
 def _package_periods(rates: np.ndarray, nrow: int, ncol: int) -> dict[int, object]:
-    """One entry per stress period of a rate array: a float when the row is uniform, else its (nrow, ncol) array."""
+    """Give one entry per stress period of a rate array.
+
+    A uniform period is a float, else its (nrow, ncol) array.
+
+    Parameters
+    ----------
+    rates : np.ndarray
+        Rate of each cell and stress period, one row per period. From `Model.evaporation` or
+        `Model.recharge`.
+    nrow : int
+        Number of rows. From `solvers.modflow_nwt.flow._grid_geometry`.
+    ncol : int
+        Number of columns. From `solvers.modflow_nwt.flow._grid_geometry`.
+
+    Returns
+    -------
+    dict[int, object]
+        By period index, a float when the period is uniform, else an (nrow, ncol) array.
+    """
     rates = np.asarray(rates, dtype=float)
     by_period: dict[int, object] = {}
     for kper, row in enumerate(rates):
@@ -411,6 +461,29 @@ def _bas_payload(model: Model, nrow: int, ncol: int) -> tuple[np.ndarray, np.nda
     They are written in the order of `by_precedence`: the sea wins a cell that a stream or a
     side also claims. A constant head holds the active layers of its column. Side cells always start at
     their first head.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+    nrow : int
+        Number of rows. From `solvers.modflow_nwt.flow._grid_geometry`.
+    ncol : int
+        Number of columns. From `solvers.modflow_nwt.flow._grid_geometry`.
+
+    Returns
+    -------
+    ibound : np.ndarray
+        BAS6 flags, (nlay, nrow, ncol): 1 active, 0 inactive, -1 constant head.
+    strt : np.ndarray
+        Start head of each cell, (nlay, nrow, ncol), in m, 0 where inactive.
+    chd_spd : dict | None
+        CHD rows by period, None without a changing head.
+
+    Raises
+    ------
+    ConfigError
+        When the column has pass-through cells (idomain -1).
     """
     col = model.column
     nlay, n = col.botm.shape
@@ -454,7 +527,26 @@ def _bas_payload(model: Model, nrow: int, ncol: int) -> tuple[np.ndarray, np.nda
 
 
 def _refuse_heads_below_bottom(model: Model, ibound: np.ndarray, strt: np.ndarray, chd) -> None:
-    """Refuse a constant head below the bottom of its cell: the cell holds no saturated thickness there."""
+    """Refuse a constant head below the bottom of its cell.
+
+    The cell holds no saturated thickness there.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+    ibound : np.ndarray
+        BAS6 flags, (nlay, nrow, ncol), from `solvers.modflow_nwt.flow._bas_payload`.
+    strt : np.ndarray
+        Start heads, (nlay, nrow, ncol), in m, from `solvers.modflow_nwt.flow._bas_payload`.
+    chd : dict | None
+        CHD rows by period, from `solvers.modflow_nwt.flow._bas_payload`.
+
+    Raises
+    ------
+    SolverError
+        When a constant head is below the bottom of its cell.
+    """
     col = model.column
     nlay, n = col.botm.shape
     nrow, ncol = model.grid.shape
@@ -483,6 +575,20 @@ def _drain_spd(model: Model, nrow: int, ncol: int) -> dict[int, list[list[float]
     conductance of the period (`periods` says which rows apply where, the first is
     period 0; MODFLOW-NWT repeats the last written period, as MODFLOW 6 does). A
     zero-conductance row, the closed depression kept by `sink_fill`, is written too.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+    nrow : int
+        Number of rows. From `solvers.modflow_nwt.flow._grid_geometry`.
+    ncol : int
+        Number of columns. From `solvers.modflow_nwt.flow._grid_geometry`.
+
+    Returns
+    -------
+    dict[int, list[list[float]]] | None
+        DRN rows [layer, row, column, elevation, conductance] by period, None without a drain.
     """
     drains = [b for b in model.boundaries if isinstance(b, Drain)]
     if not drains:
@@ -508,7 +614,20 @@ def _drain_spd(model: Model, nrow: int, ncol: int) -> dict[int, list[list[float]
 
 
 def _well_spd(model: Model, ncol: int) -> dict[int, list[list[float]]] | None:
-    """The WEL stress periods, one row per well and period, in m3/s."""
+    """The WEL stress periods, one row per well and period, in m3/s.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+    ncol : int
+        Number of columns. From `solvers.modflow_nwt.flow._grid_geometry`.
+
+    Returns
+    -------
+    dict[int, list[list[float]]] | None
+        WEL rows [layer, row, column, rate] by period, rate in m3/s, None without a well.
+    """
     if not model.wells:
         return None
     nper = int(model.time.ends.size)
@@ -522,7 +641,18 @@ def _well_spd(model: Model, ncol: int) -> dict[int, list[list[float]]] | None:
 
 
 def output_control_words(nstp) -> dict[tuple[int, int], list[str]]:
-    """The OC words of every saved (kper, kstp): a period cut into steps saves them all."""
+    """The OC words of every saved (kper, kstp): a period cut into steps saves them all.
+
+    Parameters
+    ----------
+    nstp : array_like
+        Number of time steps of each period. From `Model.time`.
+
+    Returns
+    -------
+    dict[tuple[int, int], list[str]]
+        Words of the OC file by saved (kper, kstp).
+    """
     words: dict[tuple[int, int], list[str]] = {}
     for kper, count in enumerate(int(v) for v in nstp):
         if count > 1:
@@ -534,14 +664,36 @@ def output_control_words(nstp) -> dict[tuple[int, int], list[str]]:
 
 
 def writes_recharge(model: Model) -> bool:
-    """True when the flow has an RCH package, which MT3DMS must know to read its sources."""
+    """True when the flow has an RCH package, which MT3DMS must know to read its sources.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+
+    Returns
+    -------
+    bool
+        True when the recharge is not all zero or a recharge deficit is set.
+    """
     return model.recharge is not None and (
         bool(np.any(np.asarray(model.recharge) != 0.0)) or model.recharge_deficit is not None
     )
 
 
 def solver_numbers(options: Options) -> dict:
-    """The arguments of the NWT package that it writes with complexity = "specified"."""
+    """The arguments of the NWT package that it writes with complexity = "specified".
+
+    Parameters
+    ----------
+    options : Options
+        Options of the flow solver, from `[solver]`.
+
+    Returns
+    -------
+    dict
+        Arguments of the NWT package by name.
+    """
     relaxation, back = options.relaxation, options.backtracking
     gmres, xmd = options.gmres, options.xmd
     return {
@@ -572,7 +724,28 @@ def solver_numbers(options: Options) -> dict:
 
 
 def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, link: bool):
-    """Build every package of the flopy `Modflow` model in `folder`, and return it with ibound."""
+    """Build every package of the flopy `Modflow` model in `folder`, and return it with ibound.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+    options : Options
+        Options of the flow solver, from `[solver]`.
+    folder : Path
+        Folder of the model files. From `solvers.work_folder` or set in
+        `solvers.modflow_nwt.flow._steady_start`.
+    sim_name : str
+        Name of the model, the stem of its files. From `solvers.modflow_nwt.flow.safe_name` or set
+        in `solvers.modflow_nwt.flow._steady_start`.
+    link : bool
+        Name of the link file for MT3D-USGS, None or False to write no LMT package.
+
+    Returns
+    -------
+    tuple
+        The flopy `Modflow` model and its BAS6 ibound.
+    """
     import flopy
 
     exe = bin_dir() / binary_name("mfnwt")
@@ -705,7 +878,29 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
 
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
-    """Build the MODFLOW-NWT model of a Model in memory, without writing its files."""
+    """Build the MODFLOW-NWT model of a Model in memory, without writing its files.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow run.
+    options : Options
+        Options of the flow solver, from `[solver]`.
+    call : Call
+        Bounds and working folder of this run.
+    upstream : tuple, optional
+        Not used.
+
+    Returns
+    -------
+    Sim
+        Sim holding the flopy model in memory.
+
+    Raises
+    ------
+    SolverError
+        When the mesh is not regular or K is not finite on every cell.
+    """
     if model.grid.engine != "regular" or model.grid.shape is None:
         raise SolverError(
             f"modflow_nwt builds its grid on a regular raster, and this mesh engine is "
@@ -732,7 +927,13 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
 
 
 def write(sim: Sim) -> None:
-    """Write the input files, once."""
+    """Write the input files, once.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built flow run, from `solvers.modflow_nwt.flow.build`.
+    """
     native = sim.native
     native["flopy"].write_input()
     native["written"] = True
@@ -743,6 +944,20 @@ def saved_heads(sim: Sim) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]
 
     A dry cell and an inactive one are NaN: MODFLOW-NWT writes `hdry` and `hnoflo` there,
     which are no water level.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run, from `solvers.modflow_nwt.flow.run`.
+
+    Returns
+    -------
+    heads : np.ndarray
+        Saved heads, (T, nlay, n), in m, NaN on dry and inactive cells.
+    times : np.ndarray
+        Their times, (T,), in s.
+    stamps : list[tuple[int, int]]
+        Their (kstp, kper), from 0.
     """
     file = sim.folder / f"{sim.native['sim_name']}.hds"
     heads, times, stamps = modflow_files.saved_heads(file, *sim.model.column.botm.shape)
@@ -755,6 +970,16 @@ def _steady_start(sim: Sim) -> np.ndarray:
     """Solve one auxiliary steady NWT model and return its final head, (nlay, nrow, ncol).
 
     A cell that is dry at the steady state starts at its bottom.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built flow run, from `solvers.modflow_nwt.flow.build`.
+
+    Returns
+    -------
+    np.ndarray
+        Final head of the steady model, (nlay, nrow, ncol), in m, the bottom of the cell where dry.
     """
     native = sim.native
     model = sim.model
@@ -781,7 +1006,20 @@ def _steady_start(sim: Sim) -> np.ndarray:
 
 
 def run(sim: Sim, on_step=None) -> Sim:
-    """Write the files if needed, solve, and read the saved heads. `on_step` sees each saved step."""
+    """Write the files if needed, solve, and read the saved heads. `on_step` sees each saved step.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built flow run, from `solvers.modflow_nwt.flow.build`.
+    on_step : Callable | None, optional
+        Function given a `StepView` for each saved step, once the solve is over.
+
+    Returns
+    -------
+    Sim
+        The same Sim, with the head at the end of each period in `native`.
+    """
     native = sim.native
     model = sim.model
     steady = isinstance(model.initial, SteadyStart) and not bool(
@@ -824,13 +1062,38 @@ def run(sim: Sim, on_step=None) -> Sim:
 
 
 def _period_ends(stamps: list) -> list[int]:
-    """Positions of the last saved step of each period: a stamp closes its period."""
+    """Positions of the last saved step of each period: a stamp closes its period.
+
+    Parameters
+    ----------
+    stamps : list
+        (kstp, kper) of each saved step, from 0. From `solvers.modflow_nwt.flow.saved_heads`.
+
+    Returns
+    -------
+    list[int]
+        Position of the last saved step of each period.
+    """
     keys = [(int(kstp), int(kper)) for kstp, kper in stamps]
     return [i for i in range(len(keys)) if i + 1 == len(keys) or keys[i + 1][1] != keys[i][1]]
 
 
 def _groups(steps: list[tuple[int, int]], stamps: list[tuple[int, int]]) -> list[list[int]]:
-    """The saved steps each stamp closes, in time order (a stamp closes its period)."""
+    """The saved steps each stamp closes, in time order (a stamp closes its period).
+
+    Parameters
+    ----------
+    steps : list[tuple[int, int]]
+        (kstp, kper) of each saved step of the file, in time order. Set in
+        `solvers.modflow_nwt.flow.budget`.
+    stamps : list[tuple[int, int]]
+        (kstp, kper) that close the wanted groups. Set in `solvers.modflow_nwt.flow.budget`.
+
+    Returns
+    -------
+    list[list[int]]
+        Positions of the steps each stamp closes.
+    """
     groups, start = [], 0
     for stamp in stamps:
         stop = steps.index(stamp) + 1
@@ -840,7 +1103,30 @@ def _groups(steps: list[tuple[int, int]], stamps: list[tuple[int, int]]) -> list
 
 
 def budget(cbc: Path, stamps: list, nlay: int, n: int) -> tuple[dict[str, np.ndarray], list[str]]:
-    """Per-cell budget terms (time, nlay, n) in m3/s, one slice per stamp, steps weighted by length."""
+    """Per-cell budget terms (time, nlay, n) in m3/s, one slice per stamp, steps weighted by length.
+
+    Parameters
+    ----------
+    cbc : Path
+        Cell budget file of the run. Set in `solvers.modflow_nwt.flow.observe` or
+        `solvers.modflow_nwt.flow.read`.
+    stamps : list
+        (kstp, kper) of each kept slice, from 0. From `Sim.native` or set in
+        `solvers.modflow_nwt.flow.read`.
+    nlay : int
+        Number of layers. Set in `solvers.modflow_nwt.flow.observe` or
+        `solvers.modflow_nwt.flow.read`.
+    n : int
+        Number of cells in a layer. Set in `solvers.modflow_nwt.flow.observe` or
+        `solvers.modflow_nwt.flow.read`.
+
+    Returns
+    -------
+    terms : dict[str, np.ndarray]
+        Flow of each budget term, (time, nlay, n), in m3/s, by name in `FIELDS`.
+    order : list[str]
+        Term names in the order of the file.
+    """
     import flopy
 
     f = flopy.utils.CellBudgetFile(str(cbc), precision="single")
@@ -890,7 +1176,20 @@ def budget(cbc: Path, stamps: list, nlay: int, n: int) -> tuple[dict[str, np.nda
 
 
 def listing_balance(lst: Path, stamps: list):
-    """The water balance of the listing, one row per stamp, from its RATES table, in m3/s."""
+    """The water balance of the listing, one row per stamp, from its RATES table, in m3/s.
+
+    Parameters
+    ----------
+    lst : Path
+        Listing file of the run. Set in `solvers.modflow_nwt.flow.read`.
+    stamps : list
+        (kstp, kper) of each kept slice, from 0. Set in `solvers.modflow_nwt.flow.read`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows of `mass_balance`, one per stamp found in the listing, in m3/s.
+    """
     import flopy
     import pandas as pd
 
@@ -905,6 +1204,22 @@ def listing_balance(lst: Path, stamps: list):
         w = w / w.sum()
 
         def mean(key, sel=sel, w=w):
+            """Average one column of the listing over the steps of a period.
+
+            Parameters
+            ----------
+            key : str
+                Name of the column, such as "TOTAL_IN".
+            sel : list[int], optional
+                Rows of the listing that belong to the period.
+            w : np.ndarray, optional
+                Weight of each row, the share of its step length.
+
+            Returns
+            -------
+            float
+                Weighted mean.
+            """
             values = [float(inc[i][key]) for i in sel]
             return values[0] if len(values) == 1 else float(np.dot(w, values))
 
@@ -925,7 +1240,22 @@ def listing_balance(lst: Path, stamps: list):
 
 
 def _dis_readback(sim: Sim, nlay: int, n: int):
-    """top, botm and ibound as the written DIS and BAS6 files read back (they carry E15.6 values)."""
+    """top, botm and ibound as the written DIS and BAS6 files read back (they carry E15.6 values).
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run, from `solvers.modflow_nwt.flow.run`.
+    nlay : int
+        Number of layers. Set in `solvers.modflow_nwt.flow.read`.
+    n : int
+        Number of cells in a layer. Set in `solvers.modflow_nwt.flow.read`.
+
+    Returns
+    -------
+    tuple
+        top (n,), botm (nlay, n) and ibound (nlay, n) as the files hold them.
+    """
     import flopy
 
     name = str(sim.native["sim_name"])
@@ -947,7 +1277,17 @@ def _dis_readback(sim: Sim, nlay: int, n: int):
 
 
 def read(sim: Sim, store, keep=None) -> None:
-    """Hand heads, water-table altitude, budgets, vertical mesh, and checks to the store."""
+    """Hand heads, water-table altitude, budgets, vertical mesh, and checks to the store.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run, from `solvers.modflow_nwt.flow.run`.
+    store : Store
+        Store of the run that receives the results.
+    keep : frozenset[str] | None, optional
+        Names of the fields to keep, None for all.
+    """
     import pandas as pd
 
     native = sim.native
@@ -1023,6 +1363,26 @@ def read(sim: Sim, store, keep=None) -> None:
 
 
 def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
+    """Give the index in its layer of a cell (layer, row, col).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the run. From `Sim.model`.
+    cell : tuple[int, int, int]
+        Cell (layer, row, col), row 0 on a mesh without rows. Set in
+        `solvers.modflow_nwt.flow.observe`.
+
+    Returns
+    -------
+    int
+        Index of the cell in its layer.
+
+    Raises
+    ------
+    SolverError
+        When the cell is outside the grid or has a row on a mesh without rows.
+    """
     _, row, col = (int(v) for v in cell)
     if grid.shape is not None:
         nrow, ncol = grid.shape
@@ -1038,7 +1398,27 @@ def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
 
 
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
-    """One batch of `solvers.Request` after a run: head at a cell, a budget term, the drain discharge."""
+    """Answer a batch of `solvers.Request` after a run.
+
+    A request is a head at a cell, a budget term or the drain discharge.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run, from `solvers.modflow_nwt.flow.run`.
+    requests : Iterable[Request]
+        Quantities asked of the run.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Values of each request by its id, heads in m and flows in m3/s.
+
+    Raises
+    ------
+    SolverError
+        When a request cannot be served.
+    """
     native = sim.native
     model = sim.model
     grid = model.grid
@@ -1098,7 +1478,22 @@ def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
 
 
 def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
-    """The (0, row, col) of the cell whose centre is nearest to (x, y), within one cell size."""
+    """The (0, row, col) of the cell whose centre is nearest to (x, y), within one cell size.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run, from `solvers.modflow_nwt.flow.run`.
+    x : float
+        Coordinate of the point in the CRS of the mesh.
+    y : float
+        Coordinate of the point in the CRS of the mesh.
+
+    Returns
+    -------
+    tuple[int, int, int] | None
+        Cell (0, row, col), None when the point is farther than one cell size from it.
+    """
     grid = sim.model.grid
     nrow, ncol = grid.shape
     centres = np.asarray(grid.centres, dtype=float).reshape(nrow, ncol, 2)
@@ -1115,7 +1510,22 @@ def locate(sim: Sim, x: float, y: float) -> tuple[int, int, int] | None:
 
 
 def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
-    """The top active layer of the column at (row, col), 0 when the column has none."""
+    """The top active layer of the column at (row, col), 0 when the column has none.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved flow run, from `solvers.modflow_nwt.flow.run`.
+    row : int
+        Row of the column, 0 on a mesh without rows.
+    col : int
+        Column, or cell number on a mesh without rows.
+
+    Returns
+    -------
+    int | None
+        Top active layer, 0 for an inactive column, None outside the mesh.
+    """
     grid = sim.model.grid
     layers = column_top_active_layer(sim.model.column.idomain)
     if grid.shape is not None:

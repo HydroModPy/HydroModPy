@@ -64,7 +64,25 @@ class StoppingNumbers(Numbers):
 
 @dataclass(frozen=True)
 class Result:
-    """What a search found."""
+    """What a search found.
+
+    Parameters
+    ----------
+    space : Space
+        Space of the search.
+    method : str
+        Name of the method.
+    seed : int
+        Seed of the random draws.
+    max_trials : int
+        Budget of trials.
+    trials : list[Trial]
+        Trials in the order of their numbers.
+    answer : Answer
+        What the method concluded.
+    status : str
+        `settled`, `budget` when the trials ran out first, or `failures`.
+    """
 
     space: Space
     method: str
@@ -90,7 +108,18 @@ class Result:
         return self.status == "settled"
 
     def sample(self) -> dict[str, np.ndarray]:
-        """The SI values of the posterior sample, for a method that gives one."""
+        """The SI values of the posterior sample, for a method that gives one.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Parameter name -> values of the posterior sample, SI.
+
+        Raises
+        ------
+        CalibrationError
+            When the method gives no sample.
+        """
         if self.answer.sample is None:
             raise CalibrationError(
                 f"{self.method} gives a point, not a sample: use a method that draws a chain",
@@ -116,6 +145,34 @@ class Search:
         stopping: StoppingNumbers = StoppingNumbers(),
         **options: Any,
     ) -> None:
+        """Set up a search and take the first points of its method.
+
+        Parameters
+        ----------
+        parameters : Mapping[str, Parameter] | Space
+            Parameter name -> its `Parameter`, or a `Space`.
+        method : str | Method | None, optional
+            Name of a method or its `Method` row, None to take `default_method`.
+        max_trials : int | str, optional
+            Number of trials, `auto` takes the count of the method or `open_budget`.
+        seed : int, optional
+            Seed of the random draws.
+        parallel : int, optional
+            Number of trials played at once.
+        known : Callable[[dict[str, float]], Score | None] | None, optional
+            Gives the past score of a set of values, None when unknown.
+        signed : bool, optional
+            True when the targets give a signed misfit, for the default method.
+        stopping : StoppingNumbers, optional
+            When the search ends, from `[calibration.stopping]`.
+        **options : Any
+            Options of the method.
+
+        Raises
+        ------
+        CalibrationError
+            When the method, its options, `parallel` or the budget are refused.
+        """
         self.space = parameters if isinstance(parameters, Space) else Space(dict(parameters))
         self.name, self.method = method_named(method or default_method(self.space, signed))
         self.options = _options(self.name, self.method, options)
@@ -145,6 +202,13 @@ class Search:
         self._advance(first=True)
 
     def _refuse_a_wrong_space(self) -> None:
+        """Refuse several parameters for a method that takes one.
+
+        Raises
+        ------
+        CalibrationError
+            When the space has more parameters than the method takes.
+        """
         if self.method.one_parameter and self.space.size != 1:
             raise CalibrationError(
                 f"{self.name} looks for one parameter and got {', '.join(self.space.names)}: "
@@ -153,7 +217,23 @@ class Search:
             )
 
     def _budget(self, asked: int | str) -> int:
-        """The number of trials: the one asked, else the count of the method, else `open_budget`."""
+        """The number of trials: the one asked, else the count of the method, else `open_budget`.
+
+        Parameters
+        ----------
+        asked : int | str
+            Number of trials asked, or `auto`.
+
+        Returns
+        -------
+        int
+            Budget of trials.
+
+        Raises
+        ------
+        CalibrationError
+            When the number asked is below one.
+        """
         if asked != "auto":
             if int(asked) < 1:
                 raise CalibrationError(
@@ -171,7 +251,18 @@ class Search:
         return self._answer is not None
 
     def ask(self, n: int = 1) -> list[Trial]:
-        """Up to `n` trials to play now. None when the search ended, or waits for trials that run."""
+        """Up to `n` trials to play now. None when the search ended, or waits for trials that run.
+
+        Parameters
+        ----------
+        n : int, optional
+            Most trials to hand out.
+
+        Returns
+        -------
+        list[Trial]
+            Trials to play now.
+        """
         out: list[Trial] = []
         while len(out) < n and not self.done:
             if self._queue:
@@ -186,7 +277,17 @@ class Search:
         return out
 
     def tell(self, trial: Trial, score: Score | float | Exception, seconds: float = 0.0) -> None:
-        """The score of a trial, a plain cost, or the error that stopped it."""
+        """The score of a trial, a plain cost, or the error that stopped it.
+
+        Parameters
+        ----------
+        trial : Trial
+            Trial that was played, from `calibration.search.Search.ask`.
+        score : Score | float | Exception
+            Score of the trial, its cost as a number, or the error that stopped it.
+        seconds : float, optional
+            Duration of the trial, in s.
+        """
         error = None
         if isinstance(score, Exception):
             error, score = what_failed(score), None
@@ -203,7 +304,18 @@ class Search:
             self._finish(dataclasses.replace(ended, number=number, known=rank > 0))
 
     def result(self) -> Result:
-        """What was found. The search has to be over."""
+        """What was found. The search has to be over.
+
+        Returns
+        -------
+        Result
+            The result of the search.
+
+        Raises
+        ------
+        CalibrationError
+            When the search is not over or no trial gave a score.
+        """
         if self._answer is None:
             raise CalibrationError("the search is not over, tell every trial first", code="E600")
         trials = [self.finished[k] for k in sorted(self.finished)]
@@ -222,6 +334,18 @@ class Search:
 
     @staticmethod
     def _key(trial: Trial) -> tuple:
+        """Give the key that recognizes a trial by its values.
+
+        Parameters
+        ----------
+        trial : Trial
+            Trial of this search.
+
+        Returns
+        -------
+        tuple
+            Rounded values of the parameters.
+        """
         return tuple(rounded(trial.values).values())
 
     def _finish(self, trial: Trial) -> None:
@@ -229,6 +353,11 @@ class Search:
 
         They are counted in the order of their numbers, up to the first one that still runs, so the
         search ends on the same trials whatever `parallel` and the time each one takes.
+
+        Parameters
+        ----------
+        trial : Trial
+            Ended trial with its number.
         """
         self.finished[trial.number] = trial
         while (ended := self.finished.get(self._ended + 1)) is not None and not self.done:
@@ -239,12 +368,27 @@ class Search:
                 self._end(Answer(settled=False, says=says), "failures")
 
     def _end(self, answer: Answer | None, status: str) -> None:
+        """Keep the answer and the status, and drop the points not played.
+
+        Parameters
+        ----------
+        answer : Answer | None
+            Answer of the method, None for an empty one.
+        status : str
+            `settled`, `budget` or `failures`.
+        """
         self._answer, self._status = answer or Answer(), status
         self._queue.clear()
         self._guesses.clear()
 
     def _due(self) -> list[Trial] | None:
-        """The trials to give to the method for its next points, None when one still runs."""
+        """The trials to give to the method for its next points, None when one still runs.
+
+        Returns
+        -------
+        list[Trial] | None
+            Ended trials the method has not seen yet.
+        """
         last = self._asked if not self.method.streams else self._asked + 1 - self.parallel
         due = range(self._sent + 1, max(last, self._sent) + 1)
         if any(number not in self.finished for number in due):
@@ -252,7 +396,18 @@ class Search:
         return [self.finished[number] for number in due]
 
     def _advance(self, first: bool = False) -> bool:
-        """Give the method its trials and take its next points. False when it has to wait."""
+        """Give the method its trials and take its next points. False when it has to wait.
+
+        Parameters
+        ----------
+        first : bool, optional
+            True for the first call, which starts the generator of the method.
+
+        Returns
+        -------
+        bool
+            False when the search ended or waits.
+        """
         if self._broke is not None:
             raise self._broke
         if self.done:
@@ -287,6 +442,11 @@ class Search:
 
         A method reads whole batches, so it is not given one the budget cut short. The answer may
         still be a trial of that batch.
+
+        Returns
+        -------
+        bool
+            Always False.
         """
         self._spent = True
         if len(self.finished) < self._asked:
@@ -305,7 +465,16 @@ class Search:
         return False
 
     def _propose(self, points: np.ndarray, guesses: Any) -> None:
-        """Number the points, and finish at once the ones whose score is known."""
+        """Number the points, and finish at once the ones whose score is known.
+
+        Parameters
+        ----------
+        points : np.ndarray
+            Points the method asked, (n, size), on the scale of the search. Set in
+            `calibration.search.Search._advance`.
+        guesses : Any
+            Points it may ask next. Set in `calibration.search.Search._advance`.
+        """
         for point in points:
             self._asked += 1
             trial = Trial(self._asked, point, self.space.values(point))
@@ -331,7 +500,27 @@ class Search:
 
 
 def _options(name: str, method: Method, given: Mapping[str, Any]) -> Any:
-    """The options of a method, refused in one line."""
+    """The options of a method, refused in one line.
+
+    Parameters
+    ----------
+    name : str
+        Name of the method, for the refusal. From `calibration.methods.method_named`.
+    method : Method
+        Row of the method. From `calibration.methods.method_named`.
+    given : Mapping[str, Any]
+        Option name -> value.
+
+    Returns
+    -------
+    Any
+        The options object of the method.
+
+    Raises
+    ------
+    CalibrationError
+        When an option is unknown or refused.
+    """
     try:
         return method.Options(**given)
     except ValidationError as error:
@@ -357,6 +546,24 @@ def drive(
     The trials run in threads, or in this one when they run one by one. `on_trial` sees each trial in
     the order of the numbers. After an error `give_up` ends the trials that run, and they are waited
     for. Without it they are left to end by themselves.
+
+    Parameters
+    ----------
+    seeking : Search
+        The search to play. Set in `calibration.search.search` or `pipeline.search.search_group`.
+    play : Callable[[Trial], Score | float]
+        Gives the score or the cost of one trial.
+    call : Call | None, optional
+        Carries the stop flag of the work, None for none.
+    on_trial : Callable[[Trial], None] | None, optional
+        Sees each ended trial in the order of the numbers.
+    give_up : Callable[[], None] | None, optional
+        Ends the trials that run after an error. From `Workers.give_up`.
+
+    Returns
+    -------
+    Result
+        The result of the search.
     """
     executor = ThreadPoolExecutor(seeking.parallel) if seeking.parallel > 1 else None
     running: dict[Future, Trial] = {}
@@ -389,7 +596,22 @@ def drive(
 
 
 def _timed(play: Callable[[Trial], Score | float], trial: Trial) -> tuple[Any, float]:
-    """The score of a trial, or its error, and its seconds. A stop goes through."""
+    """The score of a trial, or its error, and its seconds. A stop goes through.
+
+    Parameters
+    ----------
+    play : Callable[[Trial], Score | float]
+        Gives the score or the cost of one trial.
+    trial : Trial
+        Trial to play.
+
+    Returns
+    -------
+    score : Any
+        Score of the trial, or the error that stopped it.
+    seconds : float
+        Duration of the trial, in s.
+    """
     started = time.perf_counter()
     try:
         score = play(trial)
@@ -419,6 +641,36 @@ def search(
     `cost` gets the SI values by name and gives a number, or a `Score` when it has more to say.
     `method` is a name of `METHODS` or a `Method` of your own, `options` are its options. Without a
     method, the simplex of Nelder and Mead. With `parallel`, the cost runs in threads.
+
+    Parameters
+    ----------
+    cost : Callable[[dict[str, float]], Score | float]
+        Gets the SI values by name and gives a number or a `Score`.
+    parameters : Mapping[str, Parameter] | Space
+        Parameter name -> its `Parameter`, or a `Space`.
+    method : str | Method | None, optional
+        Name of a method or its `Method` row, None to take `default_method`.
+    max_trials : int | str, optional
+        Number of trials, `auto` takes the count of the method or `open_budget`.
+    seed : int, optional
+        Seed of the random draws.
+    parallel : int, optional
+        Number of trials played at once.
+    known : Callable[[dict[str, float]], Score | None] | None, optional
+        Gives the past score of a set of values, None when unknown.
+    on_trial : Callable[[Trial], None] | None, optional
+        Sees each ended trial in the order of the numbers.
+    call : Call | None, optional
+        Carries the stop flag of the work, None for none.
+    stopping : StoppingNumbers, optional
+        When the search ends, from `[calibration.stopping]`.
+    **options : Any
+        Options of the method.
+
+    Returns
+    -------
+    Result
+        The result of the search.
     """
     seeking = Search(
         parameters,

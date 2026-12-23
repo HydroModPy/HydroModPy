@@ -52,13 +52,37 @@ class _RasterFile(CrsOptions):
 
 @dataclass(frozen=True)
 class RasterLoaded(Loaded):
-    """One raster read, `rasters[0]`, and its digest."""
+    """One raster read, `rasters[0]`, and its digest.
+
+    Parameters
+    ----------
+    sha256 : str | None, optional
+        SHA-256 digest of the file read, None when it was not computed.
+    """
 
     sha256: str | None = None
 
 
 def crs_of_a_user_file(crs: object, spec: Any, *, path: Path, variable: str) -> str:
-    """The CRS a user file declares, else the `crs` written in the entry, else a refusal."""
+    """The CRS a user file declares, else the `crs` written in the entry, else a refusal.
+
+    Parameters
+    ----------
+    crs : object
+        CRS declared by the file, None or empty when it declares none. From `Raster.crs` or set in
+        `data.lakes.read_geometry`.
+    spec : Any
+        Source entry, whose `crs` key is the fallback.
+    path : Path
+        File read, written in the refusal. From `data.rasters.user_path`.
+    variable : str
+        Kind of data, written in the refusal.
+
+    Returns
+    -------
+    str
+        CRS as a non-empty string.
+    """
     text = "" if crs is None else str(crs).strip()
     fallback = getattr(spec, "crs", None)
     if not text and fallback:
@@ -67,7 +91,27 @@ def crs_of_a_user_file(crs: object, spec: Any, *, path: Path, variable: str) -> 
 
 
 def declared_crs(crs: object, path: Path, variable: str) -> str:
-    """The CRS a file declares, as a non-empty string, refused when it declares none."""
+    """The CRS a file declares, as a non-empty string, refused when it declares none.
+
+    Parameters
+    ----------
+    crs : object
+        CRS declared by the file, None or empty when it declares none.
+    path : Path
+        File read, written in the refusal.
+    variable : str
+        Kind of data, written in the refusal.
+
+    Returns
+    -------
+    str
+        CRS as a non-empty string.
+
+    Raises
+    ------
+    DataError
+        When the CRS is empty.
+    """
     text = "" if crs is None else str(crs).strip()
     if not text:
         raise DataError(
@@ -79,8 +123,31 @@ def declared_crs(crs: object, path: Path, variable: str) -> str:
 
 
 def first_file(folder: Path, extensions: Sequence[str], variable: str) -> Path:
-    """The first file of a folder with one of the extensions, in their order. EXAMPLE scaffolds
-    are never read."""
+    """Return the first file of a folder that has one of the extensions.
+
+    The extensions are tried in their order. EXAMPLE scaffolds are never read.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder searched, without its subfolders. Set in `data.dem._file_at` or
+        `data.geology.read_file`.
+    extensions : Sequence[str]
+        Extensions with their dot, the preferred one first. Set in `data.dem._file_at` or
+        `data.geology.read_file`.
+    variable : str
+        Kind of data, written in the refusal.
+
+    Returns
+    -------
+    Path
+        First match in sorted order.
+
+    Raises
+    ------
+    DataError
+        When no file has one of the extensions.
+    """
     for ext in extensions:
         found = [p for p in sorted(folder.glob(f"*{ext}")) if p.stem.upper() != "EXAMPLE"]
         if found:
@@ -100,7 +167,29 @@ def cached_row(
     refresh: bool,
     product_version: str | None = None,
 ) -> cache.Row | None:
-    """The cache row of `<variable>/<name>` that covers the box and still holds its bytes."""
+    """The cache row of `<variable>/<name>` that covers the box and still holds its bytes.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+    variable : str
+        Kind of data of the cached file.
+    name : str
+        Source name of the cached file.
+    bbox : tuple
+        Box (xmin, ymin, xmax, ymax) the cached file must cover. From `data.france.bbox_2154` or
+        `data.hydrography.box_in`.
+    refresh : bool
+        True to ignore the cache.
+    product_version : str | None, optional
+        Version of the product asked, None for no condition on it. From `data.dem._rge_version`.
+
+    Returns
+    -------
+    cache.Row | None
+        Cache row, None when there is none, when its file changed or when `refresh` is set.
+    """
     if refresh:
         return None
     locked = locked_of(call)
@@ -116,7 +205,27 @@ def cached_row(
 
 
 def user_path(variable: str, spec: Any, call: Call) -> Path:
-    """The absolute path of the file of `spec.path`, refused when it is not on disk."""
+    """The absolute path of the file of `spec.path`, refused when it is not on disk.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data, written in the refusal.
+    spec : Any
+        Source entry with a `path`, relative to the project folder or absolute.
+    call : Call
+        Run context, whose root anchors a relative path.
+
+    Returns
+    -------
+    Path
+        Resolved absolute path.
+
+    Raises
+    ------
+    NotFoundError
+        When the file does not exist.
+    """
     path = Path(spec.path)
     path = path if path.is_absolute() else call.root / path
     if not path.is_file():
@@ -127,7 +236,25 @@ def user_path(variable: str, spec: Any, call: Call) -> Path:
 
 
 def read_user_raster(variable: str, spec: Any, call: Call) -> RasterLoaded:
-    """Band 1 of the raster of `spec.path`, masked by `nodata` and converted to SI when `unit` is set."""
+    """Read band 1 of the raster of `spec.path`.
+
+    It is masked by `nodata` and converted to SI when `unit` is set.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data, also the name of the answer.
+    spec : Any
+        Source entry with `path` and optional `crs`, `nodata` and `unit`.
+    call : Call
+        Run context, whose root anchors a relative path.
+
+    Returns
+    -------
+    RasterLoaded
+        One raster with its CRS and the digest of the file, NaN on missing cells when `nodata` or
+        `unit` is set.
+    """
     path = user_path(variable, spec, call)
     raster = read_raster(path)
     crs = crs_of_a_user_file(raster.crs, spec, path=path, variable=variable)
@@ -152,10 +279,36 @@ def read_user_raster(variable: str, spec: Any, call: Call) -> RasterLoaded:
 
 
 def _reader(variable: str):
-    """The `file` source of one raster variable, and the read behind its `url` source."""
+    """The `file` source of one raster variable, and the read behind its `url` source.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data of the raster source.
+
+    Returns
+    -------
+    tuple
+        The registered `file` source and the plain read function behind the `url` source.
+    """
 
     def read(spec: Any, request: Request, call: Call) -> RasterLoaded:
-        """Read the raster of `spec.path` as a user raster."""
+        """Read the raster of `spec.path` as a user raster.
+
+        Parameters
+        ----------
+        spec : Any
+            Source entry of the raster, a file or a URL already downloaded.
+        request : Request
+            Variable, cache folder, box, CRS, mask and period asked.
+        call : Call
+            Bounds, lock, data root and stop flag of the run.
+
+        Returns
+        -------
+        RasterLoaded
+            One raster with the digest of its file.
+        """
         return read_user_raster(variable, spec, call)
 
     return source(variable, "file", kind="files")(read), read
@@ -230,7 +383,23 @@ class MapEntry(CrsOptions):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """Accept a bare path, a bare URL, or a table (an explicit matching `source` is stripped)."""
+        """Accept a bare path, a bare URL, or a table (an explicit matching `source` is stripped).
+
+        Parameters
+        ----------
+        value : Any
+            Entry of `[data.maps]` as written, a path, a URL or a table.
+
+        Returns
+        -------
+        Any
+            Table with path or url, any other value unchanged.
+
+        Raises
+        ------
+        ValueError
+            When `source` is unknown or does not match the key given.
+        """
         if isinstance(value, Path):
             return {"path": value}
         if isinstance(value, str):

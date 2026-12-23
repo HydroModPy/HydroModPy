@@ -41,6 +41,27 @@ def profile(
     indented by its depth, the longest first. The text at the end of a bar is its share of the total time of the run
     and, when the clock counted something in the span, its count. The peak memory of the run is in
     the corner when the profile carries it.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `profile` table is drawn.
+    bar_height : float, optional
+        Height of one bar as a share of the width of the figure, so a long profile stays readable.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Horizontal bars of the time of each step.
+
+    Raises
+    ------
+    DisplayError
+        When the run kept no profile, or an empty one.
     """
     try:
         table = run.profile()
@@ -56,6 +77,19 @@ def profile(
     spent = dict(zip(timed["path"], timed["total_s"], strict=True))
 
     def place(path: str) -> list[tuple[float, str]]:
+        """Give the sort key of a span, the longest step first and its children under it.
+
+        Parameters
+        ----------
+        path : str
+            Path of the span, nested names joined by `/`. Set in `figures.profiles.profile`.
+
+        Returns
+        -------
+        list[tuple[float, str]]
+            Pairs (minus the total time in s, path) of the span and of each of its parents, from the
+            top one.
+        """
         parts = path.split("/")
         above = ["/".join(parts[: k + 1]) for k in range(len(parts))]
         return [(-spent.get(one, 0.0), one) for one in above]

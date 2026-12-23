@@ -66,7 +66,20 @@ class BisectionOptions(Options):
 
 
 def _wanted_width(space: Space, options: BisectionOptions) -> float:
-    """The width where the halving stops, on the scale of the search."""
+    """The width where the halving stops, on the scale of the search.
+
+    Parameters
+    ----------
+    space : Space
+        Parameter of the search.
+    options : BisectionOptions
+        Options of the bisection.
+
+    Returns
+    -------
+    float
+        Width on the scale of the search.
+    """
     if next(iter(space.parameters.values())).scale == "log":
         return math.log10(1.0 + options.tolerance)
     return options.tolerance * float(space.width[0])
@@ -77,6 +90,18 @@ def trials_needed(space: Space, options: BisectionOptions) -> int:
 
     A sweep point that fails leaves an interval twice as wide, and the middle of it is that very
     point.
+
+    Parameters
+    ----------
+    space : Space
+        Parameter of the search.
+    options : BisectionOptions
+        Options of the bisection.
+
+    Returns
+    -------
+    int
+        Number of trials.
     """
     step = float(space.width[0]) / (options.sweep - 1)
     halvings = max(0, math.ceil(math.log2(step / _wanted_width(space, options))))
@@ -86,7 +111,29 @@ def trials_needed(space: Space, options: BisectionOptions) -> int:
 def bisection(
     space: Space, options: BisectionOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Halve the interval where the signed misfit of the trials changes sign."""
+    """Halve the interval where the signed misfit of the trials changes sign.
+
+    Parameters
+    ----------
+    space : Space
+        Parameter of the search.
+    options : BisectionOptions
+        Options of the bisection.
+    rng : np.random.Generator
+        Random generator of the method interface, not used here.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator of points that returns an `Answer`.
+
+    Raises
+    ------
+    CalibrationError
+        When the budget is smaller than the sweep.
+    """
     if budget < options.sweep:
         raise CalibrationError(
             f"the sweep plays {options.sweep} trials and max_trials is {budget}: raise it",
@@ -123,7 +170,25 @@ def bisection(
 
 
 def _next_halvings(a: float, b: float, levels: int) -> list[list[float]]:
-    """The middles of the halves, then of the quarters: the points the next halvings may ask."""
+    """The middles of the halves, then of the quarters: the points the next halvings may ask.
+
+    Parameters
+    ----------
+    a : float
+        Lower end of the interval, on the scale of the search. Set in
+        `calibration.methods.bisection.bisection`.
+    b : float
+        Upper end of the interval, on the scale of the search. Set in
+        `calibration.methods.bisection.bisection`.
+    levels : int
+        Halvings played in advance, counting the current one. From
+        `BisectionOptions.guessed_levels`.
+
+    Returns
+    -------
+    list[list[float]]
+        Points, one list of one coordinate each.
+    """
     return [
         [a + (2 * k + 1) / 2**level * (b - a)]
         for level in range(2, levels + 1)
@@ -132,7 +197,28 @@ def _next_halvings(a: float, b: float, levels: int) -> list[list[float]]:
 
 
 def _change_of_sign(space: Space, swept: list[Trial]) -> tuple[tuple[Trial, Trial], str]:
-    """The two neighbours of opposite signs in a sweep, and what to say about it."""
+    """The two neighbours of opposite signs in a sweep, and what to say about it.
+
+    Parameters
+    ----------
+    space : Space
+        Parameter of the search.
+    swept : list[Trial]
+        Trials of the sweep, in the order of their points. Set in
+        `calibration.methods.bisection.bisection`.
+
+    Returns
+    -------
+    ends : tuple[Trial, Trial]
+        The two trials around the change of sign, the same one twice at an exact zero.
+    says : str
+        Sentence for the report, empty when the sign changes once.
+
+    Raises
+    ------
+    CalibrationError
+        When no trial has a signed misfit or the sign never changes.
+    """
     name = space.names[0]
     signed = [trial for trial in swept if trial.signed is not None]
     if not signed:

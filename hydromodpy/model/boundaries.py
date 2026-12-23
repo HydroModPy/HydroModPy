@@ -39,9 +39,23 @@ SIDE_ORDER = ("west", "east", "north", "south")
 class FixedHead:
     """A fixed head on its rows, one head per period (m).
 
-    `where` is the side of a `west`, `east`, `north` or `south` boundary, else `"top"`.
-    `static` marks a side held by one value for the whole run, which MODFLOW-NWT writes as
-    constant-head cells. `boundary` is set by `merge_fixed_heads`: the boundary of each row.
+    Parameters
+    ----------
+    name : str
+        Name of the boundary, `merged` after the merge.
+    where : str
+        Side of a `west`, `east`, `north` or `south` boundary, else `"top"`, empty after the merge.
+    layers : np.ndarray
+        Layer of each row, (n,).
+    cells : np.ndarray
+        Cell id of each row, (n,).
+    head : np.ndarray
+        Head of each period and row, (nper, n), in m.
+    static : bool, optional
+        True for a side held by one value for the whole run, which MODFLOW-NWT writes as
+        constant-head cells.
+    boundary : np.ndarray | None, optional
+        Boundary name of each row, set by `model.boundaries.merge_fixed_heads`, None before.
     """
 
     name: str
@@ -57,8 +71,19 @@ class FixedHead:
 class Drain:
     """Surface drain rows: layer, cell, elevation (m), and conductance (m2/s).
 
-    `conductance` is `(n,)` when constant over the run, else `(k, n)` with `periods` naming
-    the stress periods where the configured conductance changes (period 0 is always first).
+    Parameters
+    ----------
+    layers : np.ndarray
+        Layer of each drain row, (n,).
+    cells : np.ndarray
+        Cell id of each drain row, (n,).
+    elevation : np.ndarray
+        Drain elevation, (n,), in m.
+    conductance : np.ndarray
+        Conductance in m2/s, (n,) when constant over the run, else (k, n).
+    periods : np.ndarray | None, optional
+        Stress periods where the configured conductance changes, (k,), period 0 first, None when
+        constant.
     """
 
     layers: np.ndarray  # int64 (n,)
@@ -72,7 +97,27 @@ class Drain:
 
 
 def resolve_cells(grid: Grid, label: str, where: str) -> np.ndarray:
-    """Sorted cell ids selected by a side name (`west`, ...) or mesh label."""
+    """Sorted cell ids selected by a side name (`west`, ...) or mesh label.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    label : str
+        Side name or cell group label. From `BoundaryOptions.cells` or `DrainOptions.cells`.
+    where : str
+        Key named in the refusal.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cell ids.
+
+    Raises
+    ------
+    ConfigError
+        When the label matches no cell group (E101).
+    """
     text = label.strip()
     if text in SIDE_ORDER:
         return side_cells(grid, f"{text}_side")
@@ -87,7 +132,27 @@ def resolve_cells(grid: Grid, label: str, where: str) -> np.ndarray:
 
 
 def support_cells(grid: Grid, name: str, bc: BoundaryOptions) -> np.ndarray:
-    """Sorted cell ids of one fixed-head boundary: its `cells` label, else its side."""
+    """Sorted cell ids of one fixed-head boundary: its `cells` label, else its side.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    name : str
+        Name of the boundary table. Set in `model.boundaries.build_boundaries`.
+    bc : BoundaryOptions
+        Table `[model.boundaries.<name>]`. From `model.model.with_sea_level`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cell ids.
+
+    Raises
+    ------
+    ConfigError
+        When the boundary has neither a side name nor a matching cell group (E101).
+    """
     if bc.cells is not None:
         return resolve_cells(grid, bc.cells, f"model.boundaries.{name}")
     if name in SIDE_ORDER:
@@ -105,7 +170,31 @@ def head_series(
     coverage_policy: str = "refuse",
     label: str = "model.boundaries",
 ) -> np.ndarray:
-    """Head per period in m, float64 `(nper,)`."""
+    """Head per period in m, float64 `(nper,)`.
+
+    Parameters
+    ----------
+    bc : BoundaryOptions
+        Table of one fixed head. From `model.model.with_sea_level`.
+    time : TimeAxis
+        Stress periods of the run. Set in `model.boundaries.build_boundaries`.
+    folder : Path
+        Folder that a record path is relative to. From `Given.folder`.
+    coverage_policy : str, optional
+        What to do when a record does not cover a period. From `Given.policy`.
+    label : str, optional
+        Key named in a refusal.
+
+    Returns
+    -------
+    np.ndarray
+        Head of each period in m, (nper,).
+
+    Raises
+    ------
+    ConfigError
+        When `level` is set, which needs a sea level record, or the series is unreadable (E101).
+    """
     if bc.level is not None:
         raise ConfigError(
             f"{label}: level = {bc.level!r} needs a sea level record under [data.sea_level]",
@@ -117,7 +206,29 @@ def head_series(
 def drain_conductance(
     drain: DrainOptions, time: TimeAxis, folder: Path, coverage_policy: str = "refuse"
 ) -> np.ndarray:
-    """Drain conductance per period in m2/s, float64 `(nper,)`; 0 derives it from K."""
+    """Drain conductance per period in m2/s, float64 `(nper,)`; 0 derives it from K.
+
+    Parameters
+    ----------
+    drain : DrainOptions
+        Table `[model] drain`. From `ModelOptions.drain`.
+    time : TimeAxis
+        Stress periods of the run. Set in `model.boundaries.build_boundaries`.
+    folder : Path
+        Folder that a record path is relative to. From `Given.folder`.
+    coverage_policy : str, optional
+        What to do when a record does not cover a period. From `Given.policy`.
+
+    Returns
+    -------
+    np.ndarray
+        Conductance of each period in m2/s, (nper,), 0 to derive it from K.
+
+    Raises
+    ------
+    ConfigError
+        When a value is negative or the series is unreadable (E101).
+    """
     if drain.conductance is None:
         return np.zeros(time.ends.size, dtype=float)
     values = period_values(
@@ -137,7 +248,22 @@ def drain_conductance(
 
 
 def active_layer_cells(idomain: np.ndarray, cells: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Active `(layer, cell)` rows for `cells`, layer by layer."""
+    """Active `(layer, cell)` rows for `cells`, layer by layer.
+
+    Parameters
+    ----------
+    idomain : np.ndarray
+        Activity (nlay, n), positive where active, from `Column.idomain`.
+    cells : np.ndarray
+        Cell ids. Set in `model.boundaries.build_boundaries`.
+
+    Returns
+    -------
+    layers : np.ndarray
+        Layer of each active row.
+    cells : np.ndarray
+        Cell id of each active row.
+    """
     layers, rows = [], []
     cells = np.asarray(cells, dtype=np.int64)
     for ilay in range(idomain.shape[0]):
@@ -148,7 +274,22 @@ def active_layer_cells(idomain: np.ndarray, cells: np.ndarray) -> tuple[np.ndarr
 
 
 def ocean_mask(ground: np.ndarray, dem_mask: np.ndarray, series: np.ndarray) -> np.ndarray:
-    """Active cells at or below the highest sea level of `series`."""
+    """Active cells at or below the highest sea level of `series`.
+
+    Parameters
+    ----------
+    ground : np.ndarray
+        Ground altitude of each cell, (n,), in m. Set in `model.boundaries.build_boundaries`.
+    dem_mask : np.ndarray
+        True on the closed cells, (n,). Set in `model.boundaries.build_boundaries`.
+    series : np.ndarray
+        Sea level of each period, in m, from `model.boundaries.head_series`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n,) of the sea cells.
+    """
     series = np.asarray(series, dtype=float)
     if series.size == 0:
         return np.zeros(np.asarray(ground).size, dtype=bool)
@@ -158,14 +299,38 @@ def ocean_mask(ground: np.ndarray, dem_mask: np.ndarray, series: np.ndarray) -> 
 
 
 def by_precedence(boundaries: tuple[FixedHead, ...]) -> list[FixedHead]:
-    """Fixed heads from the weakest to the strongest claim, so that the last written wins."""
+    """Fixed heads from the weakest to the strongest claim, so that the last written wins.
+
+    Parameters
+    ----------
+    boundaries : tuple[FixedHead, ...]
+        Fixed heads of the model.
+
+    Returns
+    -------
+    list[FixedHead]
+        Same heads, sorted by claim.
+    """
     named = len(SIDE_ORDER)
     rank = {side: i for i, side in enumerate(SIDE_ORDER)} | {"ocean": named + 1}
     return sorted(boundaries, key=lambda b: rank.get(b.name, named))
 
 
 def merge_fixed_heads(boundaries: tuple[FixedHead, ...], nper: int) -> FixedHead | None:
-    """Merge fixed heads to one row per `(layer, cell)`, kept by its strongest claimant."""
+    """Merge fixed heads to one row per `(layer, cell)`, kept by its strongest claimant.
+
+    Parameters
+    ----------
+    boundaries : tuple[FixedHead, ...]
+        Fixed heads of the model.
+    nper : int
+        Number of stress periods.
+
+    Returns
+    -------
+    FixedHead | None
+        Merged fixed head, None without boundaries.
+    """
     if not boundaries:
         return None
     index: dict[tuple[int, int], int] = {}
@@ -195,6 +360,22 @@ def merge_fixed_heads(boundaries: tuple[FixedHead, ...], nper: int) -> FixedHead
 
 
 def _cell_name(grid: Grid, layer: int, cell: int) -> str:
+    """Name a cell by row and column, or by id.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    layer : int
+        Layer index. From `FixedHead.layers`.
+    cell : int
+        Cell id. From `FixedHead.cells`.
+
+    Returns
+    -------
+    str
+        Text for a refusal.
+    """
     if grid.shape is not None:
         ncol = int(grid.shape[1])
         return f"layer {layer} row {cell // ncol} column {cell % ncol}"
@@ -202,7 +383,22 @@ def _cell_name(grid: Grid, layer: int, cell: int) -> str:
 
 
 def check_heads_above_bottom(grid: Grid, column: Column, heads: tuple[FixedHead, ...]) -> None:
-    """Refuse a merged fixed head below the bottom of its active cell."""
+    """Refuse a merged fixed head below the bottom of its active cell.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.boundaries.build_boundaries`.
+    heads : tuple[FixedHead, ...]
+        Fixed heads before the merge. Set in `model.boundaries.build_boundaries`.
+
+    Raises
+    ------
+    SolverError
+        When a head lies below the bottom of its active cell (E405).
+    """
     if not heads:
         return
     merged = merge_fixed_heads(heads, int(np.asarray(heads[0].head).shape[0]))
@@ -227,7 +423,18 @@ def check_heads_above_bottom(grid: Grid, column: Column, heads: tuple[FixedHead,
 
 
 def _active_tops(column: Column) -> np.ndarray:
-    """Top elevation (m) of the highest active layer of each cell, NaN where inactive."""
+    """Top elevation (m) of the highest active layer of each cell, NaN where inactive.
+
+    Parameters
+    ----------
+    column : Column
+        Column of the model. Set in `model.boundaries.build_boundaries`.
+
+    Returns
+    -------
+    np.ndarray
+        Top altitude of each cell, (n,), in m.
+    """
     layer = top_active_layer(column.idomain)
     tops = np.vstack(
         [np.asarray(column.top, dtype=float)[None, :], np.asarray(column.botm, dtype=float)[:-1]]
@@ -252,6 +459,35 @@ def drain_rows(
     Cells masked by `dem_mask`, `ocean`, or `drop` (lakes, reaches, named heads) get no row.
     When `drain.cells` is set, only cells of that label or side are kept. When
     `drain.skip_depressions` holds, closed depressions keep a row with zero conductance.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.boundaries.build_boundaries`.
+    k : np.ndarray
+        Hydraulic conductivity in m/s, (n,) or (nlay, n). Set in `model.model.build`.
+    series : np.ndarray
+        Conductance of each period in m2/s, 0 to derive it from K, from
+        `model.boundaries.drain_conductance`.
+    drain : DrainOptions
+        Table `[model] drain`. From `ModelOptions.drain`.
+    dem_mask : np.ndarray
+        True on the closed cells, (n,). Set in `model.boundaries.build_boundaries`.
+    ocean : np.ndarray
+        True on the sea cells, (n,), from `model.boundaries.ocean_mask`.
+    drop : np.ndarray
+        True on the cells without drain, such as lakes, reaches and named heads, (n,). Set in
+        `model.boundaries.build_boundaries`.
+    sink : np.ndarray | None
+        True on the closed depressions, (n,), from `model.descent.closed_depressions`, None when not
+        asked.
+
+    Returns
+    -------
+    Drain
+        Drain rows of the model.
     """
     n = grid.n_cells
     k = np.asarray(k, dtype=float)
@@ -308,6 +544,29 @@ def _fixed_head(
     series: np.ndarray,
     static: bool = False,
 ) -> FixedHead:
+    """Build one fixed head on the active layers of its cells.
+
+    Parameters
+    ----------
+    name : str
+        Name of the boundary.
+    where : str
+        Side name, or `"top"`.
+    idomain : np.ndarray
+        Activity (nlay, n), positive where active, from `Column.idomain`.
+    cells : np.ndarray
+        Cell ids of the boundary. Set in `model.boundaries.build_boundaries`.
+    series : np.ndarray
+        Head of each period, in m. Set in `model.boundaries.build_boundaries`.
+    static : bool, optional
+        True for a side held by one value for the whole run. Set in
+        `model.boundaries.build_boundaries`.
+
+    Returns
+    -------
+    FixedHead
+        Fixed head with the same series on every row.
+    """
     layers, rows = active_layer_cells(idomain, cells)
     head = np.repeat(np.asarray(series, dtype=float)[:, None], layers.size, axis=1)
     return FixedHead(name=name, where=where, layers=layers, cells=rows, head=head, static=static)
@@ -334,6 +593,41 @@ def build_boundaries(
     closed cells, `drop_mask` the cells whose drain row goes (lakes, reaches) and `sink` the
     closed depressions. The cells of a named group take no drain, like the sea. Without a
     `drain`, only the fixed heads are built.
+
+    Parameters
+    ----------
+    bc : dict[str, BoundaryOptions]
+        Tables of `[model.boundaries]` by place name. From `model.model.with_sea_level`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    ground : np.ndarray
+        Ground altitude of each cell, (n,), in m. From `Column.ground`.
+    k : np.ndarray
+        Hydraulic conductivity of the cells, in m/s. Set in `model.model.build`.
+    drain : DrainOptions | None, optional
+        Table `[model] drain`, None to build the fixed heads only. From `ModelOptions.drain`.
+    column : Column | None, optional
+        Final column, None for one layer at the ground without the head check. Set in
+        `model.model.build`.
+    time : TimeAxis | None, optional
+        Stress periods of the run, None for an undated run. From `Given.time`.
+    folder : Path, optional
+        Folder that record paths are relative to. From `Given.folder`.
+    coverage_policy : str, optional
+        What to do when a record does not cover a period. From `Given.policy`.
+    dem_mask : np.ndarray | None, optional
+        True on the closed cells, (n,), None for none. From `LakesOnMesh.no_ground`.
+    drop_mask : np.ndarray | None, optional
+        Cells whose drain row goes, lakes and reaches, (n,), None for none. Set in
+        `model.model.boundaries_of`.
+    sink : np.ndarray | None, optional
+        True on the closed depressions, (n,), from `model.descent.closed_depressions`, None when not
+        asked.
+
+    Returns
+    -------
+    tuple
+        Fixed heads, followed by the drain when it is given.
     """
     n = grid.n_cells
     ground = np.asarray(ground, dtype=float)
@@ -402,7 +696,22 @@ def build_boundaries(
 
 
 def check_series(series: Series, kind: str, *, non_negative: bool = False) -> None:
-    """Check that the unit of `series` is one of `kind` and that its numbers can be read."""
+    """Check that the unit of `series` is one of `kind` and that its numbers can be read.
+
+    Parameters
+    ----------
+    series : Series
+        Series written in the project.
+    kind : str
+        Physical kind the unit must belong to.
+    non_negative : bool, optional
+        True to refuse negative values.
+
+    Raises
+    ------
+    ValueError
+        When the unit does not fit, a number is not finite, or a value is negative.
+    """
     if series.unit is not None:
         to_si(1.0, series.unit, kind)
     numbers = written_numbers(series, kind)
@@ -413,7 +722,20 @@ def check_series(series: Series, kind: str, *, non_negative: bool = False) -> No
 
 
 def written_numbers(series: Series, kind: str) -> np.ndarray:
-    """Every number written in `series`, records apart, in SI."""
+    """Every number written in `series`, records apart, in SI.
+
+    Parameters
+    ----------
+    series : Series
+        Series written in the project.
+    kind : str
+        Physical kind of the quantity.
+
+    Returns
+    -------
+    np.ndarray
+        Written numbers in SI.
+    """
     numbers: list[float] = []
     for part in (series, *(series.pieces or ())):
         plain = [*(part.values or ()), *(part.by_month or ()), *(part.by_season or {}).values()]
@@ -530,7 +852,18 @@ class DrainOptions(Options):
 
     @classmethod
     def expand(cls, value: Any) -> Any:
-        """`true` is the default table, a bare value or a series is the conductance."""
+        """`true` is the default table, a bare value or a series is the conductance.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for `[model] drain`.
+
+        Returns
+        -------
+        Any
+            Table form, None for `false`.
+        """
         if value is True or value is False:
             return {} if value else None
         if isinstance(value, dict):
@@ -547,12 +880,40 @@ class DrainOptions(Options):
 
 
 def drain_or_none(value: Any) -> Any:
-    """`drain = false` is no drain."""
+    """`drain = false` is no drain.
+
+    Parameters
+    ----------
+    value : Any
+        Value written for `[model] drain`.
+
+    Returns
+    -------
+    Any
+        None for `false`, else the value unchanged.
+    """
     return None if value is False else value
 
 
 def refuse_a_steady_run_without_an_outlet(model, data, run, mesh) -> str | None:
-    """Refuse a steady run whose recharge has nowhere to leave the aquifer."""
+    """Refuse a steady run whose recharge has nowhere to leave the aquifer.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        Options of `[model]`.
+    data : object
+        Options of `[data]`.
+    run : RunOptions
+        Options of `[run]`.
+    mesh : MeshOptions
+        Options of `[mesh]`.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the run is accepted.
+    """
     if run.regime != "steady" or mesh.engine in LUMPED:
         return None
     rch = model.recharge
@@ -567,7 +928,20 @@ def refuse_a_steady_run_without_an_outlet(model, data, run, mesh) -> str | None:
 
 
 def refuse_a_sea_level_written_twice(model, data) -> str | None:
-    """Refuse an ocean head written beside the sea level record that would replace it."""
+    """Refuse an ocean head written beside the sea level record that would replace it.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        Options of `[model]`.
+    data : object
+        Options of `[data]`.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the sea level is written once.
+    """
     ocean = model.boundaries.get("ocean")
     if ocean is None or ocean.level is not None or data.sea_level is None:
         return None
@@ -575,6 +949,20 @@ def refuse_a_sea_level_written_twice(model, data) -> str | None:
 
 
 def _set(drain: DrainOptions | None, key: str) -> bool:
+    """Test whether a key of the drain differs from its default.
+
+    Parameters
+    ----------
+    drain : DrainOptions | None
+        Table `[model] drain`, None without drain.
+    key : str
+        Field name of `DrainOptions`.
+
+    Returns
+    -------
+    bool
+        True when the drain exists and the key is changed.
+    """
     return drain is not None and getattr(drain, key) != DrainOptions.model_fields[key].default
 
 

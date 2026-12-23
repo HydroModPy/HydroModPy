@@ -72,7 +72,20 @@ class SimplexOptions(Options):
 
 
 def _sides_allowed(space: Space, options: SimplexOptions) -> np.ndarray:
-    """The largest side along each parameter where the search may stop."""
+    """The largest side along each parameter where the search may stop.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : SimplexOptions
+        Options of the method.
+
+    Returns
+    -------
+    np.ndarray
+        Largest side along each parameter, (size,), on the scale of the search.
+    """
     if options.tolerance is None and options.xatol is not None:
         return np.full(space.size, options.xatol)
     if options.tolerance is None:
@@ -88,7 +101,24 @@ def _sides_allowed(space: Space, options: SimplexOptions) -> np.ndarray:
 def nelder_mead(
     space: Space, options: SimplexOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Walk a simplex down the cost from the start point."""
+    """Walk a simplex down the cost from the start point.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : SimplexOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator of the method interface, not used here.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator of points that returns an `Answer`.
+    """
     n = space.size
     # Gao and Han (2012): the steps shorten when n grows, else the simplex flattens
     reflect, expand, contract, shrink = 1.0, 1 + 2 / n, 0.75 - 1 / (2 * n), 1 - 1 / n
@@ -103,7 +133,18 @@ def nelder_mead(
     simplex, cost = corners, np.array([trial.cost for trial in seen])
 
     def at(coefficient: float) -> np.ndarray:
-        """The point on the line from the worst corner through the middle of the others."""
+        """The point on the line from the worst corner through the middle of the others.
+
+        Parameters
+        ----------
+        coefficient : float
+            Distance from the middle, in units of the step from the worst corner to the middle.
+
+        Returns
+        -------
+        np.ndarray
+            Point on the scale of the search, brought back within the bounds.
+        """
         return space.clip(middle + coefficient * (middle - simplex[-1]))
 
     try:

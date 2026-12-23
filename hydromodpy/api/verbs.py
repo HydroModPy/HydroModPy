@@ -46,7 +46,23 @@ Sets = Annotated[list[str], "key.path=value laid over the project, may be repeat
 
 
 def project_file(path: str | Path) -> Path:
-    """The project file a path names."""
+    """The project file a path names.
+
+    Parameters
+    ----------
+    path : str | Path
+        Project file, or the folder that holds project.toml.
+
+    Returns
+    -------
+    Path
+        Resolved path of the project file.
+
+    Raises
+    ------
+    NotFoundError
+        When there is no project file at this place.
+    """
     file = Path(path).expanduser()
     file = file / PROJECT_FILE if file.is_dir() else file
     if not file.is_file():
@@ -55,12 +71,45 @@ def project_file(path: str | Path) -> Path:
 
 
 def project_of(path: str | Path, overlay: list[str] = (), set: list[str] = ()) -> ProjectBase:  # noqa: A002
-    """The project a path names, with its overlays and its values."""
+    """The project a path names, with its overlays and its values.
+
+    Parameters
+    ----------
+    path : str | Path
+        Project file, or the folder that holds project.toml.
+    overlay : list[str], optional
+        Files laid over the project file.
+    set : list[str], optional
+        Assignments `key.path=value` laid over the project.
+
+    Returns
+    -------
+    ProjectBase
+        The loaded project.
+    """
     return load(project_file(path), tuple(overlay), read_assignments(set))
 
 
 def run_of(path: str | Path, root: Path | None = None) -> Run:
-    """The run a path or a name names."""
+    """The run a path or a name names.
+
+    Parameters
+    ----------
+    path : str | Path
+        Folder of a run, or its name.
+    root : Path | None, optional
+        Folder of the project where a name is looked up, the current folder when None.
+
+    Returns
+    -------
+    Run
+        The run.
+
+    Raises
+    ------
+    NotFoundError
+        When a path holds no run folder.
+    """
     given = Path(path).expanduser()
     if given.is_dir() and (given / "outcome.json").is_file():
         return reader.open(given)
@@ -72,7 +121,18 @@ def run_of(path: str | Path, root: Path | None = None) -> Run:
 
 
 def open(path: Annotated[str, "project file or run folder"]) -> ProjectBase | Run:  # noqa: A001
-    """Open what a path names: a run, or a project."""
+    """Open what a path names: a run, or a project.
+
+    Parameters
+    ----------
+    path : str
+        Project file, project folder or run folder.
+
+    Returns
+    -------
+    ProjectBase | Run
+        The run of a run folder, else the project.
+    """
     at = Path(path).expanduser()
     if (at / "outcome.json").is_file():
         return reader.open(at)
@@ -92,7 +152,36 @@ def run(
     until: Annotated[str | None, "stop after this step: site, data, mesh, model"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Run a project file and give its run."""
+    """Run a project file and give its run.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    force : bool, optional
+        Compute again even when the same solution is there.
+    resume : bool, optional
+        Take the last failed or stopped run of this name again.
+    until : str | None, optional
+        Step to stop after: site, data, mesh or model. None plays the whole run.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Description of the run, or with `until` the keys `prepared`, `cells` and `root`.
+
+    Raises
+    ------
+    UsageError
+        When the project has a `[sites]` table.
+    """
     from hydromodpy.pipeline.prepare import prepare
     from hydromodpy.pipeline.run import run as play
 
@@ -115,7 +204,27 @@ def check(
     set: Sets = (),  # noqa: A002
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Read a project file and say whether it holds together, without solving anything."""
+    """Read a project file and say whether it holds together, without solving anything.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    inputs : bool, optional
+        Also read the data and build the model, solve nothing.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `project`, `run` and `valid`, with `faces` and `periods` when `inputs` is True.
+    """
     from hydromodpy.pipeline.site import check_dem_file
 
     loaded = project_of(project, overlay, set)
@@ -136,7 +245,25 @@ def spinup(
     set: Sets = (),  # noqa: A002
     call: Call | None = None,
 ) -> pd.DataFrame:
-    """Play the window of a project again and again until its first head settles."""
+    """Play the window of a project again and again until its first head settles.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per cycle: `run`, `head_change_m`, `stage_change_m` (in m) and `settled`.
+    """
     from hydromodpy.pipeline.spinup import spinup as loop
 
     result = loop(project_of(project, overlay, set), call)
@@ -160,7 +287,44 @@ def campaign(
     memory: Annotated[str, "memory of a Slurm task"] = "4 GB",
     call: Call | None = None,
 ) -> Any:
-    """Play a project on every site of its [sites] table, and give the table of the results."""
+    """Play a project on every site of its [sites] table, and give the table of the results.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    case : int | None, optional
+        Number of the only case to play, a task of a Slurm array.
+    collect : bool, optional
+        Play nothing, gather what the cases gave.
+    slurm : bool, optional
+        Play nothing, write campaign.slurm with one task per case.
+    partition : str | None, optional
+        Partition of the Slurm array.
+    time : str, optional
+        Time limit of a Slurm task.
+    cpus : int, optional
+        Processors of a Slurm task.
+    memory : str, optional
+        Memory of a Slurm task.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    Any
+        Text of the Slurm script, dict of one case, or table of the results without geometry.
+
+    Raises
+    ------
+    PipelineError
+        When one case or more failed or stopped.
+    """
     from hydromodpy.campaign import cluster
     from hydromodpy.campaign.run import run_project
 
@@ -212,6 +376,46 @@ def calibrate(
     """Fit the parameters of [calibration], on one site or on every site of [sites].
 
     A session that stopped goes on with the same command.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    phase : str | None, optional
+        Phase to end after, the ones before are read back.
+    method : str | None, optional
+        Search method used instead of the ones of the project.
+    max_trials : int | None, optional
+        Largest number of trials of each phase.
+    seed : int | None, optional
+        Seed of the draws.
+    parallel : int | None, optional
+        Number of trials played at once.
+    keep : str | None, optional
+        Trials kept as runs: best, all, none or a number.
+    force : bool, optional
+        Solve every point again, in a new session.
+    list_phases : bool, optional
+        Play nothing, list the phases.
+    dry_run : bool, optional
+        Solve nothing, prepare every phase and say what it does.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    Any
+        One row per phase and search when nothing is solved, else the summary of the session.
+
+    Raises
+    ------
+    CalibrationError
+        When the session does not end with the status `completed`.
     """
     from hydromodpy.campaign.calibrate import site_projects
     from hydromodpy.pipeline.calibrate import calibrate as play
@@ -240,7 +444,18 @@ def calibrate(
 
 
 def session_described(session: Session) -> dict[str, Any]:
-    """What a session found, in one flat table."""
+    """What a session found, in one flat table.
+
+    Parameters
+    ----------
+    session : Session
+        Calibration session, from `pipeline.calibrate.calibrate`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `session`, `status`, `cost`, one per best value of a parameter, and `runs`.
+    """
     best = session.document["best"]
     return {
         "session": str(session.path),
@@ -259,7 +474,27 @@ def promote(
     site: Annotated[str | None, "site, when the session has several"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Make a run of one trial of a calibration."""
+    """Make a run of one trial of a calibration.
+
+    Parameters
+    ----------
+    session : str
+        Folder of a session.
+    trial : int
+        Number of the trial.
+    phase : str | None, optional
+        Phase of the trial, the last one when None.
+    site : str | None, optional
+        Site, when the session has several.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Description of the new run.
+    """
     from hydromodpy.pipeline.calibrate import promote as play
 
     return described(play(open_session(session), trial, phase=phase, site=site, call=call))
@@ -271,7 +506,28 @@ def replay(
     strict: Annotated[bool, "fail when a field differs at all"] = False,
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Compute a run again from what its folder keeps, and compare the two."""
+    """Compute a run again from what its folder keeps, and compare the two.
+
+    Parameters
+    ----------
+    run : RunPath
+        Folder of a run, or its name in the current folder for its last version.
+    strict : bool, optional
+        Fail when a field differs at all.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `run` (folder of the new run) and `largest_gap` (largest gap of each field).
+
+    Raises
+    ------
+    PipelineError
+        When `strict` is True and a field differs.
+    """
     from hydromodpy.pipeline.replay import replay as play
 
     again, gaps = play(run_of(run), call)
@@ -286,7 +542,23 @@ def replay(
 
 
 def stop(run: Annotated[str, "run or calibration session"]) -> dict[str, Any]:
-    """Ask a run or a calibration that is being solved to stop at its next step."""
+    """Ask a run or a calibration that is being solved to stop at its next step.
+
+    Parameters
+    ----------
+    run : str
+        Run or calibration session.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `session` or `run` (its folder) and `asked`.
+
+    Raises
+    ------
+    UsageError
+        When it is not running.
+    """
     if (Path(run) / "session.json").is_file():
         session = open_session(run)
         if session.status != "running":
@@ -304,7 +576,18 @@ def stop(run: Annotated[str, "run or calibration session"]) -> dict[str, Any]:
 
 
 def described(run: Run) -> dict[str, Any]:
-    """What a run is, in one flat table."""
+    """What a run is, in one flat table.
+
+    Parameters
+    ----------
+    run : Run
+        Run to describe.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `run`, `run_id`, `status`, `label`, `reason`, `started`, `ended` and `error`.
+    """
     from hydromodpy.runs.label import label
 
     outcome, judged = run.outcome(), label(run)
@@ -326,7 +609,22 @@ def status(
     name: Annotated[str | None, "name of the runs, without their version"] = None,
     label: Annotated[str | None, "failed, exploratory, calibrated or evaluated"] = None,
 ) -> pd.DataFrame:
-    """List the runs of a project, the newest first."""
+    """List the runs of a project, the newest first.
+
+    Parameters
+    ----------
+    root : str, optional
+        Folder of the project.
+    name : str | None, optional
+        Name of the runs, without their version.
+    label : str | None, optional
+        Label of the runs: failed, exploratory, calibrated or evaluated.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per run, the newest first.
+    """
     from hydromodpy.runs import catalog
 
     return catalog.table(catalog.find(root, name=name, label=label))
@@ -339,7 +637,24 @@ def show(
     station: Annotated[str | None, "station of a series"] = None,
     time: Annotated[str | None, "date of a field, its last one when unset"] = None,
 ) -> Any:
-    """Show a run: what it is, or one of its fields, series and tables."""
+    """Show a run: what it is, or one of its fields, series and tables.
+
+    Parameters
+    ----------
+    run : RunPath
+        Folder of a run, or its name in the current folder for its last version.
+    what : str | None, optional
+        Field, series, table, `fields`, `profile` or `config`. None describes the run.
+    station : str | None, optional
+        Station of a series.
+    time : str | None, optional
+        Date of a field, its last one when None.
+
+    Returns
+    -------
+    Any
+        Description of the run, the asked table or series, or the statistics of a field.
+    """
     found = run_of(run)
     if what is None:
         return described(found)
@@ -362,13 +677,43 @@ def compare(
     *,
     field: Annotated[str | None, "a field to subtract, on the same mesh"] = None,
 ) -> pd.DataFrame:
-    """Say what differs between runs: their options, their version, their scores, their budget."""
+    """Say what differs between runs: their options, their version, their scores, their budget.
+
+    Parameters
+    ----------
+    runs : list[str]
+        Two runs or more, as folders or names.
+    field : str | None, optional
+        Field to subtract between two runs on the same mesh.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table of what differs, or statistics of the difference of the field.
+
+    Raises
+    ------
+    UsageError
+        When a field is given with other than two runs.
+    """
     from hydromodpy.runs import catalog
 
     found = [run_of(r) for r in runs]
     if field is None:
 
         def values_of(one: Run) -> dict:
+            """Give the options of a run as read from its config.toml.
+
+            Parameters
+            ----------
+            one : Run
+                One of the compared runs.
+
+            Returns
+            -------
+            dict
+                Options in JSON form, empty when the file is refused.
+            """
             try:
                 return load(one.path / "config.toml").model_dump(mode="json")
             except HmpError:  # a run of another version: its words are compared
@@ -385,7 +730,20 @@ def query(
     sql: Annotated[str, "a SELECT on the tables of the runs: budgets, timeseries, runs..."],
     root: Annotated[str, "folder of the project"] = ".",
 ) -> pd.DataFrame:
-    """Ask the tables of every completed run at once, in SQL."""
+    """Ask the tables of every completed run at once, in SQL.
+
+    Parameters
+    ----------
+    sql : str
+        SELECT on the tables of the runs, such as budgets, timeseries or runs.
+    root : str, optional
+        Folder of the project.
+
+    Returns
+    -------
+    pd.DataFrame
+        Result of the query.
+    """
     from hydromodpy.runs import catalog
 
     return catalog.query(root, sql)
@@ -416,7 +774,55 @@ def export(
     list: Annotated[bool, "say what the run can export, and write nothing"] = False,  # noqa: A002
     call: Call | None = None,
 ) -> Any:
-    """Write a field, a series or a table of a run in a file."""
+    """Write a field, a series or a table of a run in a file.
+
+    Parameters
+    ----------
+    run : RunPath
+        Folder of a run, or its name in the current folder for its last version.
+    variable : list[str], optional
+        Fields, series or tables to write.
+    time : str | None, optional
+        A date, "first" or "last".
+    period : tuple[str, str] | None, optional
+        First and last date.
+    space : str | None, optional
+        `catchment`, `points`, or a file of zones.
+    zone_id : str | None, optional
+        Column that names the zones.
+    every : str | None, optional
+        `month`, `year` or `run`.
+    statistic : str | None, optional
+        `mean`, `min`, `max`, `sum`, `median` or `p10`.
+    format : str | None, optional
+        Format of the file, from its extension when None.
+    folder : str | None, optional
+        Folder of the file.
+    file : str | None, optional
+        Name of the file.
+    crs : str | None, optional
+        Projection of the file.
+    resolution : str | None, optional
+        Pixel of a raster.
+    layer : int | None, optional
+        Layer, 0 at the top.
+    solute : str | None, optional
+        Solute of a concentration.
+    nodata : float | None, optional
+        Value of an empty pixel.
+    deliver_to : list[str], optional
+        Folders or ftp, ftps, sftp addresses that get a copy.
+    list : bool, optional
+        Say what the run can export, and write nothing.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    Any
+        Paths of the written files, or what the run can export.
+    """
     from hydromodpy.runs.export import ExportOptions, available
     from hydromodpy.runs.export import export as write
 
@@ -432,7 +838,18 @@ def export(
 
 
 def subject_named(path: str | Path) -> Any:
-    """What a figure or a report is about: a run, a calibration session or a table of sites."""
+    """What a figure or a report is about: a run, a calibration session or a table of sites.
+
+    Parameters
+    ----------
+    path : str | Path
+        Run, session folder or result table of a campaign.
+
+    Returns
+    -------
+    Any
+        The session, the table of sites or the run.
+    """
     given = Path(path).expanduser()
     if (given / "session.json").is_file():
         return open_session(given)
@@ -444,7 +861,18 @@ def subject_named(path: str | Path) -> Any:
 
 
 def _figures_of(subject: Any) -> dict[str, Any]:
-    """The `[figures]` recorded with a run or a session, empty elsewhere."""
+    """The `[figures]` recorded with a run or a session, empty elsewhere.
+
+    Parameters
+    ----------
+    subject : Any
+        Run, session or table of sites, from `api.verbs.subject_named`.
+
+    Returns
+    -------
+    dict[str, Any]
+        The recorded table, empty when there is none.
+    """
     recorded = getattr(subject, "path", None) and subject.path / "config.toml"
     if not recorded or not recorded.is_file():
         return {}
@@ -452,7 +880,18 @@ def _figures_of(subject: Any) -> dict[str, Any]:
 
 
 def _look_of(subject: Any) -> Any:
-    """The `[figures.style]` recorded with a run or a session, the default one elsewhere."""
+    """The `[figures.style]` recorded with a run or a session, the default one elsewhere.
+
+    Parameters
+    ----------
+    subject : Any
+        Run, session or table of sites, from `api.verbs.subject_named`.
+
+    Returns
+    -------
+    Any
+        Figure style.
+    """
     from hydromodpy.figure_style import Style
 
     return Style.model_validate(_figures_of(subject).get("style", {}))
@@ -468,7 +907,31 @@ def figure(
     format: Annotated[list[str], "png, svg or pdf, may be repeated"] = ("png",),  # noqa: A002
     file: Annotated[str | None, "file without its extension, figures/<name> when unset"] = None,
 ) -> Any:
-    """Draw a figure of a run, a calibration or a campaign, or list the ones there are."""
+    """Draw a figure of a run, a calibration or a campaign, or list the ones there are.
+
+    Parameters
+    ----------
+    subject : str | None, optional
+        Run, folder of a calibration session, or result table of a campaign.
+    name : str | None, optional
+        Name of the figure, None lists the figures.
+    set : list[str], optional
+        Options `option=value` of the figure.
+    format : list[str], optional
+        Formats of the files: png, svg or pdf.
+    file : str | None, optional
+        Path of the file without its extension, `figures/<name>` of the subject when None.
+
+    Returns
+    -------
+    Any
+        Table of the figures, or paths of the written files.
+
+    Raises
+    ------
+    UsageError
+        When a format, an option or the file of a table is refused.
+    """
     from hydromodpy.figures.request import SAVED_AS, catalogue, draw, options_class, write
 
     if name is None:
@@ -499,7 +962,24 @@ def report(
     figure: Annotated[list[str], "figure of the page, may be repeated"] = (),
     mapped_cases: Annotated[int, "most cases the maps of a campaign show"] = 4,
 ) -> dict[str, Any]:
-    """Write the report of a run, a calibration or a campaign: one HTML page with its figures."""
+    """Write the report of a run, a calibration or a campaign: one HTML page with its figures.
+
+    Parameters
+    ----------
+    subject : str
+        Run, folder of a calibration session, or result table of a campaign.
+    file : str | None, optional
+        Page to write, `figures/report.html` of the folder when None.
+    figure : list[str], optional
+        Figures of the page.
+    mapped_cases : int, optional
+        Most cases the maps of a campaign show.
+
+    Returns
+    -------
+    dict[str, Any]
+        Key `report`, the path of the page.
+    """
     from hydromodpy.figures.report import report as write
 
     found = subject_named(subject)
@@ -522,7 +1002,27 @@ def overview(
     folder: Annotated[str | None, "folder of the page, overview/<site> when unset"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Show what is known of a site before any solve: its maps, its records and its stations."""
+    """Show what is known of a site before any solve: its maps, its records and its stations.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    folder : str | None, optional
+        Folder of the page, `overview/<site>` when None.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Key `overview`, the path that was written.
+    """
     from hydromodpy.pipeline.overview import overview as write
 
     return {"overview": str(write(project_of(project, overlay, set), call, folder))}
@@ -536,7 +1036,26 @@ def publish(
     inputs: Annotated[bool, "take the input files their licence allows"] = True,
     force: Annotated[bool, "publish a run that is labelled failed"] = False,
 ) -> dict[str, Any]:
-    """Write a folder that stands alone, with its metadata, ready for an archive like Zenodo."""
+    """Write a folder that stands alone, with its metadata, ready for an archive like Zenodo.
+
+    Parameters
+    ----------
+    runs : list[str]
+        Runs to publish together.
+    target : str
+        Folder or archive to write.
+    archive : str | None, optional
+        `tar` or `zip`.
+    inputs : bool, optional
+        Take the input files their licence allows.
+    force : bool, optional
+        Publish a run that is labelled failed.
+
+    Returns
+    -------
+    dict[str, Any]
+        Key `published`, the path that was written.
+    """
     from hydromodpy.runs.publish import publish as write
 
     found = [run_of(r) for r in runs]
@@ -548,7 +1067,20 @@ def privacy(
     *,
     clean: Annotated[bool, "also remove what the list names"] = False,
 ) -> list[str]:
-    """List what a folder says of the machine and of the person: paths, hosts, names, secrets."""
+    """List what a folder says of the machine and of the person: paths, hosts, names, secrets.
+
+    Parameters
+    ----------
+    run : str
+        Run or published folder.
+    clean : bool, optional
+        Also remove what the list names.
+
+    Returns
+    -------
+    list[str]
+        One sentence per finding.
+    """
     from hydromodpy.runs import privacy
 
     folder = Path(run).expanduser()
@@ -560,7 +1092,23 @@ def privacy(
 
 
 def verify(published: Annotated[str, "published folder"]) -> dict[str, Any]:
-    """Check that a published folder is whole and holds every input its runs read."""
+    """Check that a published folder is whole and holds every input its runs read.
+
+    Parameters
+    ----------
+    published : str
+        Published folder.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `published` and `whole`.
+
+    Raises
+    ------
+    StoreError
+        When the folder has problems.
+    """
     from hydromodpy.runs.publish import verify as check_folder
 
     problems = check_folder(published)
@@ -583,7 +1131,26 @@ def trash(
     force: Annotated[bool, "also a run another one starts from"] = False,
     root: Annotated[str, "folder of the project"] = ".",
 ) -> Any:
-    """Put a run in the trash of its project, take it back, or empty the trash."""
+    """Put a run in the trash of its project, take it back, or empty the trash.
+
+    Parameters
+    ----------
+    run : str | None, optional
+        Run to put away, None lists the trash.
+    restore : bool, optional
+        Take the run back from the trash.
+    empty : bool, optional
+        Delete what the trash holds.
+    force : bool, optional
+        Also trash a run another one starts from.
+    root : str, optional
+        Folder of the project.
+
+    Returns
+    -------
+    Any
+        Names of the deleted runs, table of the trash, or the new or restored folder of the run.
+    """
     from hydromodpy.runs import catalog
 
     if empty:
@@ -600,7 +1167,20 @@ def purge(
     run: RunPath,
     names: Annotated[list[str], 'fields to delete, or "solver"; budget_* takes them all'],
 ) -> dict[str, Any]:
-    """Free the disk of a run: the fields named go, its mesh, tables and final state stay."""
+    """Free the disk of a run: the fields named go, its mesh, tables and final state stay.
+
+    Parameters
+    ----------
+    run : RunPath
+        Folder of a run, or its name in the current folder for its last version.
+    names : list[str]
+        Fields to delete, or `solver`. A pattern such as `budget_*` takes them all.
+
+    Returns
+    -------
+    dict[str, Any]
+        Keys `run` (its folder) and `freed_bytes`.
+    """
     from hydromodpy.runs import catalog
 
     found = run_of(run)
@@ -622,6 +1202,27 @@ def clean(
 
     The folder of the data may serve other projects, so its files stay unless `data_days` is given.
     What a run of this project or its lockfile cites always stays.
+
+    Parameters
+    ----------
+    root : str, optional
+        Folder of the project.
+    solver_files_days : int, optional
+        Age in days of the solver files that go.
+    trash_days : int, optional
+        Age in days of the trashed runs that go.
+    data_days : int | None, optional
+        Also remove the fetched data older than this, in days, that no run cites.
+    dry_run : bool, optional
+        List what would go, delete nothing.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    Any
+        One row per thing that goes, with its size.
     """
     import pandas as pd
 
@@ -655,7 +1256,30 @@ def init(
     example: Annotated[str | None, "name of an example, `hmp example` lists them"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Write a project file to start from, or a copy of an example."""
+    """Write a project file to start from, or a copy of an example.
+
+    Parameters
+    ----------
+    folder : str, optional
+        Folder of the new project.
+    start : str | None, optional
+        File to start from: synthetic (the default), dem or france.
+    example : str | None, optional
+        Name of an example to copy, `hmp example` lists them.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Key `project`, the written project file or the folder of the copied example.
+
+    Raises
+    ------
+    UsageError
+        When both `start` and `example` are given.
+    """
     from hydromodpy.api.examples import install, starter
 
     if start and example:
@@ -671,7 +1295,21 @@ def init(
 def example(
     name: Annotated[str | None, "example to describe"] = None, *, call: Call | None = None
 ) -> Any:
-    """List the examples, or say what one shows."""
+    """List the examples, or say what one shows.
+
+    Parameters
+    ----------
+    name : str | None, optional
+        Example to describe, None lists them.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    Any
+        List of the examples, or the description of one.
+    """
     from hydromodpy.api.examples import describe, examples
 
     return examples(call) if name is None else describe(name, call)
@@ -682,7 +1320,20 @@ def explain(
     *,
     project: Annotated[str | None, "project file, to say who wrote the key"] = None,
 ) -> dict[str, Any]:
-    """Say what a key of a project file means: its unit, its form, its default, its origin."""
+    """Say what a key of a project file means: its unit, its form, its default, its origin.
+
+    Parameters
+    ----------
+    key : str
+        Dotted key, such as model.K or solver.complexity.
+    project : str | None, optional
+        Project file, to say who wrote the key.
+
+    Returns
+    -------
+    dict[str, Any]
+        Description, form, default and author of the key.
+    """
     from hydromodpy.config.explain import explain as describe
 
     return describe(key, project_of(project) if project else None)
@@ -695,7 +1346,24 @@ def config(
     set: Sets = (),  # noqa: A002
     upgrade: Annotated[bool, "write the file in the names of today, beside it"] = False,
 ) -> str:
-    """Print the project once its files are laid over one another, with the origin of each key."""
+    """Print the project once its files are laid over one another, with the origin of each key.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    upgrade : bool, optional
+        Write the file in the names of today, beside it.
+
+    Returns
+    -------
+    str
+        Text of the project, or what the upgrade did.
+    """
     from hydromodpy.config.explain import upgrade as rewritten
     from hydromodpy.config.write import project_text
     from hydromodpy.io import atomic_write_text
@@ -710,7 +1378,13 @@ def config(
 
 
 def schema() -> dict[str, Any]:
-    """The JSON schema of a project file, for an editor or a form."""
+    """The JSON schema of a project file, for an editor or a form.
+
+    Returns
+    -------
+    dict[str, Any]
+        The JSON schema.
+    """
     from hydromodpy.config.schema import json_schema
 
     return json_schema()
@@ -724,7 +1398,27 @@ def lock(
     set: Sets = (),  # noqa: A002
     call: Call | None = None,
 ) -> dict[str, Any]:
-    """Write hydromodpy.lock: the digest of each input, so a frozen run reads the same data."""
+    """Write hydromodpy.lock: the digest of each input, so a frozen run reads the same data.
+
+    Parameters
+    ----------
+    project : Project
+        Project file, or the folder that holds project.toml.
+    check : bool, optional
+        Compare the lock with the files on disk, and write nothing.
+    overlay : Overlays, optional
+        Files laid over the project file.
+    set : Sets, optional
+        Assignments `key.path=value` laid over the project.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, Any]
+        Key `lock`, the path of the lockfile.
+    """
     from hydromodpy.data.lock import check_project, lock_project, lockfile_path
 
     loaded = project_of(project, overlay, set)
@@ -738,7 +1432,18 @@ def lock(
 
 
 def doctor(root: Annotated[str, "folder of the project"] = ".") -> list[dict[str, Any]]:
-    """Look at the installation and at the runs of a project, one line per check."""
+    """Look at the installation and at the runs of a project, one line per check.
+
+    Parameters
+    ----------
+    root : str, optional
+        Folder of the project.
+
+    Returns
+    -------
+    list[dict[str, Any]]
+        One row per check, as given by `api.doctor.checks`.
+    """
     from hydromodpy.api.doctor import checks
 
     return checks(Path(root))
@@ -747,7 +1452,21 @@ def doctor(root: Annotated[str, "folder of the project"] = ".") -> list[dict[str
 def install_binaries(
     *, force: Annotated[bool, "download them again"] = False, call: Call | None = None
 ) -> dict[str, str]:
-    """Download the MODFLOW executables."""
+    """Download the MODFLOW executables.
+
+    Parameters
+    ----------
+    force : bool, optional
+        Download the executables again.
+    call : Call | None, optional
+        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
+        host and path.
+
+    Returns
+    -------
+    dict[str, str]
+        File name -> path of each installed file.
+    """
     from hydromodpy.api.binaries import install
 
     return {name: str(path) for name, path in install(call, force=force).items()}

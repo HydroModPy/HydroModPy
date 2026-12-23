@@ -77,6 +77,23 @@ __all__ = sorted([*FACADE, *FOLDERS, "__version__"])
 
 
 def __getattr__(name: str):
+    """Give a public name of the package, loaded on first use.
+
+    Parameters
+    ----------
+    name : str
+        Attribute asked on the package.
+
+    Returns
+    -------
+    Any
+        The package version, a folder module of `FOLDERS`, or a name of `FACADE`.
+
+    Raises
+    ------
+    AttributeError
+        When the name is not public.
+    """
     if name == "__version__":
         from importlib.metadata import version
 
@@ -89,4 +106,11 @@ def __getattr__(name: str):
 
 
 def __dir__() -> list[str]:
+    """List the names of the package, the lazy ones included.
+
+    Returns
+    -------
+    list[str]
+        Sorted names.
+    """
     return sorted([*globals(), *FACADE, *FOLDERS, "__version__"])

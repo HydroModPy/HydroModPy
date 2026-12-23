@@ -116,7 +116,20 @@ class Study(Options):
 
 
 def acdd_attributes(study: Study | None, run_id: str) -> dict[str, object]:
-    """ACDD-1.3 global attributes built from `[study]` and the run identifier."""
+    """ACDD-1.3 global attributes built from `[study]` and the run identifier.
+
+    Parameters
+    ----------
+    study : Study | None
+        Description of the study, from `[study]`, None for none.
+    run_id : str
+        Identifier of the run.
+
+    Returns
+    -------
+    dict[str, object]
+        Global attributes by name.
+    """
     attrs: dict[str, object] = {
         "id": run_id,
         "date_created": datetime.now(UTC).replace(microsecond=0).isoformat(),
@@ -143,7 +156,18 @@ def acdd_attributes(study: Study | None, run_id: str) -> dict[str, object]:
 
 
 def _clean_attrs(attrs: dict[str, object]) -> dict[str, object]:
-    """Strip None values and convert booleans to integers so NetCDF4 export never fails."""
+    """Strip None values and convert booleans to integers so NetCDF4 export never fails.
+
+    Parameters
+    ----------
+    attrs : dict[str, object]
+        Attributes to write.
+
+    Returns
+    -------
+    dict[str, object]
+        Copy without None values and `_FillValue`, booleans turned into integers.
+    """
     out: dict[str, object] = {}
     for key, value in attrs.items():
         if value is None or key == "_FillValue":
@@ -156,7 +180,22 @@ def _clean_attrs(attrs: dict[str, object]) -> dict[str, object]:
 
 
 def chunks(shape: tuple[int, ...], itemsize: int, chunk_bytes: int) -> tuple[int, ...]:
-    """Chunks of about `chunk_bytes`: whole time steps when one fits, else a slice of cells."""
+    """Chunks of about `chunk_bytes`: whole time steps when one fits, else a slice of cells.
+
+    Parameters
+    ----------
+    shape : tuple[int, ...]
+        Shape of the array, time first. Set in `runs.zarr_store.FolderStore.write_field`.
+    itemsize : int
+        Size of one value, in bytes. Set in `runs.zarr_store.FolderStore.write_field`.
+    chunk_bytes : int
+        Target size of a chunk, in bytes.
+
+    Returns
+    -------
+    tuple[int, ...]
+        Chunk shape: whole time steps when one fits, else one step and a slice of the last axis.
+    """
     n_t, rest = shape[0], tuple(max(1, size) for size in shape[1:])
     per_step = int(np.prod(rest)) * itemsize
     if per_step <= chunk_bytes:
@@ -166,7 +205,18 @@ def chunks(shape: tuple[int, ...], itemsize: int, chunk_bytes: int) -> tuple[int
 
 
 def blosc(level: int):
-    """The codec of a time-varying field: Blosc zstd, bit shuffle, no fixed block size."""
+    """The codec of a time-varying field: Blosc zstd, bit shuffle, no fixed block size.
+
+    Parameters
+    ----------
+    level : int
+        Compression level of zstd.
+
+    Returns
+    -------
+    BloscCodec
+        Codec for a time-varying field.
+    """
     from zarr.codecs import BloscCodec
 
     return BloscCodec(cname="zstd", clevel=level, shuffle="bitshuffle", blocksize=0)
@@ -174,7 +224,31 @@ def blosc(level: int):
 
 @dataclass
 class FolderStore:
-    """The store of one run folder."""
+    """The store of one run folder.
+
+    Parameters
+    ----------
+    folder : Path
+        Run folder.
+    run_id : str
+        Identifier of the run.
+    n_cells : int
+        Number of cells of the mesh.
+    n_layers : int
+        Number of layers.
+    precision : Precision, optional
+        Precision of the time-varying fields, from `[run]`.
+    storage : StorageOptions
+        Storage settings, from `[run.storage]`.
+    footer : dict[str, str], optional
+        Entries added to the footer of each Parquet table.
+    defaults : dict[str, dict[str, object]], optional
+        Values by table and column that fill the missing ones.
+    study : Study | None, optional
+        Description of the study, from `[study]`.
+    n_time : int | None, optional
+        Number of saved intervals, None before `write_time`.
+    """
 
     folder: Path
     run_id: str
@@ -188,7 +262,13 @@ class FolderStore:
     n_time: int | None = None
 
     def root(self):
-        """The flat root group of `fields.zarr`, created with CF/ACDD/UGRID metadata and axes."""
+        """The flat root group of `fields.zarr`, created with CF/ACDD/UGRID metadata and axes.
+
+        Returns
+        -------
+        zarr.Group
+            Root group of `fields.zarr`, opened or created.
+        """
         import zarr
 
         path = self.folder / "fields.zarr"
@@ -225,7 +305,24 @@ class FolderStore:
         steady: np.ndarray | None = None,
         dated: bool = True,
     ) -> None:
-        """Write `time` (end of each saved interval), optional `time_bounds` and `period_steady`."""
+        """Write `time` (end of each saved interval), optional `time_bounds` and `period_steady`.
+
+        Parameters
+        ----------
+        ends_epoch_s : np.ndarray
+            End of each saved interval, in s since 1970.
+        bounds_epoch_s : np.ndarray | None, optional
+            Start and end of each interval (time, 2), in s since 1970, None to write none.
+        steady : np.ndarray | None, optional
+            Flag per saved instant (0 transient, 1 steady), None to write none.
+        dated : bool, optional
+            Whether the times are real dates.
+
+        Raises
+        ------
+        ValueError
+            When a shape does not match the number of intervals.
+        """
         values = np.asarray(ends_epoch_s, dtype=np.int64)
         group = self.root()
         for existing in ("time", "time_bounds", "period_steady"):
@@ -277,7 +374,15 @@ class FolderStore:
     def write_budget_policy(
         self, policy: str, kept_terms: tuple[str, ...] | list[str] | None = None
     ) -> None:
-        """Record at the root of `fields.zarr` which budget terms were kept."""
+        """Record at the root of `fields.zarr` which budget terms were kept.
+
+        Parameters
+        ----------
+        policy : str
+            Budget policy of the run.
+        kept_terms : tuple[str, ...] | list[str] | None, optional
+            Budget terms that were kept, None to write none.
+        """
         group = self.root()
         group.attrs["budget_policy"] = str(policy)
         if kept_terms is not None:
@@ -295,6 +400,24 @@ class FolderStore:
 
         Time-varying fields are rounded to the store precision and written from time index
         `start`; static fields are written whole with sentinels masked.
+
+        Parameters
+        ----------
+        name : str
+            Name of a field in `FIELDS`.
+        values : np.ndarray
+            Values of the field, time first for a time-varying one.
+        start : int, optional
+            First time index written.
+        species : str | None, optional
+            Solute of a concentration, None for another field.
+        transport : str | None, optional
+            Name of the transport, None for another field.
+
+        Raises
+        ------
+        ValueError
+            When a time-varying field is written before `write_time`.
         """
         check_field(name)
         f = FIELDS[name]
@@ -359,7 +482,23 @@ class FolderStore:
         fill_value: object = None,
         compressors=None,
     ) -> None:
-        """Write one static array at `path` of `fields.zarr`, creating parent groups if needed."""
+        """Write one static array at `path` of `fields.zarr`, creating parent groups if needed.
+
+        Parameters
+        ----------
+        path : str
+            Path of the array inside `fields.zarr`, with `/` between groups.
+        values : np.ndarray
+            Values to write. An existing array is replaced.
+        dimension_names : tuple[str, ...], optional
+            Names of the dimensions.
+        attrs : dict[str, object] | None, optional
+            Attributes of the array.
+        fill_value : object, optional
+            Fill value, None to use `_FillValue` of `attrs` or zero.
+        compressors : list | None, optional
+            Zarr codecs, None for no compression.
+        """
         group = self.root()
         *parents, name = path.split("/")
         for part in parents:
@@ -391,7 +530,19 @@ class FolderStore:
         attrs: dict[str, object] | None = None,
         dimension_names: tuple[str, ...] = (),
     ) -> None:
-        """Write one array of `final_state.zarr` in float64 (or string ids) for exact restart."""
+        """Write one array of `final_state.zarr` in float64 (or string ids) for exact restart.
+
+        Parameters
+        ----------
+        name : str
+            Name of the array.
+        values : np.ndarray
+            Numbers, stored in float64, or string ids.
+        attrs : dict[str, object] | None, optional
+            Attributes of the array. Its `at` goes to the root group.
+        dimension_names : tuple[str, ...], optional
+            Names of the dimensions.
+        """
         import zarr
 
         path = self.folder / "final_state.zarr"
@@ -430,7 +581,20 @@ class FolderStore:
             array.attrs.update(_clean_attrs(raw_attrs))
 
     def write_table(self, name: str, frame) -> None:
-        """Write one table of `TABLES` as `tables/<name>.parquet` with units and format footer."""
+        """Write one table of `TABLES` as `tables/<name>.parquet` with units and format footer.
+
+        Parameters
+        ----------
+        name : str
+            Name of a table in `TABLES`.
+        frame : DataFrame
+            Rows to add. A row with the same primary key replaces the old one.
+
+        Raises
+        ------
+        ResultsError
+            When the frame does not fit the columns of the table.
+        """
         import pandas as pd
         import pyarrow as pa
 
@@ -470,7 +634,17 @@ class FolderStore:
 
 
 def write_layer(folder: Path, name: str, frame) -> None:
-    """tables/<name>.parquet: a GeoDataFrame as GeoParquet, with the box of each row and `FORMAT`."""
+    """tables/<name>.parquet: a GeoDataFrame as GeoParquet, with the box of each row and `FORMAT`.
+
+    Parameters
+    ----------
+    folder : Path
+        Run folder. From `RunFolder.path`.
+    name : str
+        Name of the table. Set in `pipeline.record.write_layers`.
+    frame : GeoDataFrame
+        Geometries and their columns. Set in `pipeline.record.write_layers`.
+    """
     import pyarrow.parquet as pq
 
     target = folder / "tables" / f"{name}.parquet"

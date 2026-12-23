@@ -26,7 +26,33 @@ from hydromodpy.terrain.dem import Raster
 
 @dataclass(frozen=True)
 class SoilColumns:
-    """Geometry, weights and optional raster properties of the soil columns."""
+    """Geometry, weights and optional raster properties of the soil columns.
+
+    Parameters
+    ----------
+    cell_index : np.ndarray
+        Flat (y, x) index of the forcing cell of each column, (N,).
+    class_index : np.ndarray
+        Capacity class inside the cell, 0 when uniform, (N,).
+    x : np.ndarray
+        Easting of the cell centre of each column, model CRS, (N,).
+    y : np.ndarray
+        Northing of the cell centre of each column, model CRS, (N,).
+    ru_shape : np.ndarray
+        Class capacity over basin mean capacity, 1.0 when uniform, (N,).
+    cell_fraction : np.ndarray
+        Share of its forcing cell each column covers, summing to 1 per cell, (N,).
+    basin_weight : np.ndarray
+        Share of the catchment each column covers, summing to 1, (N,).
+    raster_mean_mm : float | None, optional
+        Basin mean capacity of the raster in mm, None without a raster.
+    impervious : np.ndarray | None, optional
+        Sealed share of each column, None without a map.
+    curve_number : np.ndarray | None, optional
+        Curve number (AMC II) of each column, None without a map.
+    infiltration_ratio : np.ndarray | None, optional
+        Infiltration ratio of each column, None without a map.
+    """
 
     cell_index: np.ndarray  # (N,) int, flat (y, x) index of the forcing cell
     class_index: np.ndarray  # (N,) int, capacity class inside the cell (0 if uniform)
@@ -45,6 +71,25 @@ def cell_weights(x: np.ndarray, y: np.ndarray, outline: object | None) -> np.nda
     """Catchment area share of each forcing cell in row-major order, summing to 1.
 
     Equal shares without an outline. A grid that misses the catchment is refused.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Easting of the forcing cell centres, (nx,).
+    y : np.ndarray
+        Northing of the forcing cell centres, (ny,).
+    outline : object | None
+        Catchment polygon (shapely), None for equal shares.
+
+    Returns
+    -------
+    np.ndarray
+        Share of the catchment in each forcing cell, row-major, summing to 1.
+
+    Raises
+    ------
+    DataError
+        When the grid does not touch the catchment (E209).
     """
     import shapely
 
@@ -64,7 +109,22 @@ def cell_weights(x: np.ndarray, y: np.ndarray, outline: object | None) -> np.nda
 
 
 def uniform_columns(x: np.ndarray, y: np.ndarray, weights: np.ndarray) -> SoilColumns:
-    """One uniform soil column per forcing cell when no capacity raster is given."""
+    """One uniform soil column per forcing cell when no capacity raster is given.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Easting of the forcing cell centres, (nx,). From `model.soil.weather_grids`.
+    y : np.ndarray
+        Northing of the forcing cell centres, (ny,). From `model.soil.weather_grids`.
+    weights : np.ndarray
+        Share of the catchment in each forcing cell, from `model.soil_columns.cell_weights`.
+
+    Returns
+    -------
+    SoilColumns
+        One column per forcing cell.
+    """
     n = x.size * y.size
     return SoilColumns(
         cell_index=np.arange(n),
@@ -86,7 +146,37 @@ def capacity_classes(
     weights: np.ndarray,
     n_classes: int = 10,
 ) -> SoilColumns:
-    """Partition each forcing cell into up to ``n_classes`` equal-count RU classes (mm)."""
+    """Partition each forcing cell into up to ``n_classes`` equal-count RU classes (mm).
+
+    Parameters
+    ----------
+    capacity : Raster
+        Raster of available water capacity in mm. From `model.soil._capacity_raster`.
+    x : np.ndarray
+        Easting of the forcing cell centres, in `crs`. From `model.soil.weather_grids`.
+    y : np.ndarray
+        Northing of the forcing cell centres, in `crs`. From `model.soil.weather_grids`.
+    crs : str
+        CRS of the forcing grid. From `Site.crs`.
+    bbox : tuple[float, float, float, float] | None
+        Extent (xmin, ymin, xmax, ymax) that gives the cell size of a 1x1 grid, None otherwise. From
+        `Site.bounds`.
+    weights : np.ndarray
+        Share of the catchment in each forcing cell, from `model.soil_columns.cell_weights`.
+    n_classes : int, optional
+        Most classes per forcing cell, each with an equal number of pixels. From
+        `SoilCapacity.classes`.
+
+    Returns
+    -------
+    SoilColumns
+        Columns with their capacity shape and the basin mean capacity.
+
+    Raises
+    ------
+    DataError
+        When the raster holds negative values, misses a forcing cell or averages 0 mm (E201).
+    """
     dx, dy = _grid_steps(x, y, bbox)
     px, py, values = _raster_pixels(
         capacity, crs, (x.min() - dx, y.min() - dy, x.max() + dx, y.max() + dy)
@@ -160,6 +250,35 @@ def catchment_cell_means(
     """Mean of a soil map over each forcing cell inside ``outline``, row-major flat.
 
     Cells outside the catchment take the catchment mean and carry zero basin weight.
+
+    Parameters
+    ----------
+    raster : Raster
+        Soil map. Set in `model.soil.compute_soil`.
+    name : str
+        Map family, a key of `SOILMAPS`. Set in `model.soil.compute_soil`.
+    x : np.ndarray
+        Easting of the forcing cell centres, in `crs`. From `model.soil.weather_grids`.
+    y : np.ndarray
+        Northing of the forcing cell centres, in `crs`. From `model.soil.weather_grids`.
+    crs : str
+        CRS of the forcing grid. From `Site.crs`.
+    bbox : tuple[float, float, float, float] | None
+        Extent (xmin, ymin, xmax, ymax) that gives the cell size of a 1x1 grid, None otherwise. From
+        `Site.bounds`.
+    outline : object | None
+        Catchment polygon (shapely), None to keep all pixels of the grid. Set in
+        `model.soil.soil_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Mean of each forcing cell, row-major, the catchment mean for a cell without pixels.
+
+    Raises
+    ------
+    DataError
+        When no pixel is inside or a mean is outside the range of the map (E201).
     """
     from shapely import contains_xy
 
@@ -194,7 +313,21 @@ def catchment_cell_means(
 
 
 def with_maps(columns: SoilColumns, maps: dict[str, np.ndarray | None]) -> SoilColumns:
-    """Attach per-cell map arrays to each column via ``columns.cell_index``."""
+    """Attach per-cell map arrays to each column via ``columns.cell_index``.
+
+    Parameters
+    ----------
+    columns : SoilColumns
+        Columns of the forcing grid. Set in `model.soil.compute_soil`.
+    maps : dict[str, np.ndarray | None]
+        Value of each forcing cell by field name, None for a map that is not given. Set in
+        `model.soil.compute_soil`.
+
+    Returns
+    -------
+    SoilColumns
+        Columns with the map values on each column.
+    """
     return replace(
         columns,
         **{n: None if v is None else v[columns.cell_index] for n, v in maps.items()},
@@ -202,7 +335,22 @@ def with_maps(columns: SoilColumns, maps: dict[str, np.ndarray | None]) -> SoilC
 
 
 def aggregate_to_cells(values_tn: np.ndarray, columns: SoilColumns, n_cells: int) -> np.ndarray:
-    """Area-weighted sum of column values ``(T, N)`` back onto forcing cells ``(T, n_cells)``."""
+    """Area-weighted sum of column values ``(T, N)`` back onto forcing cells ``(T, n_cells)``.
+
+    Parameters
+    ----------
+    values_tn : np.ndarray
+        Value per day and column, (T, N). From `model.soil.column_balance`.
+    columns : SoilColumns
+        Columns with their forcing cell and `cell_fraction`.
+    n_cells : int
+        Number of forcing cells.
+
+    Returns
+    -------
+    np.ndarray
+        Area-weighted values per forcing cell, (T, n_cells).
+    """
     weighted = (values_tn * columns.cell_fraction).T
     out = np.zeros((n_cells, values_tn.shape[0]), dtype=np.float64)
     np.add.at(out, columns.cell_index, weighted)
@@ -212,7 +360,29 @@ def aggregate_to_cells(values_tn: np.ndarray, columns: SoilColumns, n_cells: int
 def _grid_steps(
     x: np.ndarray, y: np.ndarray, bbox: tuple[float, float, float, float] | None
 ) -> tuple[float, float]:
-    """Return ``(dx, dy)`` of the regular forcing grid, falling back to ``bbox`` for 1x1."""
+    """Return ``(dx, dy)`` of the regular forcing grid, falling back to ``bbox`` for 1x1.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Easting of the forcing cell centres.
+    y : np.ndarray
+        Northing of the forcing cell centres.
+    bbox : tuple[float, float, float, float] | None
+        Extent (xmin, ymin, xmax, ymax) read for a 1x1 grid, None without one. From `Site.bounds`.
+
+    Returns
+    -------
+    dx : float
+        Cell size along x.
+    dy : float
+        Cell size along y.
+
+    Raises
+    ------
+    DataError
+        When a 1x1 grid has no `bbox` (E201).
+    """
     dx = float(abs(x[1] - x[0])) if x.size > 1 else None
     dy = float(abs(y[1] - y[0])) if y.size > 1 else None
     if dx is None and dy is None:
@@ -223,7 +393,22 @@ def _grid_steps(
 
 
 def _nearest_center(values: np.ndarray, centers: np.ndarray, step: float) -> np.ndarray:
-    """Index in regular 1-D ``centers`` (ascending or descending) nearest each coordinate."""
+    """Index in regular 1-D ``centers`` (ascending or descending) nearest each coordinate.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Coordinates to place. From `model.soil_columns._raster_pixels`.
+    centers : np.ndarray
+        Regular 1D centres, ascending or descending. From `model.soil.weather_grids`.
+    step : float
+        Spacing of the centres. From `model.soil_columns._grid_steps`.
+
+    Returns
+    -------
+    np.ndarray
+        Index of the nearest centre of each value, clipped to the grid.
+    """
     order = np.argsort(centers)
     # Direct division avoids allocating an (n_pixels, n_centers) matrix on fine rasters.
     k = np.rint((values - centers[order[0]]) / step).astype(np.int64)
@@ -233,7 +418,27 @@ def _nearest_center(values: np.ndarray, centers: np.ndarray, step: float) -> np.
 def _raster_pixels(
     raster: Raster, crs: str, within: tuple[float, float, float, float]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Valid pixel centres in ``crs`` and their float64 values inside bounding box ``within``."""
+    """Valid pixel centres in ``crs`` and their float64 values inside bounding box ``within``.
+
+    Parameters
+    ----------
+    raster : Raster
+        Raster to read. From `model.soil._capacity_raster` or set in `model.soil.compute_soil`.
+    crs : str
+        CRS of the returned coordinates. From `Site.crs`.
+    within : tuple[float, float, float, float]
+        Box (xmin, ymin, xmax, ymax) in `crs` that limits the pixels read. Set in
+        `model.soil_columns.capacity_classes` or `model.soil_columns.catchment_cell_means`.
+
+    Returns
+    -------
+    px : np.ndarray
+        x of each valid pixel centre, in `crs`.
+    py : np.ndarray
+        y of each valid pixel centre, in `crs`.
+    values : np.ndarray
+        Pixel values, float64.
+    """
     from pyproj import CRS, Transformer
 
     a, b, c, d, e, f = raster.transform

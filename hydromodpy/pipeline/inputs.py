@@ -30,7 +30,19 @@ WATER_KINDS = ("recharge", "runoff")
 def write_inputs(
     store: FolderStore, loaded: dict[str, Loaded], soil: SoilProduct | None, site: Site
 ) -> None:
-    """Write the records, the grids of weather and the soil columns of the run."""
+    """Write the records, the grids of weather and the soil columns of the run.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind. From `DataStep.loaded`.
+    soil : SoilProduct | None
+        Daily soil balance, None without a soil. From `Prepared.soil`.
+    site : Site
+        Site of the run. From `Prepared.site`.
+    """
     records = [_rows(kind, item) for kind, item in loaded.items() if item.records]
     for kind, grids in weather_grids(loaded, soil).items():
         for name, grid in _named(kind, grids, loaded):
@@ -47,6 +59,32 @@ def write_inputs(
 
 
 def _table(kind: str, station: str, stamps, values, unit: str, source: str, x=None, y=None):
+    """Build the rows of one series for the table `records`.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of the series. Set in `pipeline.inputs.write_inputs`.
+    station : str
+        Station identifier.
+    stamps : array-like
+        Date of each value.
+    values : array-like
+        Values of the series.
+    unit : str
+        Unit of the values.
+    source : str
+        Source of the series.
+    x : float, optional
+        x coordinate of the station, None when unknown. Set in `pipeline.inputs._rows`.
+    y : float, optional
+        y coordinate of the station, None when unknown. Set in `pipeline.inputs._rows`.
+
+    Returns
+    -------
+    DataFrame
+        One row per value.
+    """
     return pd.DataFrame(
         {
             "variable": kind,
@@ -62,7 +100,20 @@ def _table(kind: str, station: str, stamps, values, unit: str, source: str, x=No
 
 
 def _rows(kind: str, item: Loaded) -> pd.DataFrame:
-    """The rows of the series of one kind."""
+    """The rows of the series of one kind.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of the series. Set in `pipeline.inputs.write_inputs`.
+    item : Loaded
+        Loaded data of the kind. Set in `pipeline.inputs.write_inputs`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Rows of every record of the kind.
+    """
     return pd.concat(
         [
             _table(kind, r.station_id or r.source, r.stamps, r.values, r.unit, r.source, r.x, r.y)
@@ -73,7 +124,26 @@ def _rows(kind: str, item: Loaded) -> pd.DataFrame:
 
 
 def _catchment_rows(kind: str, grids, loaded, soil: SoilProduct | None, site: Site):
-    """The mean of a grid over the catchment, mm/day."""
+    """The mean of a grid over the catchment, mm/day.
+
+    Parameters
+    ----------
+    kind : str
+        "recharge" or "runoff". Set in `pipeline.inputs.write_inputs`.
+    grids : list
+        Grids of the kind. Set in `pipeline.inputs.write_inputs`.
+    loaded : dict
+        Data of the run by kind. From `DataStep.loaded`.
+    soil : SoilProduct | None
+        Daily soil balance, None without a soil. From `Prepared.soil`.
+    site : Site
+        Site whose watershed limits the mean. From `Prepared.site`.
+
+    Returns
+    -------
+    DataFrame
+        Rows of the catchment mean in mm/day.
+    """
     if soil is not None:
         weights = soil.columns.basin_weight
         values = getattr(soil.fluxes, kind) @ weights
@@ -88,7 +158,22 @@ def _catchment_rows(kind: str, grids, loaded, soil: SoilProduct | None, site: Si
 
 
 def weather_grids(loaded: dict[str, Loaded], soil: SoilProduct | None) -> dict[str, list[Gridded]]:
-    """The grids of each kind of weather. The water the soil gives takes the place of the loaded one."""
+    """Give the grids of each kind of weather.
+
+    The water the soil gives takes the place of the loaded one.
+
+    Parameters
+    ----------
+    loaded : dict[str, Loaded]
+        Data of the run by kind. From `DataStep.loaded`.
+    soil : SoilProduct | None
+        Daily soil balance, None without a soil. From `Prepared.soil`.
+
+    Returns
+    -------
+    dict[str, list[Gridded]]
+        Grids of each kind of weather.
+    """
     found = {
         kind: grids_of(item)
         for kind, item in loaded.items()
@@ -102,7 +187,22 @@ def weather_grids(loaded: dict[str, Loaded], soil: SoilProduct | None) -> dict[s
 
 
 def _named(kind: str, grids: list[Gridded], loaded: dict[str, Loaded]):
-    """The grids kept for a kind. The two radiations are two quantities, each under its name."""
+    """The grids kept for a kind. The two radiations are two quantities, each under its name.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of weather. Set in `pipeline.inputs.write_inputs`.
+    grids : list[Gridded]
+        Grids of the kind. Set in `pipeline.inputs.write_inputs`.
+    loaded : dict[str, Loaded]
+        Data of the run by kind. From `DataStep.loaded`.
+
+    Returns
+    -------
+    iterable
+        Pairs of name and grid to write.
+    """
     if kind == "radiation" and loaded[kind].fields:
         names = [next(iter(field.data_vars)) for field in loaded[kind].fields]
         return dict(zip(names, grids, strict=True)).items()
@@ -110,7 +210,23 @@ def _named(kind: str, grids: list[Gridded], loaded: dict[str, Loaded]):
 
 
 def _write_grid(store: FolderStore, name: str, grid: Gridded, unit: str, crs: str | None) -> None:
-    """One grid under `forcing/<name>/`, with its own axes. A map that holds for the run has no time."""
+    """Write one grid under `forcing/<name>/`, with its own axes.
+
+    A map that holds for the run has no time.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    name : str
+        Folder of the grid under `forcing/`. Set in `pipeline.inputs.write_inputs`.
+    grid : Gridded
+        Grid of one kind of weather. Set in `pipeline.inputs.write_inputs`.
+    unit : str
+        Unit of the values.
+    crs : str | None
+        CRS used when the grid has none. From `Site.crs`.
+    """
     place = f"forcing/{name}"
     if grid.stamps is not None:
         _write_time(store, place, grid.stamps)
@@ -133,6 +249,17 @@ def _write_grid(store: FolderStore, name: str, grid: Gridded, unit: str, crs: st
 
 
 def _write_time(store: FolderStore, place: str, stamps) -> None:
+    """Write a time axis in seconds since 1970.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    place : str
+        Group of the axis.
+    stamps : array-like
+        Dates of the axis. From `Gridded.stamps` or `SoilProduct.days`.
+    """
     attrs = {"units": "seconds since 1970-01-01T00:00:00Z", "standard_name": "time", "axis": "T"}
     seconds = np.asarray(stamps, dtype="datetime64[s]").astype(np.int64)
     store.write_array(f"{place}/time", seconds, ("time",), attrs)
@@ -143,7 +270,17 @@ def _write_time(store: FolderStore, place: str, stamps) -> None:
 
 @dataclass(frozen=True)
 class SoilSeries:
-    """A daily series of the soil columns: where it is in the product, and what it says."""
+    """A daily series of the soil columns: where it is in the product, and what it says.
+
+    Parameters
+    ----------
+    attribute : str
+        Name of the series in the soil fluxes.
+    kind : str
+        "velocity" for a flux from mm/day, "length" for a storage from mm.
+    says : str
+        Long name of the series.
+    """
 
     attribute: str
     kind: str  # "velocity" from mm/day, or "length" from mm
@@ -169,7 +306,15 @@ SOIL_SERIES = {
 
 
 def write_soil(store: FolderStore, soil: SoilProduct) -> None:
-    """The daily fluxes and storages of each soil column, and where each column is."""
+    """The daily fluxes and storages of each soil column, and where each column is.
+
+    Parameters
+    ----------
+    store : FolderStore
+        Run store to write in. Set in `pipeline.record.record`.
+    soil : SoilProduct
+        Daily soil balance. From `Prepared.soil`.
+    """
     _write_time(store, "soil", soil.days)
     for name, series in SOIL_SERIES.items():
         values = getattr(soil.fluxes, series.attribute)

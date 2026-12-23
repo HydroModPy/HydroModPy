@@ -50,7 +50,21 @@ Conductivity = Annotated[
 
 @dataclass(frozen=True)
 class Barrier:
-    """One flow barrier: one row per barred (face, layer), `cell_a` < `cell_b`, `hydchr` in 1/s."""
+    """One flow barrier, one row per barred face and layer.
+
+    Parameters
+    ----------
+    name : str
+        Name of the barrier or of the lake that owns the cutoff wall.
+    cell_a : np.ndarray
+        Lower cell id of the face of each row, (n_rows,).
+    cell_b : np.ndarray
+        Higher cell id of the face of each row, (n_rows,).
+    layer : np.ndarray
+        Layer of each row, (n_rows,), from 0 at the top.
+    hydchr : np.ndarray
+        Hydraulic characteristic of each row, (n_rows,), in 1/s.
+    """
 
     name: str
     cell_a: np.ndarray  # (n_rows,) int64
@@ -60,7 +74,18 @@ class Barrier:
 
 
 def vertex_stations(line: LineString) -> np.ndarray:
-    """Normalised cumulative arc-length station [0, 1] of each vertex of `line`."""
+    """Normalised cumulative arc-length station [0, 1] of each vertex of `line`.
+
+    Parameters
+    ----------
+    line : LineString
+        Trace of the wall, a shapely LineString.
+
+    Returns
+    -------
+    np.ndarray
+        Cumulative arc length of each vertex divided by the line length, from 0 to 1.
+    """
     coords = np.asarray(line.coords, dtype=float)[:, :2]
     seg = np.linalg.norm(np.diff(coords, axis=0), axis=1)
     cum = np.concatenate([[0.0], np.cumsum(seg)])
@@ -69,7 +94,23 @@ def vertex_stations(line: LineString) -> np.ndarray:
 
 
 def _interp_depth(s: float, depths: list[float], stations: np.ndarray) -> float:
-    """The depth at normalised position `s`, interpolated between the per-vertex depths."""
+    """The depth at normalised position `s`, interpolated between the per-vertex depths.
+
+    Parameters
+    ----------
+    s : float
+        Normalised position along the line, clipped to [0, 1]. From `BarrierFace.s`.
+    depths : list[float]
+        Depth of the wall foot under its crest, in m, one value or one per vertex. From
+        `WallLine.options` or `WallOptions.depth`.
+    stations : np.ndarray
+        Normalised position of each vertex, from `model.barriers.vertex_stations`.
+
+    Returns
+    -------
+    float
+        Depth at `s`, in m.
+    """
     if len(depths) == 1:
         return float(depths[0])
     return float(np.interp(max(0.0, min(1.0, s)), stations, depths))
@@ -80,6 +121,21 @@ def trace_weight(faces: Sequence[BarrierFace], trace_length: float) -> tuple[flo
 
     Each face leakance is multiplied by L_trace / sum(L_faces); the weight never exceeds 1,
     since a chain of faces is never shorter than the trace.
+
+    Parameters
+    ----------
+    faces : Sequence[BarrierFace]
+        Mesh faces cut by the wall. From `mesh.cells.barrier_faces_from_line` or
+        `model.lake_wall.cutoff_wall_faces`.
+    trace_length : float
+        Length of the line inside the model footprint, in m.
+
+    Returns
+    -------
+    chain : float
+        Total length of the faces, in m.
+    weight : float
+        Factor on the leakance of each face, 1 at most.
     """
     chain = float(sum(f.length for f in faces))
     if chain <= 0.0 or trace_length <= 0.0:
@@ -102,6 +158,32 @@ def barrier_band(
 
     The crest is `crest`, else the higher cell top of the face; the foot is `base`, else
     the crest minus the depth at the face station.
+
+    Parameters
+    ----------
+    face : BarrierFace
+        Mesh face cut by the wall. Set in `model.barriers.barrier_of_faces` or
+        `model.lake_wall._wall_openings`.
+    top : np.ndarray
+        Top altitude of each cell, in m, from `Column.top`.
+    depths : list[float] | None
+        Depth of the wall foot under its crest, in m, one value or one per vertex, None when `base`
+        is given. From `WallLine.options` or `WallOptions.depth`.
+    stations : np.ndarray
+        Normalised position of each vertex, from `model.barriers.vertex_stations`.
+    crest : float | None
+        Altitude of the wall top in m, None for the higher of the two cell tops. From
+        `WallLine.options` or `WallOptions.crest`.
+    base : float | None
+        Altitude of the wall foot in m, None to use `depths`. From `WallLine.options` or
+        `WallOptions.base`.
+
+    Returns
+    -------
+    top : float
+        Top altitude of the barrier at this face, in m.
+    foot : float
+        Foot altitude of the barrier at this face, in m.
     """
     barrier_top = (
         max(float(top[face.cell_a]), float(top[face.cell_b])) if crest is None else float(crest)
@@ -112,7 +194,26 @@ def barrier_band(
 
 
 def _layer_interval(lay: int, cell: int, top: np.ndarray, botm: np.ndarray) -> tuple[float, float]:
-    """(bottom, top) altitudes [m] of one layer at one cell."""
+    """(bottom, top) altitudes [m] of one layer at one cell.
+
+    Parameters
+    ----------
+    lay : int
+        Layer index, 0 at the top. Set in `model.barriers.face_layers`.
+    cell : int
+        Cell id. Set in `model.barriers.face_layers`.
+    top : np.ndarray
+        Top altitude of each cell, in m, from `Column.top`.
+    botm : np.ndarray
+        Layer bottoms (nlay, n) in m, from `Column.botm`.
+
+    Returns
+    -------
+    bottom : float
+        Bottom altitude of the layer at the cell, in m.
+    top : float
+        Top altitude of the layer at the cell, in m.
+    """
     layer_top = float(top[cell]) if lay == 0 else float(botm[lay - 1, cell])
     return float(botm[lay, cell]), layer_top
 
@@ -124,6 +225,27 @@ def _nearest_active_layer_to_band(
 
     A foot at or above the aquifer top seals from the top layer down; a foot under the
     aquifer seals from the bottom layer up.
+
+    Parameters
+    ----------
+    ca : int
+        First cell id of the face. From `BarrierFace.cell_a`.
+    cb : int
+        Second cell id of the face. From `BarrierFace.cell_b`.
+    barrier_bottom : float
+        Foot altitude of the barrier, in m. Set in `model.barriers.face_layers`.
+    top : np.ndarray
+        Top altitude of each cell, in m, from `Column.top`.
+    inactive : np.ndarray
+        True where a cell is inactive, (nlay, n). Set in `model.barriers.barrier_of_faces` or
+        `model.lake_wall._wall_openings`.
+    nlay : int
+        Number of layers. From `Column.botm`.
+
+    Returns
+    -------
+    int | None
+        Layer index, or None.
     """
     order = range(nlay) if barrier_bottom >= float(top[ca]) else range(nlay - 1, -1, -1)
     for lay in order:
@@ -145,6 +267,30 @@ def face_layers(
     A layer is barred when its interval cuts the band at either cell and both cells are
     active there. When no interval cuts the band, the single nearest active layer is barred
     so the wall stays a continuous fence.
+
+    Parameters
+    ----------
+    face : BarrierFace
+        Mesh face cut by the wall. Set in `model.barriers.barrier_of_faces` or
+        `model.lake_wall._wall_openings`.
+    band : tuple[float, float]
+        Top and foot altitudes of the barrier in m, from `model.barriers.barrier_band`.
+    top : np.ndarray
+        Top altitude of each cell, in m, from `Column.top`.
+    botm : np.ndarray
+        Layer bottoms (nlay, n) in m, from `Column.botm`.
+    inactive : np.ndarray
+        True where a cell is inactive, (nlay, n). Set in `model.barriers.barrier_of_faces` or
+        `model.lake_wall._wall_openings`.
+    nlay : int
+        Number of layers. From `Column.botm`.
+
+    Returns
+    -------
+    layers : list[int]
+        Indices of the barred layers.
+    missed : bool
+        True when no layer cut the band and the nearest active one is barred.
     """
     barrier_top, barrier_bottom = band
     ca, cb = int(face.cell_a), int(face.cell_b)
@@ -178,6 +324,35 @@ def barrier_of_faces(
     `stations` are the vertex stations of the trace that `face.s` refers to, `trace_length`
     the length of the line inside the model footprint. `options` provides `depth`, `crest`,
     `base` and `effective_leakance()`.
+
+    Parameters
+    ----------
+    name : str
+        Name of the barrier or of the lake that owns the cutoff wall. Set in
+        `model.barriers.barrier_rows` or `model.lake_wall.wall_rows`.
+    faces : Sequence[BarrierFace]
+        Mesh faces cut by the wall, ordered along the line. From
+        `mesh.cells.barrier_faces_from_line` or `model.lake_wall.cutoff_wall_faces`.
+    stations : np.ndarray
+        Normalised position of each vertex of the trace that `face.s` refers to, from
+        `model.barriers.vertex_stations`.
+    trace_length : float
+        Length of the line inside the model footprint, in m.
+    options : WallOptions
+        Depth, crest, base and resistance of the wall. Set in `model.barriers.barrier_rows` or
+        `model.lake_wall.wall_rows`.
+    column : Column
+        Layers and activity of each cell. Set in `model.model.build`.
+
+    Returns
+    -------
+    Barrier
+        Barred rows of the wall.
+
+    Raises
+    ------
+    ConfigError
+        When `depth` has neither 1 value nor one per line vertex and `base` is not given (E101).
     """
     top = np.asarray(column.top, dtype=float).reshape(-1)
     botm = np.asarray(column.botm, dtype=float)
@@ -223,6 +398,26 @@ def barrier_rows(
 
     `barriers` holds `(name, line, options)` per entry of `[model.barriers]`; `line` is the
     trace resolved by `barrier_line`.
+
+    Parameters
+    ----------
+    barriers : Sequence[tuple[str, object, BarrierOptions]]
+        One (name, line, options) per entry of `[model.barriers]`, the line from
+        `model.barriers.barrier_line`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Layers and activity of each cell. Set in `model.model.build`.
+
+    Returns
+    -------
+    tuple[Barrier, ...]
+        One `Barrier` per declared entry.
+
+    Raises
+    ------
+    ConfigError
+        When a line crosses no interior mesh face (E101).
     """
     import shapely
 
@@ -256,7 +451,28 @@ def barrier_rows(
 
 
 def _read_trace(path: Path, *, where: str, crs: str | None) -> object:
-    """One polyline from a CSV of (x, y) vertices or a vector file (gpkg, shp, GeoJSON)."""
+    """One polyline from a CSV of (x, y) vertices or a vector file (gpkg, shp, GeoJSON).
+
+    Parameters
+    ----------
+    path : Path
+        CSV file of (x, y) vertices, or vector file. Set in `model.barriers.barrier_line`.
+    where : str
+        Key named in the refusal. Set in `model.barriers.barrier_line`.
+    crs : str | None
+        CRS to which a vector file is reprojected, None to keep its coordinates. From `Given.site`
+        or `Site.crs`.
+
+    Returns
+    -------
+    object
+        One shapely LineString.
+
+    Raises
+    ------
+    ValueError
+        When the file holds fewer than two points, no geometry, or not a single line.
+    """
     from shapely.geometry import LineString
     from shapely.ops import linemerge
 
@@ -295,7 +511,30 @@ def barrier_line(
     where: str = "model.barriers",
     crs: str | None = None,
 ) -> object:
-    """The trace of one barrier: inline points or the vector/CSV file `line` under `folder`."""
+    """The trace of one barrier: inline points or the vector/CSV file `line` under `folder`.
+
+    Parameters
+    ----------
+    options : BarrierOptions
+        Table of the wall, with its `line`.
+    folder : Path
+        Folder that a file path of `line` is relative to. From `Given.folder` or `Prepared.call`.
+    where : str, optional
+        Key named in the refusal. Set in `model.lake_wall.mesh_lines`.
+    crs : str | None, optional
+        CRS of the site, to which a vector file is reprojected, None to keep its coordinates. From
+        `Given.site` or `Site.crs`.
+
+    Returns
+    -------
+    object
+        Trace as a shapely LineString.
+
+    Raises
+    ------
+    ValueError
+        When there is no line or the file cannot give one.
+    """
     from shapely.geometry import LineString
 
     line = options.line
@@ -398,7 +637,13 @@ class WallOptions(Options):
         return value
 
     def effective_leakance(self) -> float:
-        """Hydraulic characteristic in 1/s: `leakance`, or `K / thickness`."""
+        """Hydraulic characteristic in 1/s: `leakance`, or `K / thickness`.
+
+        Returns
+        -------
+        float
+            Hydraulic characteristic in 1/s.
+        """
         return self.leakance if self.leakance is not None else self.K / self.thickness
 
 

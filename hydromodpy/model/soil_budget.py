@@ -44,6 +44,26 @@ def basin_water(
     factor of `rain_scale` (default 1). The trials run side by side in one pass. A trial whose
     spin-up does not settle is NaN: a number built on a soil state that never repeated would be
     wrong.
+
+    Parameters
+    ----------
+    soil : SoilProduct
+        Soil balance run that gives the weather and the columns, from `model.soil.soil_of`.
+    options : SoilOptions
+        Options of `[model.soil]`. From `SoilProduct.options` or set in
+        `model.soil_budget.law_water`.
+    ru_mm : Sequence[float] | None, optional
+        Capacity of each trial in mm, None for the capacity of `options` alone. From
+        `SoilBudget.capacities` or set in `model.soil_budget.ru_closing_budget`.
+    rain_scale : Sequence[float] | None, optional
+        Factor on the rain of each trial, None for 1. Set in `model.soil_budget.ru_closing_budget`.
+
+    Returns
+    -------
+    recharge : np.ndarray
+        Daily basin recharge in mm/day, (T, K), NaN for a trial whose spin-up does not settle.
+    runoff : np.ndarray
+        Daily basin runoff in mm/day, (T, K), NaN for a trial whose spin-up does not settle.
     """
     default = [mean_capacity_mm(options, soil.columns)] if ru_mm is None else ru_mm
     ru = np.asarray(default, dtype=float)
@@ -52,6 +72,18 @@ def basin_water(
     params = soil_parameters(options, ru[:, None] * columns.ru_shape, columns)
 
     def weather(day: slice | int):
+        """Read the weather of a day or a slice of days for all trials.
+
+        Parameters
+        ----------
+        day : slice | int
+            Index of a day or a slice of days. Set in `model.soil_budget.basin_water`.
+
+        Returns
+        -------
+        tuple
+            Scaled rain, ETP, crop coefficient or None and temperature or None.
+        """
         rain = scale[:, None] * soil.precipitation[day][..., None, :]
         kc = None if soil.kc_by_day is None else soil.kc_by_day[day]
         return rain, soil.etp[day], kc, None if soil.temperature is None else soil.temperature[day]
@@ -78,12 +110,36 @@ def basin_water(
 
 
 def budget_terms(soil: SoilProduct) -> dict[str, float]:
-    """Mean yearly basin water budget (mm/year) and the mean recharge of the summer (mm/day)."""
+    """Mean yearly basin water budget (mm/year) and the mean recharge of the summer (mm/day).
+
+    Parameters
+    ----------
+    soil : SoilProduct
+        Soil balance run, from `model.soil.soil_of`.
+
+    Returns
+    -------
+    dict[str, float]
+        Terms of the yearly budget in mm/year with `closure`, and `summer_recharge_mm_per_day` when
+        the run has summer days.
+    """
     weights = soil.columns.basin_weight
     f = soil.fluxes
     years = soil.precipitation.shape[0] / DAYS_PER_YEAR
 
     def yearly(daily: np.ndarray) -> float:
+        """Compute the mean yearly basin total of a daily flux.
+
+        Parameters
+        ----------
+        daily : np.ndarray
+            Flux per day and column in mm/day, (T, N).
+
+        Returns
+        -------
+        float
+            Basin total in mm/year.
+        """
         return float((daily @ weights).sum() / years)
 
     storage = sum(
@@ -114,7 +170,19 @@ def budget_terms(soil: SoilProduct) -> dict[str, float]:
 
 
 def ru_ladder(soil: SoilProduct) -> list[dict[str, float | None]]:
-    """Mean yearly basin recharge (mm/year) for other capacities, other parameters fixed."""
+    """Mean yearly basin recharge (mm/year) for other capacities, other parameters fixed.
+
+    Parameters
+    ----------
+    soil : SoilProduct
+        Soil balance run, from `model.soil.soil_of`.
+
+    Returns
+    -------
+    list[dict[str, float | None]]
+        One entry per capacity of `[model.soil.budget]` with `ru_mm` and `recharge_mm_per_year`,
+        None when the spin-up does not settle.
+    """
     years = soil.precipitation.shape[0] / DAYS_PER_YEAR
     capacities = soil.options.budget.capacities
     recharge, _ = basin_water(soil, soil.options, capacities)
@@ -127,7 +195,29 @@ def ru_ladder(soil: SoilProduct) -> list[dict[str, float | None]]:
 
 @dataclass(frozen=True)
 class RuClosure:
-    """The capacity that closes the budget against the gauge, its spread, or why none."""
+    """The capacity that closes the budget against the gauge, its spread, or why none.
+
+    Parameters
+    ----------
+    ru_mm : float | None
+        Capacity that closes the budget, in mm, None when there is none.
+    years : int
+        Number of calendar years gauged on `gauged_share` of their days.
+    reason : str | None, optional
+        Why `ru_mm` is None.
+    band_mm : tuple[float, float] | None, optional
+        `spread` percentiles of the capacity over resampled years, in mm.
+    rain_minus_bias_mm : float | None, optional
+        Capacity in mm when the rain is less by `bias`.
+    rain_plus_bias_mm : float | None, optional
+        Capacity in mm when the rain is more by `bias`.
+    gauge_minus_bias_mm : float | None, optional
+        Capacity in mm when the gauge is less by `bias`.
+    gauge_plus_bias_mm : float | None, optional
+        Capacity in mm when the gauge is more by `bias`.
+    evaporation_shift_mm : float | None, optional
+        Shift of the capacity in mm when `evaporation_step` is evaporated.
+    """
 
     ru_mm: float | None
     years: int  # calendar years gauged on `gauged_share` of their days
@@ -141,7 +231,24 @@ class RuClosure:
 
 
 def _gauged_years(days: np.ndarray, gauged: np.ndarray, share: float) -> np.ndarray:
-    """Calendar year of each gauged day of the years gauged on `share` of their days, else -1."""
+    """Calendar year of each gauged day of the years gauged on `share` of their days, else -1.
+
+    Parameters
+    ----------
+    days : np.ndarray
+        Dates of the run as datetime64[D]. Set in `model.soil_budget.ru_closing_budget`.
+    gauged : np.ndarray
+        Discharge of each day, NaN where the gauge has no value. Set in
+        `pipeline.estimates.soil_report`.
+    share : float
+        Least share of its days a year must have a value on, `gauged_share` of
+        `[model.soil.budget]`. From `SoilOptions.budget`.
+
+    Returns
+    -------
+    np.ndarray
+        Calendar year of each day of a well gauged year, else -1.
+    """
     finite = np.isfinite(gauged)
     years = days.astype("datetime64[Y]")
     kept = np.full(days.size, -1)
@@ -160,6 +267,21 @@ def _crossing(ru_mm: np.ndarray, water_out: np.ndarray, target: float) -> float 
 
     The water out falls when ru grows. The curve stops at the first ru whose spin-up does
     not settle (NaN). None when the target lies off the curve.
+
+    Parameters
+    ----------
+    ru_mm : np.ndarray
+        Capacities tried, in mm, increasing. Set in `model.soil_budget.ru_closing_budget`.
+    water_out : np.ndarray
+        Mean recharge plus runoff at each capacity in mm/day, NaN from the first spin-up that does
+        not settle. Set in `model.soil_budget.ru_closing_budget`.
+    target : float
+        Gauged water in mm/day. Set in `model.soil_budget.ru_closing_budget`.
+
+    Returns
+    -------
+    float | None
+        Capacity in mm, linear between two steps, None when the target is off the curve.
     """
     unsettled = np.flatnonzero(np.isnan(water_out))
     curve = water_out[: unsettled[0]] if unsettled.size else water_out
@@ -174,6 +296,19 @@ def ru_closing_budget(soil: SoilProduct, gauged: np.ndarray) -> RuClosure:
 
     `gauged` is the discharge over the catchment (mm/day) on the days of `soil`, NaN
     where the gauge has no value. Only the gauged days of the well gauged years count.
+
+    Parameters
+    ----------
+    soil : SoilProduct
+        Soil balance run, from `model.soil.soil_of`.
+    gauged : np.ndarray
+        Discharge over the catchment in mm/day on the days of `soil`, NaN without a value. Set in
+        `pipeline.estimates.soil_report`.
+
+    Returns
+    -------
+    RuClosure
+        Capacity with its spread, or the reason there is none.
     """
     numbers = soil.options.budget
     year_of_day = _gauged_years(soil.days.astype("datetime64[D]"), gauged, numbers.gauged_share)
@@ -228,7 +363,22 @@ def ru_closing_budget(soil: SoilProduct, gauged: np.ndarray) -> RuClosure:
 def law_water(
     soil: SoilProduct, laws: tuple[str, ...]
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], dict[str, str]]:
-    """Daily basin recharge and runoff of each storage law on the same weather and ru."""
+    """Daily basin recharge and runoff of each storage law on the same weather and ru.
+
+    Parameters
+    ----------
+    soil : SoilProduct
+        Soil balance run, from `model.soil.soil_of`.
+    laws : tuple[str, ...]
+        Names of the storage laws to run, keys of `LAWS`. From `RechargeEstimatesOptions.laws`.
+
+    Returns
+    -------
+    water : dict[str, tuple[np.ndarray, np.ndarray]]
+        Daily basin recharge and runoff in mm/day of each law that settles.
+    skipped : dict[str, str]
+        Reason each other law was left out.
+    """
     water, skipped = {}, {}
     for law in laws:
         # model_copy keeps alpha written for a law that does not read it

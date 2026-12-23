@@ -68,11 +68,21 @@ LAKE_KEYWORDS = {"lake_runoff": "runoff", "lake_withdrawal": "withdrawal"}
 class StepStart:
     """What the forcing function sees at the start of one time step.
 
-    `time` is the s elapsed since the start of the run, at the start of the step; `dt` the
-    length MODFLOW plans for it in s, which the adaptive time step may cut; `period` the
-    stress period from 0. `head` is (nlay, n) in m at the end of the previous step (the
-    starting head at the first one), read-only, NaN where a cell is inactive or dry. `lake_stages`
-    maps each lake id to its stage in m, empty without lakes. `model` is the Model of the run.
+    Parameters
+    ----------
+    time : float
+        Time elapsed since the start of the run at the start of the step, in s.
+    dt : float
+        Length MODFLOW plans for the step, in s, which the adaptive time step may cut.
+    period : int
+        Stress period, from 0.
+    head : np.ndarray
+        Head at the end of the previous step, the starting head at the first one, (nlay, n), in m,
+        read-only, NaN where a cell is inactive or dry.
+    lake_stages : dict[str, float]
+        Stage of each lake by id, in m, empty without lakes.
+    model : Model
+        Model of the run.
     """
 
     time: float
@@ -94,13 +104,32 @@ class Recorder:
     """
 
     def __init__(self, path: Path) -> None:
+        """Open the archive that records the forcings of a run.
+
+        Parameters
+        ----------
+        path : Path
+            File the archive takes its name from when it is closed.
+        """
         self.path = Path(path)
         self._part = self.path.with_name(self.path.name + ".part")
         self._archive = zipfile.ZipFile(self._part, mode="w", compression=zipfile.ZIP_STORED)
         self._steps = 0
 
     def add(self, time: float, planned_dt: float, dt: float, values: dict) -> None:
-        """Write one solved step: its start, both lengths [s] and what the function changed."""
+        """Write one solved step: its start, both lengths [s] and what the function changed.
+
+        Parameters
+        ----------
+        time : float
+            Start of the step, in s from the start of the run.
+        planned_dt : float
+            Length of the step the function saw, in s.
+        dt : float
+            Length of the step really solved, in s.
+        values : dict
+            Forcings the function changed, by name, an array or a dict of name to flow.
+        """
         prefix = f"step{self._steps}"
         self._write(f"{prefix}/time", np.float64(time))
         self._write(f"{prefix}/planned_dt", np.float64(planned_dt))
@@ -114,11 +143,21 @@ class Recorder:
         self._steps += 1
 
     def _write(self, name: str, array: np.ndarray) -> None:
+        """Write one array as a `.npy` member of the archive.
+
+        Parameters
+        ----------
+        name : str
+            Name of the member, without its extension. Set in `solvers.forcing.Recorder.add`.
+        array : np.ndarray
+            Array to write. Set in `solvers.forcing.Recorder.add`.
+        """
         buffer = io.BytesIO()
         np.lib.format.write_array(buffer, np.asarray(array), allow_pickle=False)
         self._archive.writestr(f"{name}.npy", buffer.getvalue())
 
     def close(self) -> None:
+        """Close the archive and give it its final name."""
         self._archive.close()
         self._part.replace(self.path)
 
@@ -130,6 +169,19 @@ class Forcing:
     `ask` is called by the solver process wrapper before each step with what the solver
     sends, and returns the values to write into the library; `note` closes the step with the
     dt really solved.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    call : Call
+        Call of the run, whose stop flag is checked at each step.
+    function : object
+        Forcing function of the user, which takes a `StepStart` and returns a dict or None.
+    recorder : Recorder
+        Record of what the function set.
+    pending : list, optional
+        Time, planned dt and changes of the step being solved, empty between two steps.
     """
 
     model: Model
@@ -146,6 +198,24 @@ class Forcing:
         The head arrives flat, one value per node of the grid; it is reshaped (nlay, n) and
         made read-only. What the function returned is validated here, in this process, and
         recorded; what it did not return takes the Model value of the period.
+
+        Parameters
+        ----------
+        time : float
+            Time at the start of the step since the start of the run, in s.
+        dt : float
+            Length planned for the step, in s.
+        period : int
+            Stress period, from 0.
+        head : np.ndarray
+            Head of every node of the grid, flat, in m.
+        stages : np.ndarray
+            Stage of each lake, in the order of the lakes of the Model, in m.
+
+        Returns
+        -------
+        dict
+            Values to write into the solver for this step.
         """
         check_stop(self.call)
         shape = self.model.column.botm.shape
@@ -166,7 +236,13 @@ class Forcing:
         return applied(self.model, changed, int(period))
 
     def note(self, dt: float) -> None:
-        """Record the step that was just solved, with the dt after the cuts of the adaptive step."""
+        """Record the step that was just solved, with the dt after the cuts of the adaptive step.
+
+        Parameters
+        ----------
+        dt : float
+            Length of the step just solved, in s, after the cuts of the adaptive time step.
+        """
         if not self.pending:
             return
         time, planned_dt, changed = self.pending
@@ -174,6 +250,7 @@ class Forcing:
         self.pending = []
 
     def close(self) -> None:
+        """Close the record of the forcings."""
         self.recorder.close()
 
 
@@ -182,6 +259,26 @@ def _rate(value, model: Model, name: str) -> np.ndarray:
 
     A column with no active layer receives nothing, so its value is not read: a function that
     computes a rate from the head finds NaN there.
+
+    Parameters
+    ----------
+    value : float | np.ndarray
+        One rate or one rate per cell, in m/s, as the function returned it. Set in
+        `solvers.forcing.checked`.
+    model : Model
+        Model of the run.
+    name : str
+        Name of the forcing, for the error message. Set in `solvers.forcing.checked`.
+
+    Returns
+    -------
+    np.ndarray
+        Rate of each cell, (n,), in m/s, zero on columns with no active layer.
+
+    Raises
+    ------
+    SolverError
+        When the shape is wrong or a rate is not finite or negative (E405).
     """
     n = model.grid.n_cells
     try:
@@ -212,7 +309,27 @@ def _rate(value, model: Model, name: str) -> np.ndarray:
 
 
 def _flows(value, known: list[str], kind: str) -> dict[str, float]:
-    """A dict of name -> m3/s, every name one the Model has, every value finite."""
+    """A dict of name -> m3/s, every name one the Model has, every value finite.
+
+    Parameters
+    ----------
+    value : dict
+        Flow by name, in m3/s, as the function returned it. Set in `solvers.forcing.checked`.
+    known : list[str]
+        Names the Model has. Set in `solvers.forcing._lake_flows` or `solvers.forcing.checked`.
+    kind : str
+        Kind of object named, such as `well` or `lake`.
+
+    Returns
+    -------
+    dict[str, float]
+        Flow of each name, in m3/s.
+
+    Raises
+    ------
+    SolverError
+        When `value` is not a dict, names an unknown object or holds a flow that is not finite.
+    """
     if not isinstance(value, dict):
         raise SolverError(
             f"the {kind}s the function returned are a {type(value).__name__}, "
@@ -245,6 +362,23 @@ def checked(model: Model, returned) -> dict:
 
     A name the run cannot change is refused here, in the process of the user: no package of
     the Model holds it, or the exposed band of the lake owns it.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    returned : dict | None
+        What the forcing function returned. Set in `solvers.forcing.Forcing.ask`.
+
+    Returns
+    -------
+    dict
+        Validated forcings, rates as (n,) arrays in m/s, flows as dicts in m3/s.
+
+    Raises
+    ------
+    SolverError
+        When a name is not a forcing or the Model has no package for it, or a value is refused.
     """
     if returned is None:
         return {}
@@ -286,7 +420,27 @@ def checked(model: Model, returned) -> dict:
 
 
 def _lake_flows(value, model: Model, name: str) -> dict[str, float]:
-    """The runoff to the lakes or the withdrawal from them, m3/s, positive like in the Model."""
+    """The runoff to the lakes or the withdrawal from them, m3/s, positive like in the Model.
+
+    Parameters
+    ----------
+    value : dict
+        Flow by lake id, in m3/s. Set in `solvers.forcing.checked`.
+    model : Model
+        Model of the run.
+    name : str
+        Name of the forcing, `lake_runoff` or `lake_withdrawal`. Set in `solvers.forcing.checked`.
+
+    Returns
+    -------
+    dict[str, float]
+        Flow of each lake named, in m3/s, positive like in the Model.
+
+    Raises
+    ------
+    SolverError
+        When a flow is negative, or a runoff is set on a lake with an exposed band.
+    """
     flows = _flows(value, [lake.id for lake in model.lakes], "lake")
     negative = [lake for lake, flow in flows.items() if flow < 0.0]
     if negative:
@@ -307,7 +461,22 @@ def _lake_flows(value, model: Model, name: str) -> dict[str, float]:
 
 
 def _model_lake_flow(lake, keyword: str, period: int) -> float:
-    """The value of a lake forcing of the Model at one period, 0 when it has none, m3/s."""
+    """The value of a lake forcing of the Model at one period, 0 when it has none, m3/s.
+
+    Parameters
+    ----------
+    lake : Lake
+        Lake of the Model. Set in `solvers.forcing.applied`.
+    keyword : str
+        LAK period keyword of the forcing, such as `runoff`. Set in `solvers.forcing.applied`.
+    period : int
+        Stress period, from 0.
+
+    Returns
+    -------
+    float
+        Flow of the Model at this period, in m3/s, 0 when the lake has none.
+    """
     series = lake.forcings.get(keyword)
     if series is None:
         return 0.0
@@ -319,6 +488,20 @@ def applied(model: Model, changed: dict, period: int) -> dict:
 
     A value MODFLOW 6 holds in memory stays until the next period block is read, so the
     Model value is written back at each step for everything the function did not set.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    changed : dict
+        Forcings the function set, from `solvers.forcing.checked`.
+    period : int
+        Stress period, from 0.
+
+    Returns
+    -------
+    dict
+        Value of every forcing to write at this step, what the function set, else the Model.
     """
     answer: dict[str, np.ndarray] = {}
     if model.recharge is not None:
@@ -350,7 +533,19 @@ def applied(model: Model, changed: dict, period: int) -> dict:
 
 
 def _steps_of(archive) -> list[list[str]]:
-    """The member names of each recorded step, in the order of the run."""
+    """The member names of each recorded step, in the order of the run.
+
+    Parameters
+    ----------
+    archive : NpzFile
+        Open record of the applied forcings. Set in `solvers.forcing.read_record` or
+        `solvers.forcing.replay.recorded`.
+
+    Returns
+    -------
+    list[list[str]]
+        Member names of each step, in the order of the run.
+    """
     steps: dict[int, list[str]] = {}
     for key in archive.files:
         steps.setdefault(int(key.partition("/")[0].removeprefix("step")), []).append(key)
@@ -358,7 +553,28 @@ def _steps_of(archive) -> list[list[str]]:
 
 
 def _read_step(archive, members: list[str]) -> tuple[float, float, float, dict]:
-    """One recorded step: (start s, planned dt s, solved dt s, values)."""
+    """One recorded step: (start s, planned dt s, solved dt s, values).
+
+    Parameters
+    ----------
+    archive : NpzFile
+        Open record of the applied forcings. Set in `solvers.forcing.read_record` or
+        `solvers.forcing.replay.recorded`.
+    members : list[str]
+        Member names of one step. From `solvers.forcing._steps_of` or set in
+        `solvers.forcing.read_record`.
+
+    Returns
+    -------
+    time : float
+        Start of the step, in s.
+    planned_dt : float
+        Planned length of the step, in s.
+    dt : float
+        Solved length of the step, in s.
+    values : dict
+        Forcings of the step by name.
+    """
     lengths, values = {}, {}
     for key in members:
         _, name, *flow = key.split("/", 2)
@@ -372,7 +588,18 @@ def _read_step(archive, members: list[str]) -> tuple[float, float, float, dict]:
 
 
 def read_record(path: Path) -> list[tuple[float, float, float, dict]]:
-    """All the steps of an `applied_forcing.npz`: (start s, planned dt s, solved dt s, values)."""
+    """All the steps of an `applied_forcing.npz`: (start s, planned dt s, solved dt s, values).
+
+    Parameters
+    ----------
+    path : Path
+        File `applied_forcing.npz` of a run.
+
+    Returns
+    -------
+    list[tuple[float, float, float, dict]]
+        Each step as (start, planned dt, solved dt, values), times in s.
+    """
     with np.load(path) as archive:
         return [_read_step(archive, members) for members in _steps_of(archive)]
 
@@ -385,6 +612,21 @@ def replay(path: Path):
     length is compared, for the adaptive time step cuts it after the function answered. The
     steps are read one at a time, and the record starts again with each run; a run that ends
     before the record gets the steps it asks for.
+
+    Parameters
+    ----------
+    path : Path
+        File `applied_forcing.npz` of a run. From `Sim.native` or set in `pipeline.replay.replay`.
+
+    Returns
+    -------
+    Callable
+        Forcing function that gives the recorded values back, step after step.
+
+    Raises
+    ------
+    SolverError
+        When there is no file at `path` (E406).
     """
     path = Path(path).resolve()
     if not path.is_file():
@@ -396,6 +638,23 @@ def replay(path: Path):
     archive, steps, index = None, [], 0
 
     def recorded(step: StepStart) -> dict:
+        """Give back the recorded forcings of the next step.
+
+        Parameters
+        ----------
+        step : StepStart
+            State at the start of the step.
+
+        Returns
+        -------
+        dict
+            Recorded forcings of this step.
+
+        Raises
+        ------
+        SolverError
+            When the step is not the recorded one or the record holds no more steps (E407).
+        """
         nonlocal archive, steps, index
         if step.time == 0.0:
             if archive is not None:

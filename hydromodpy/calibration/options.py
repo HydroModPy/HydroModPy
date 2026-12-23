@@ -345,7 +345,13 @@ class CalibrationOptions(Options):
         return self
 
     def steps(self) -> list[PhaseOptions]:
-        """The phases, or the single one that fits everything together."""
+        """The phases, or the single one that fits everything together.
+
+        Returns
+        -------
+        list[PhaseOptions]
+            The phases, else one phase named `all`.
+        """
         if self.phases:
             return self.phases
         return [
@@ -354,7 +360,25 @@ class CalibrationOptions(Options):
 
 
 def method_of(written: str | dict[str, Any] | None) -> tuple[str | None, dict[str, Any]]:
-    """The name of a method and its options, from either way to write them."""
+    """The name of a method and its options, from either way to write them.
+
+    Parameters
+    ----------
+    written : str | dict[str, Any] | None
+        Name of a method, or a table with `name` and its options, None for no method.
+
+    Returns
+    -------
+    name : str | None
+        Name of the method, None when none is written.
+    options : dict[str, Any]
+        Its options without the name.
+
+    Raises
+    ------
+    ValueError
+        When the table has no name.
+    """
     if written is None or isinstance(written, str):
         return written, {}
     options = dict(written)

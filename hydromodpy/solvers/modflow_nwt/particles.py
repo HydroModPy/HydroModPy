@@ -237,6 +237,21 @@ def wet_head(head_m: np.ndarray, botm: np.ndarray, sentinels: tuple[float, ...])
     """The head (nlay, n) of one saved time, m, NaN in the dry and the inactive cells.
 
     MODFLOW-NWT writes a sentinel in a dry cell or a head under its bottom, `botm` (nlay, n).
+
+    Parameters
+    ----------
+    head_m : np.ndarray
+        Saved head of one time, (nlay, n), in m. Set in `solvers.modflow_nwt.particles.build`.
+    botm : np.ndarray
+        Bottom of each cell, (nlay, n). From `Column.botm`.
+    sentinels : tuple[float, ...]
+        Head values that mark a dry or an inactive cell, `hnoflo` and `hdry` of the flow, from
+        `[solver]`.
+
+    Returns
+    -------
+    np.ndarray
+        Head in m, NaN in the dry and the inactive cells.
     """
     head = np.asarray(head_m, dtype=float)
     dead = ~np.isfinite(head) | (head <= botm)
@@ -249,6 +264,18 @@ def water_table(head: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The water table (n,), m, and the layer that holds it: the topmost wet one.
 
     `head` is the head of `wet_head`. NaN and the last layer where the whole column is dry.
+
+    Parameters
+    ----------
+    head : np.ndarray
+        Head (nlay, n) in m, NaN where dry, from `solvers.modflow_nwt.particles.wet_head`.
+
+    Returns
+    -------
+    table : np.ndarray
+        Water table of each cell, (n,), in m, NaN where the column is dry.
+    layer : np.ndarray
+        Layer that holds it, the last one where the column is dry.
     """
     wet = np.isfinite(head)
     layer = np.where(wet.any(axis=0), np.argmax(wet, axis=0), head.shape[0] - 1)
@@ -256,7 +283,18 @@ def water_table(head: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def drain_bed(model: Model) -> np.ndarray:
-    """The elevation (n,) m of the highest drain of each cell, inf where there is none."""
+    """The elevation (n,) m of the highest drain of each cell, inf where there is none.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+
+    Returns
+    -------
+    np.ndarray
+        Elevation of the highest drain of each cell, (n,), in m, inf where there is none.
+    """
     bed = np.full(model.grid.n_cells, -np.inf)
     for boundary in model.boundaries:
         if isinstance(boundary, Drain):
@@ -274,6 +312,18 @@ def seepage_cells(model: Model, watertable: np.ndarray) -> np.ndarray:
     A drain sits at the middle of its band under the ground, so its elevation is the
     topography minus half the band depth: the rule of `budget.seepage_mask` with the drain
     bed as the topography and no band left.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    watertable : np.ndarray
+        Water table of each cell, (n,), in m, from `solvers.modflow_nwt.particles.water_table`.
+
+    Returns
+    -------
+    np.ndarray
+        True where the water table reaches the drain bed, (n,).
     """
     return seepage_mask(np.asarray(watertable, dtype=float), drain_bed(model), 0.0)
 
@@ -287,6 +337,30 @@ def release_mask(
     neither a dry cell nor a constant-head one is a release cell. A raster is read on the
     solver grid, row 0 north, and marks the release cells where it is above zero; its path
     is relative to the root of the call.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    call : Call
+        Root, bounds and working folder of this run.
+    watertable : np.ndarray
+        Water table of each cell, (n,), in m, from `solvers.modflow_nwt.particles.water_table`.
+    active : np.ndarray
+        True on the cells that hold water and have an ibound above zero, (n,). Set in
+        `solvers.modflow_nwt.particles.build`.
+
+    Returns
+    -------
+    np.ndarray
+        Release cells, (n,) bool.
+
+    Raises
+    ------
+    SolverError
+        When the raster is missing or has another shape than the grid, or no active cell is marked.
     """
     if options.release == "domain":
         mask = active
@@ -332,6 +406,22 @@ def stop_zone(ibound: np.ndarray, drain_out: np.ndarray, recharge: np.ndarray) -
     least the recharge of the cell, so a seepage cell that drains its own recharge stops
     the particle and a weaker sink is passed. `drain_out` is the positive outflow (nlay, n)
     and `recharge` the recharge (nlay, n) of the flow, both m3/s per cell.
+
+    Parameters
+    ----------
+    ibound : np.ndarray
+        BAS6 flags of the flow, (nlay, n).
+    drain_out : np.ndarray
+        Outflow of the drains, (nlay, n), positive, in m3/s, from
+        `solvers.modflow_nwt.particles.drain_and_recharge`.
+    recharge : np.ndarray
+        Recharge of each cell, (nlay, n), in m3/s, from
+        `solvers.modflow_nwt.particles.drain_and_recharge`.
+
+    Returns
+    -------
+    np.ndarray
+        `STOP_ZONE` where a particle stops, 0 elsewhere, (nlay, n).
     """
     stops = (np.asarray(ibound) < 0) | ((drain_out >= recharge) & (drain_out > 0.0))
     return np.where(stops, STOP_ZONE, 0).astype(np.int32)
@@ -352,6 +442,27 @@ def starting_locations(
     under the ground, at the elevation ground minus the depth, or at the water table when it
     is lower. `cell_div` subdivides the cell in that many particles per horizontal axis, and
     `zloc_div` the water of the release layer the same way vertically.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    mask : np.ndarray
+        Release cells, (n,) bool, from `solvers.modflow_nwt.particles.release_mask`.
+    head : np.ndarray
+        Release head (nlay, n) in m, NaN where dry, from `solvers.modflow_nwt.particles.wet_head`.
+
+    Returns
+    -------
+    np.ndarray
+        Release rows of type `LOC_DTYPE`.
+
+    Raises
+    ------
+    SolverError
+        When a depth of `bore_depth` lies below the bottom of the aquifer.
     """
     ncol = model.grid.shape[1]
     cells = np.nonzero(np.asarray(mask, dtype=bool))[0]
@@ -411,6 +522,23 @@ def select_rows(count: int, options: Options) -> np.ndarray:
 
     `draw` draws that many rows without replacement from `draw_seed`, so a run
     repeats; `every` then keeps one row of every `every`.
+
+    Parameters
+    ----------
+    count : int
+        Number of release rows. Set in `solvers.modflow_nwt.particles.build`.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+
+    Returns
+    -------
+    np.ndarray
+        Indices of the rows to keep, in release order.
+
+    Raises
+    ------
+    SolverError
+        When `draw` is not below the number of rows.
     """
     idx = np.arange(count)
     draw = options.draw
@@ -432,13 +560,42 @@ def select_rows(count: int, options: Options) -> np.ndarray:
 
 
 def grid_origin(grid) -> tuple[float, float]:
-    """The lower-left corner (xmin, ymin) of the grid, which MODPATH counts x and y from."""
+    """The lower-left corner (xmin, ymin) of the grid, which MODPATH counts x and y from.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the Model. From `Model.grid`.
+
+    Returns
+    -------
+    xmin : float
+        West edge of the grid.
+    ymin : float
+        South edge of the grid.
+    """
     vertices = np.asarray(grid.vertices, dtype=float)
     return float(vertices[:, 0].min()), float(vertices[:, 1].min())
 
 
 def dis_time_unit_s(dis: Path) -> float:
-    """Seconds of one time unit of the DIS file, from its ITMUNI, the fifth header token."""
+    """Seconds of one time unit of the DIS file, from its ITMUNI, the fifth header token.
+
+    Parameters
+    ----------
+    dis : Path
+        DIS file of the flow. Set in `solvers.modflow_nwt.particles.build`.
+
+    Returns
+    -------
+    float
+        Seconds of one time unit of the file.
+
+    Raises
+    ------
+    SolverError
+        When the file declares no ITMUNI.
+    """
     for line in dis.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -455,6 +612,18 @@ def reference_time_s(model: Model, direction: str) -> float:
     A forward run releases its particles at the start of the flow and tracks them to its
     end; a backward run releases them at the end of the last stress period and tracks them
     back to where the water entered, tracking time counting from that reference.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    direction : str
+        "forward" or "backward".
+
+    Returns
+    -------
+    float
+        0 forward, the length of the run in s backward.
     """
     if direction == "forward":
         return 0.0
@@ -466,6 +635,22 @@ def drain_and_recharge(cbc: Path, nlay: int, n: int) -> tuple[np.ndarray, np.nda
 
     Both are positive. Each saved step counts for the time since the one before. A flow
     without the term gives zeros.
+
+    Parameters
+    ----------
+    cbc : Path
+        Cell budget file of the flow. Set in `solvers.modflow_nwt.particles.build`.
+    nlay : int
+        Number of layers. Set in `solvers.modflow_nwt.particles.build`.
+    n : int
+        Number of cells in a layer. Set in `solvers.modflow_nwt.particles.build`.
+
+    Returns
+    -------
+    drain_out : np.ndarray
+        Mean outflow of the drains, (nlay, n), positive, in m3/s.
+    recharge : np.ndarray
+        Mean recharge, (nlay, n), in m3/s.
     """
     import flopy
 
@@ -492,7 +677,23 @@ def drain_and_recharge(cbc: Path, nlay: int, n: int) -> tuple[np.ndarray, np.nda
 
 
 def refuse_a_late_stop(model: Model, options: Options, label: str) -> None:
-    """Refuse a stop_travel_time longer than the run, with which MODPATH follows no particle."""
+    """Refuse a stop_travel_time longer than the run, with which MODPATH follows no particle.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    label : str
+        Name of the `[transport.<label>]` table, written in the refusal. Set in
+        `solvers.modflow_nwt.particles.build`.
+
+    Raises
+    ------
+    SolverError
+        When `stop_travel_time` is longer than the run.
+    """
     stop, end = options.stop_travel_time, float(lengths(model.time).sum())
     if stop is not None and stop > end:
         raise SolverError(
@@ -503,7 +704,23 @@ def refuse_a_late_stop(model: Model, options: Options, label: str) -> None:
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
-    """Refuse, before the flow is solved, a run MODPATH can say nothing about."""
+    """Refuse, before the flow is solved, a run MODPATH can say nothing about.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    label : str, optional
+        Name of the `[transport.<label>]` table, written in the refusals.
+
+    Raises
+    ------
+    SolverError
+        When there is no porosity, the stop time is longer than the run, or a forward run with
+        drains has no recharge.
+    """
     require_porosity(options.porosity, model, label)
     refuse_a_late_stop(model, options, label)
     drained = any(isinstance(boundary, Drain) for boundary in model.boundaries)
@@ -525,6 +742,31 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     model), "exe", "origin" (the lower-left corner added to x and y), "dis_unit_s" (seconds of
     one DIS time unit), "ref_time" (the MODPATH reference time, in DIS units), "n_particles",
     then after the run "written" and "stdout".
+
+    Parameters
+    ----------
+    model : Model
+        Model of the flow the particles follow.
+    options : Options
+        Options of the particles, from `[transport.<label>]`.
+    call : Call
+        Root, bounds and working folder of this run.
+    upstream : tuple, optional
+        The Sim of the solved flow.
+    label : str | None, optional
+        Name of the `[transport.<label>]` table, the name of the particles in the store. None writes
+        "particles".
+
+    Returns
+    -------
+    Sim
+        Sim of the tracking, in its work folder.
+
+    Raises
+    ------
+    SolverError
+        When the mesh is not regular, the files of the flow are missing or MODPATH cannot track this
+        run.
     """
     import flopy
 
@@ -678,7 +920,20 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
 
 
 def run(sim: Sim, on_step=None) -> Sim:
-    """Write the MODPATH inputs once, run `mp6` in the work folder, and keep its output."""
+    """Write the MODPATH inputs once, run `mp6` in the work folder, and keep its output.
+
+    Parameters
+    ----------
+    sim : Sim
+        Built tracking, from `solvers.modflow_nwt.particles.build`.
+    on_step : Callable | None, optional
+        Not used.
+
+    Returns
+    -------
+    Sim
+        The same Sim, once solved.
+    """
     native = sim.native
     if not native.get("written"):
         native["mp"].write_input()
@@ -694,7 +949,23 @@ def run(sim: Sim, on_step=None) -> Sim:
 
 
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
-    """Store the tracks of the pathline file in `tables/particle_tracks.parquet` (times in s)."""
+    """Store the tracks of the pathline file in `tables/particle_tracks.parquet` (times in s).
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved tracking, from `solvers.modflow_nwt.particles.run`.
+    store : Store
+        Store of the run that receives the tracks.
+    keep : frozenset[str] | None, optional
+        Names of the outputs to keep, None for all. Nothing is read when it has no
+        `particle_tracks`.
+
+    Raises
+    ------
+    SolverError
+        When there is no pathline file or it holds no particle.
+    """
     import flopy
 
     native = sim.native

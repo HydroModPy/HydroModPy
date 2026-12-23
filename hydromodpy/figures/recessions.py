@@ -90,6 +90,25 @@ def brutsaert_nieber_coefficient(
 
     For `-dQ/dt = a Q^(3/2)` with `Q` in m3 s-1 and `t` in s: `k` in m s-1, `sy` dimensionless,
     `stream_length` in m, `area` in m2, `sides` in {1, 2}.
+
+    Parameters
+    ----------
+    k : float
+        Hydraulic conductivity of the catchment, in m/s, from `figures.recessions._zone_mean`.
+    sy : float
+        Specific yield of the catchment, dimensionless, from `figures.recessions._zone_mean`.
+    stream_length : float
+        Draining stream length, in m, from `figures.recessions._stream_geometry`.
+    area : float
+        Aquifer area, in m2, from `figures.zones.zone_area`.
+    sides : int, optional
+        Number of draining banks, 2 for a symmetric stream and 1 for a single hillslope. Set in
+        `figures.recessions._theoretical_line_of_run`.
+
+    Returns
+    -------
+    float
+        Coefficient `a`, in SI.
     """
     return BRUTSAERT_NIEBER_CONSTANT * (sides / 2.0) * (k**0.5) * stream_length / (sy * area**1.5)
 
@@ -106,6 +125,30 @@ def recession_cloud(
     Uses forward step differences at the midpoint discharge `Q = (Q_i + Q_{i+1}) / 2`. When
     `recharge` and `max_recharge_m_s` are given, keeps only transitions where both adjacent
     periods have recharge `<= max_recharge_m_s`.
+
+    Parameters
+    ----------
+    discharge : np.ndarray
+        Discharge series, in m3/s.
+    times_s : np.ndarray
+        Time of each value of `discharge`, in s. Set in `figures.recessions.recession_table`.
+    recharge : np.ndarray | None, optional
+        Recharge rate of each period, in m/s, None to apply no filter, from
+        `figures.recessions._recharge_rate`.
+    max_recharge_m_s : float | None, optional
+        Largest recharge of both adjacent periods kept, in m/s, None to apply no filter. Set in
+        `figures.recessions.recession_table`.
+
+    Returns
+    -------
+    flow : np.ndarray
+        Mean discharge of each kept step, in m3/s.
+    rate : np.ndarray
+        Recession rate `-dQ/dt` of each kept step, in m3/s2.
+    step_recharge : np.ndarray
+        Larger recharge of the two periods of each kept step, in m/s, NaN when `recharge` is None.
+    step_index : np.ndarray
+        Index of each kept step in the series.
     """
     q, t = np.asarray(discharge, dtype=float), np.asarray(times_s, dtype=float)
     if q.size < 2:
@@ -128,7 +171,24 @@ def recession_cloud(
 def fit_recession(
     flow: np.ndarray, rate: np.ndarray, *, quantile: float = 0.05, min_points: int = 3
 ) -> tuple[float, float, float] | None:
-    """Fit `-dQ/dt = a Q^b` in log-log space and its lower envelope `(a, b, a_envelope)` in SI."""
+    """Fit `-dQ/dt = a Q^b` in log-log space and its lower envelope `(a, b, a_envelope)` in SI.
+
+    Parameters
+    ----------
+    flow : np.ndarray
+        Discharge of the falling steps, in m3/s, from `figures.recessions.recession_cloud`.
+    rate : np.ndarray
+        Recession rate of the falling steps, in m3/s2, from `figures.recessions.recession_cloud`.
+    quantile : float, optional
+        Quantile of the residuals the lower envelope passes through.
+    min_points : int, optional
+        Fewest points that define a fit.
+
+    Returns
+    -------
+    tuple[float, float, float] | None
+        Tuple (a, b, a_envelope) in SI, None with fewer than `min_points` points.
+    """
     if flow.size < min_points:
         return None
     log_q, log_r = np.log(flow), np.log(rate)
@@ -149,11 +209,37 @@ def recession_table(
     skip: Skip = 0,
     min_points: MinPoints = 3,
 ) -> pd.DataFrame:
-    """Recession points of a run in SI: `source`, `time`, `discharge` (m3 s-1), `recession_rate`
-    (m3 s-2) and `recharge` (m s-1).
+    """Build the recession points of a run, in SI.
 
-    Filters falling steps to periods with recharge `<= max_recharge` (mm/day), or all falling
-    steps when `max_recharge` is None. Includes `observed` rows when `run` holds a gauge record.
+    Falling steps are kept on the periods with a recharge of at most `max_recharge`, or all of them
+    when it is None. Observed rows are included when the run holds a gauge record.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose outflow and recharge are read.
+    station : Station, optional
+        Gauge of the observed discharge, needed when the run has several.
+    outflow : Outflow, optional
+        Simulated outflow series, "discharge", "constant_head" or "auto".
+    max_recharge : MaxRecharge, optional
+        Largest recharge rate kept as dry, in mm/day. 0 keeps zero-recharge steps only, None keeps
+        all.
+    skip : Skip, optional
+        Number of leading periods dropped before extracting recessions.
+    min_points : MinPoints, optional
+        Fewest falling steps that define a slope.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `source`, `time`, `discharge` (m3/s), `recession_rate` (m3/s2) and `recharge` (m/s).
+
+    Raises
+    ------
+    DisplayError
+        When `skip` is negative, the run has too few periods or falling steps, or a station is given
+        for a fixed-head outflow.
     """
     if skip < 0:
         raise DisplayError(f"skip must be non-negative, got {skip}", code="E700")
@@ -252,6 +338,39 @@ def recession(
     (dark grey) discharge with their power-law fits, the lower envelope of the simulated cloud,
     the theoretical slopes (`b = 3` early, `3/2` late, `1` linear) through the simulated
     median, and the Boussinesq late-time line from the run's K, Sy, area and stream length.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose recession is drawn.
+    station : Station, optional
+        Gauge of the observed discharge, needed when the run has several.
+    outflow : Outflow, optional
+        Simulated outflow series, "discharge", "constant_head" or "auto".
+    max_recharge : MaxRecharge, optional
+        Largest recharge rate kept as dry, in mm/day. 0 keeps zero-recharge steps only, None keeps
+        all.
+    skip : Skip, optional
+        Number of leading periods dropped before extracting recessions.
+    stream_length : StreamLength, optional
+        Draining stream length, in m, None to read it from the run.
+    sides : Sides, optional
+        Number of draining banks, 2 symmetric or 1 hillslope, None to find it from the run.
+    min_points : MinPoints, optional
+        Fewest falling steps that define a slope.
+    envelope_quantile : float, optional
+        Quantile of the residuals the lower envelope of the simulated cloud passes through.
+    slopes : tuple[float, ...], optional
+        Exponents `b` of the theoretical lines drawn through the median of the cloud.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Recession plot on log-log axes.
     """
     table = recession_table(
         run,
@@ -361,6 +480,38 @@ def _simulated_outflow(
     skip: int,
     min_points: int,
 ) -> tuple[str, np.ndarray]:
+    """Give the simulated outflow series of a run and the kind it comes from.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose discharge or budget is read.
+    outflow : str
+        "discharge", "constant_head" or "auto".
+    times_s : np.ndarray
+        Times of the periods after `skip`, in s. Set in `figures.recessions.recession_table`.
+    recharge : np.ndarray | None
+        Recharge rate of the periods after `skip`, in m/s, or None, from
+        `figures.recessions._recharge_rate`.
+    limit : float | None
+        Largest recharge kept as dry, in m/s, or None. Set in `figures.recessions.recession_table`.
+    skip : int
+        Number of leading periods dropped.
+    min_points : int
+        Fewest falling steps the discharge needs to be chosen with "auto".
+
+    Returns
+    -------
+    kind : str
+        "discharge" or "constant_head".
+    flow : np.ndarray
+        Outflow of each period, in m3/s, `skip` periods included.
+
+    Raises
+    ------
+    DisplayError
+        When the run lacks the series or the budget asked for.
+    """
     if outflow == "constant_head":
         return "constant_head", _budget_outflow(run, "budget_constant_head")
     try:
@@ -389,6 +540,25 @@ def _simulated_outflow(
 
 
 def _budget_outflow(run: Run, term: str) -> np.ndarray:
+    """Read the outflow of one term of the catchment budget, ordered by timestep.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `budgets` is read.
+    term : str
+        Name of the budget term, such as `budget_constant_head`.
+
+    Returns
+    -------
+    np.ndarray
+        Outgoing flux of each timestep, in m3/s.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no `budgets` table or no row of the term.
+    """
     if "budgets" not in run.tables():
         raise DisplayError(f"{run.name} has no budgets table for {term}", code="E700")
     rows = catchment_rows(run.table("budgets"))
@@ -399,6 +569,20 @@ def _budget_outflow(run: Run, term: str) -> np.ndarray:
 
 
 def _recharge_rate(run: Run, n_steps: int) -> np.ndarray | None:
+    """Read the recharge of the catchment on each period.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose recharge is read.
+    n_steps : int
+        Number of periods of the run. From `Run.dataset`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Recharge of each period, in m/s, None when it cannot be read or has another length.
+    """
     try:
         found = catchment_recharge(run)
     except HmpError:  # no budget: every falling step is kept, as the title says
@@ -407,8 +591,24 @@ def _recharge_rate(run: Run, n_steps: int) -> np.ndarray | None:
 
 
 def _observed_discharge(run: Run, bounds: np.ndarray, station: str | None) -> np.ndarray | None:
-    """The record on the periods of the run, None when it keeps none and no station was asked.
-    Several gauges and no `station` are refused."""
+    """Read the gauge record on the periods of the run.
+
+    Several gauges and no `station` are refused.
+
+    Parameters
+    ----------
+    run : Run
+        Run that holds the record.
+    bounds : np.ndarray
+        Start and end date of each period, (time, 2). From `Run.dataset`.
+    station : str | None
+        Gauge asked for, None when none was asked.
+
+    Returns
+    -------
+    np.ndarray | None
+        Observed discharge on each period, None when the run keeps none and no station was asked.
+    """
     seconds = bounds.astype("datetime64[s]")
     starts, ends = seconds[:, 0], seconds[:, 1]
     values = record_on(run, "discharge", station, starts, ends, None)
@@ -422,6 +622,29 @@ def _observed_discharge(run: Run, bounds: np.ndarray, station: str | None) -> np
 def _theoretical_line_of_run(
     run: Run, kind: str, stream_length: float | None, sides: int | None
 ) -> tuple[float | None, int, list[str]]:
+    """Compute the late-time Brutsaert-Nieber coefficient of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose properties and area are read.
+    kind : str
+        Kind of the outflow, "discharge" or "constant_head", from
+        `figures.recessions._simulated_outflow`.
+    stream_length : float | None
+        Draining stream length in m, None to read it from the run.
+    sides : int | None
+        Number of draining banks, None to find it from the run.
+
+    Returns
+    -------
+    a : float | None
+        Coefficient `a` in SI, None when a quantity is missing.
+    used_sides : int
+        Number of banks used.
+    missing : list[str]
+        Names of the missing quantities.
+    """
     k = _zone_mean(run, "hydraulic_conductivity")
     sy = _zone_mean(run, "specific_yield")
     area = zone_area(run)
@@ -451,6 +674,19 @@ def _zone_mean(run: Run, name: str) -> float | None:
 
     Each cell and layer weighs its area times its saturated thickness, so a thin top layer does not
     count as much as a thick deep one.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose field is read.
+    name : str
+        Name of the property field.
+
+    Returns
+    -------
+    float | None
+        Mean weighted by cell area times saturated thickness, None when the field is missing or the
+        mean is not positive.
     """
     try:
         values = np.asarray(run.field(name).values, dtype=float)
@@ -465,6 +701,30 @@ def _zone_mean(run: Run, name: str) -> float | None:
 
 
 def _stream_geometry(run: Run, kind: str, stream_length: float | None) -> tuple[float | None, int]:
+    """Find the draining stream length and the number of banks of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose grid and stream network are read.
+    kind : str
+        Kind of the outflow, "discharge" or "constant_head", from
+        `figures.recessions._simulated_outflow`.
+    stream_length : float | None
+        Draining stream length in m, None to read it from the run.
+
+    Returns
+    -------
+    length : float | None
+        Draining stream length, in m, None when the run gives none.
+    sides : int
+        Number of draining banks, 1 or 2.
+
+    Raises
+    ------
+    DisplayError
+        When `stream_length` is not positive.
+    """
     if stream_length is not None and stream_length <= 0.0:
         raise DisplayError(f"stream_length = {stream_length:g} m, give a length", code="E700")
     # A 1-D hillslope strip that drains into a fixed head on one end has one bank, as wide as it is.

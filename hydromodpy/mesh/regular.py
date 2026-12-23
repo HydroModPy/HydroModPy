@@ -36,7 +36,30 @@ SIDE_STATEMENT = (
 def quad_grid(
     nrow: int, ncol: int, dx: float, dy: float, xoff: float, yoff: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Nodes (row-major, row 0 north) and cells [NW, NE, SE, SW] of a structured grid."""
+    """Nodes (row-major, row 0 north) and cells [NW, NE, SE, SW] of a structured grid.
+
+    Parameters
+    ----------
+    nrow : int
+        Number of rows. From `mesh.regular._plan_layout`.
+    ncol : int
+        Number of columns. From `mesh.regular._plan_layout`.
+    dx : float
+        Width of a cell, in m. From `mesh.regular._plan_layout`.
+    dy : float
+        Height of a cell, in m. From `mesh.regular._plan_layout`.
+    xoff : float
+        x of the west edge of the grid, in m. From `MeshPlan.grid`.
+    yoff : float
+        y of the south edge of the grid, in m. From `MeshPlan.grid`.
+
+    Returns
+    -------
+    vertices : np.ndarray
+        Node coordinates, row-major, row 0 at the north.
+    cells : np.ndarray
+        Node ids of each cell, in the order NW, NE, SE, SW.
+    """
     x_edges = np.concatenate(([0.0], np.add.accumulate(np.full(ncol, dx))))
     total_dy = np.add.reduce(np.full(nrow, dy))
     y_edges = np.concatenate(([total_dy], total_dy - np.add.accumulate(np.full(nrow, dy))))
@@ -53,9 +76,36 @@ def quad_grid(
 
 
 def _plan_layout(options: MeshOptions, plan: MeshPlan) -> tuple[int, int, float, float, bool]:
-    """(nrow, ncol, dx, dy, native): the shape and pitch, and whether the grid is the DEM
-    grid. `mesh.shape` fixes the shape; without it the grid is the DEM grid when
-    the nominal size equals its pitch, and a coarser one over the DEM bounds otherwise."""
+    """Choose the shape and the cell size of the regular grid.
+
+    `mesh.shape` fixes the shape. Without it the grid is the DEM grid when the nominal size equals
+    the DEM pixel, and a coarser grid over the DEM bounds otherwise.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Plan of the mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    nrow : int
+        Number of rows.
+    ncol : int
+        Number of columns.
+    dx : float
+        Width of a cell, in m.
+    dy : float
+        Height of a cell, in m.
+    native : bool
+        True when the grid is the DEM grid.
+
+    Raises
+    ------
+    MeshError
+        When the nominal size is finer than the DEM pixel.
+    """
     g = plan.grid
     shape = options.shape
     if shape is None:
@@ -78,7 +128,25 @@ def _plan_layout(options: MeshOptions, plan: MeshPlan) -> tuple[int, int, float,
 
 
 def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
-    """The regular grid of the plan, with its river chains, face families and sides."""
+    """The regular grid of the plan, with its river chains, face families and sides.
+
+    Parameters
+    ----------
+    options : MeshOptions
+        Mesh options, from `[mesh]`.
+    plan : MeshPlan
+        Plan of the mesh, from `mesh.plan.plan`.
+
+    Returns
+    -------
+    Grid
+        Structured grid with its faces, chains and cell zones.
+
+    Raises
+    ------
+    MeshError
+        When the plan holds an input triangulation.
+    """
     if plan.triangulation is not None:
         raise MeshError(
             "the regular engine cannot use an input triangulation, "
@@ -136,7 +204,28 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
 
 
 def _window(grid: Grid, line, dy: float, dx: float, ymin: float) -> tuple[slice, slice]:
-    """Rows and columns of the cells within a margin of the line, clipped to the grid."""
+    """Rows and columns of the cells within a margin of the line, clipped to the grid.
+
+    Parameters
+    ----------
+    grid : Grid
+        Structured grid before its faces and chains are added. Set in `mesh.regular.regular`.
+    line : shapely.geometry.LineString
+        Line of a family, in m. Set in `mesh.regular.regular`.
+    dy : float
+        Height of a cell, in m. From `mesh.regular._plan_layout`.
+    dx : float
+        Width of a cell, in m. From `mesh.regular._plan_layout`.
+    ymin : float
+        y of the south edge of the grid, in m. From `MeshPlan.grid`.
+
+    Returns
+    -------
+    rows : slice
+        Slice of the rows.
+    cols : slice
+        Slice of the columns.
+    """
     nrow, ncol = grid.shape
     xoff = grid.vertices[0, 0]
     minx, miny, maxx, maxy = line.bounds
@@ -149,7 +238,26 @@ def _window(grid: Grid, line, dy: float, dx: float, ymin: float) -> tuple[slice,
 
 
 def _chain_of_line(grid: Grid, line, dy: float, dx: float, ymin: float) -> np.ndarray:
-    """Cell ids crossed by one oriented line, ordered by their first crossing along it."""
+    """Cell ids crossed by one oriented line, ordered by their first crossing along it.
+
+    Parameters
+    ----------
+    grid : Grid
+        Structured grid before its faces and chains are added. Set in `mesh.regular.regular`.
+    line : shapely.geometry.LineString
+        Oriented line of a family, in m. Set in `mesh.regular.regular`.
+    dy : float
+        Height of a cell, in m. From `mesh.regular._plan_layout`.
+    dx : float
+        Width of a cell, in m. From `mesh.regular._plan_layout`.
+    ymin : float
+        y of the south edge of the grid, in m. From `MeshPlan.grid`.
+
+    Returns
+    -------
+    np.ndarray
+        Cell ids in the order of the line.
+    """
     import shapely
 
     rows, cols = _window(grid, line, dy, dx, ymin)
@@ -191,7 +299,18 @@ def _chain_of_line(grid: Grid, line, dy: float, dx: float, ymin: float) -> np.nd
 
 
 def _zone_names(families: list[LineFamily]) -> tuple[str, ...]:
-    """Zone names in order of first appearance, left then right, family after family."""
+    """Zone names in order of first appearance, left then right, family after family.
+
+    Parameters
+    ----------
+    families : list[LineFamily]
+        Face families of the plan. Set in `mesh.regular.regular`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Zone names.
+    """
     names: list[str] = []
     for family in families:
         for name in (*family.zone_left, *family.zone_right):
@@ -201,7 +320,18 @@ def _zone_names(families: list[LineFamily]) -> tuple[str, ...]:
 
 
 def _boundary_rows(grid: Grid) -> list[tuple[str, dict[str, np.ndarray]]]:
-    """The `boundary:<side>` rows, read exactly from the grid columns and rows of the nodes."""
+    """The `boundary:<side>` rows, read exactly from the grid columns and rows of the nodes.
+
+    Parameters
+    ----------
+    grid : Grid
+        Structured grid before its faces and chains are added. Set in `mesh.regular.regular`.
+
+    Returns
+    -------
+    list[tuple[str, dict[str, np.ndarray]]]
+        For each side, the family name with the columns of its rows.
+    """
     nrow, ncol = grid.shape
     geo = geometry(grid)
     nodes = geo.edge_nodes
@@ -238,7 +368,26 @@ def _family_rows(
     zones: tuple[str, ...],
     numbers: LineNumbers,
 ):
-    """The face table (sides first, then each family), the labels and the rows per family."""
+    """The face table (sides first, then each family), the labels and the rows per family.
+
+    Parameters
+    ----------
+    grid : Grid
+        Structured grid before its faces and chains are added. Set in `mesh.regular.regular`.
+    domain : shapely.geometry.Polygon
+        Area to mesh, from `MeshPlan.domain`.
+    families : list[LineFamily]
+        Face families of the plan. Set in `mesh.regular.regular`.
+    zones : tuple[str, ...]
+        Zone names, from `mesh.regular._zone_names`.
+    numbers : LineNumbers
+        Line cleanup numbers, from `[mesh.lines]`.
+
+    Returns
+    -------
+    tuple
+        Face table, cell labels per family and rows per family, None for a family without faces.
+    """
     stacked = _boundary_rows(grid)
     empty = np.empty(0, dtype=np.int64)
     no_row = {key: empty for key in ("cell_a", "cell_b", "node_a", "node_b")}
@@ -259,7 +408,27 @@ def _family_rows(
 def _staircase_edges(
     grid: Grid, domain, family: LineFamily, end_snap: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The polygon label of each cell and the sorted edge ids of the staircase of a family."""
+    """The polygon label of each cell and the sorted edge ids of the staircase of a family.
+
+    Parameters
+    ----------
+    grid : Grid
+        Structured grid before its faces and chains are added. Set in `mesh.regular.regular`.
+    domain : shapely.geometry.Polygon
+        Area to mesh, from `MeshPlan.domain`.
+    family : LineFamily
+        Face family to draw on the grid. Set in `mesh.regular._family_rows`.
+    end_snap : float
+        Distance within which a line end lies on the domain boundary, as a share of the larger
+        extent of the domain, from `[mesh.lines]`.
+
+    Returns
+    -------
+    labels : np.ndarray
+        Polygon label of each cell, -1 for none and everywhere for barriers.
+    stairs : np.ndarray
+        Sorted ids of the edges of the staircase.
+    """
     pair = geometry(grid).edge_cells
     if family.name == BARRIERS:
         labels = np.full(grid.n_cells, -1, dtype=np.int64)
@@ -274,9 +443,25 @@ def _staircase_edges(
 
 
 def _noded_boundary(domain, lines, end_snap: float):
-    """The domain boundary with the line ends that lie on it inserted as its vertices: a
-    clipped line ends on the boundary only within rounding, and the union would not node
-    it there."""
+    """Insert into the domain boundary the line ends that lie on it.
+
+    A clipped line ends on the boundary only within rounding, and the union would not node it there.
+
+    Parameters
+    ----------
+    domain : shapely.geometry.Polygon
+        Area to mesh. From `MeshPlan.domain`.
+    lines : sequence of shapely.geometry.LineString
+        Lines of a family. From `LineFamily.lines`.
+    end_snap : float
+        Distance within which a line end lies on the boundary, as a share of the larger extent of
+        the domain. From `LineNumbers.end_snap`.
+
+    Returns
+    -------
+    shapely geometry
+        Boundary of the domain with these ends as vertices.
+    """
     import shapely
 
     minx, miny, maxx, maxy = domain.bounds
@@ -292,7 +477,25 @@ def _noded_boundary(domain, lines, end_snap: float):
 
 
 def _cell_labels(centres: np.ndarray, domain, lines, end_snap: float) -> np.ndarray:
-    """Index of the polygon of `domain boundary + lines` holding each centre, -1 if none."""
+    """Index of the polygon of `domain boundary + lines` holding each centre, -1 if none.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        Cell centres (n_cells, 2), in m. From `Grid.centres`.
+    domain : shapely.geometry.Polygon
+        Area to mesh. From `MeshPlan.domain`.
+    lines : sequence of shapely.geometry.LineString
+        Lines of a family. From `LineFamily.lines`.
+    end_snap : float
+        Distance within which a line end lies on the boundary, as a share of the larger extent of
+        the domain. From `LineNumbers.end_snap`.
+
+    Returns
+    -------
+    np.ndarray
+        Index of the polygon holding each centre, -1 if none.
+    """
     import shapely
     from shapely.ops import polygonize, unary_union
     from shapely.strtree import STRtree
@@ -313,7 +516,22 @@ def _cell_labels(centres: np.ndarray, domain, lines, end_snap: float) -> np.ndar
 
 
 def _left_turn(tangent: np.ndarray, origin: np.ndarray, point: np.ndarray) -> np.ndarray:
-    """Cross product of the tangent with the offset of each point from its foot on the line."""
+    """Cross product of the tangent with the offset of each point from its foot on the line.
+
+    Parameters
+    ----------
+    tangent : np.ndarray
+        Direction of the line at each foot, (n, 2). Set in `mesh.regular._first_is_left`.
+    origin : np.ndarray
+        Foot of each point on the line, (n, 2) in m. Set in `mesh.regular._first_is_left`.
+    point : np.ndarray
+        Points (n, 2), in m. From `Grid.centres`.
+
+    Returns
+    -------
+    np.ndarray
+        Cross product per point, positive on the left of the line.
+    """
     offset = point - origin
     return tangent[:, 0] * offset[:, 1] - tangent[:, 1] * offset[:, 0]
 
@@ -325,6 +543,24 @@ def _first_is_left(
 
     The direction of the line is taken over a step of `tangent_step` of its length, or of 1 m
     when the line is shorter, so the step stays above the rounding of the coordinates.
+
+    Parameters
+    ----------
+    line : shapely.geometry.LineString
+        Oriented line. From `LineFamily.lines`.
+    midpoints : np.ndarray
+        Midpoint of each face, (n, 2) in m. From `Geometry.edge_midpoint`.
+    first : np.ndarray
+        Centre of the first cell of each face, (n, 2) in m. From `Grid.centres`.
+    second : np.ndarray
+        Centre of the second cell of each face, (n, 2) in m. From `Grid.centres`.
+    tangent_step : float
+        Step along the line for its direction, as a share of its length, from `[mesh.lines]`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean per face.
     """
     import shapely
 
@@ -339,7 +575,23 @@ def _first_is_left(
 
 
 def _zone_ids(zones: tuple[str, ...], line_of: np.ndarray, names: tuple[str, ...]) -> np.ndarray:
-    """Zone index of the nearest line of each face, -1 when the family names no zone."""
+    """Zone index of the nearest line of each face, -1 when the family names no zone.
+
+    Parameters
+    ----------
+    zones : tuple[str, ...]
+        Zone name of each line of the family, empty when it names none. From `LineFamily.zone_left`
+        or `LineFamily.zone_right`.
+    line_of : np.ndarray
+        Index of the nearest line of each face. Set in `mesh.regular._staircase_rows`.
+    names : tuple[str, ...]
+        Zone names of all families, from `mesh.regular._zone_names`.
+
+    Returns
+    -------
+    np.ndarray
+        Zone index of each face, int32, -1 without zones.
+    """
     if not zones:
         return np.full(line_of.size, -1, dtype=np.int32)
     return np.array([names.index(name) for name in zones], dtype=np.int32)[line_of]
@@ -352,8 +604,28 @@ def _staircase_rows(
     names: tuple[str, ...],
     tangent_step: float,
 ) -> dict[str, np.ndarray]:
-    """The table columns of the staircase edges of one family: each edge goes to its
-    nearest source line, `cell_a` is the cell on the left of that line."""
+    """Build the face table columns of the staircase edges of one family.
+
+    Each edge goes to its nearest source line, and `cell_a` is the cell on the left of that line.
+
+    Parameters
+    ----------
+    grid : Grid
+        Structured grid before its faces and chains are added. Set in `mesh.regular.regular`.
+    family : LineFamily
+        Face family of the staircase. Set in `mesh.regular._family_rows`.
+    stairs : np.ndarray
+        Edge ids of the staircase, from `mesh.regular._staircase_edges`.
+    names : tuple[str, ...]
+        Zone names of all families, from `mesh.regular._zone_names`.
+    tangent_step : float
+        Step along a line for its direction, as a share of its length, from `[mesh.lines]`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Columns of the rows, by name.
+    """
     import shapely
     from shapely.strtree import STRtree
 
@@ -382,7 +654,24 @@ def _staircase_rows(
 
 
 def _label_zones(labels: np.ndarray, label_left, label_right, row) -> np.ndarray:
-    """Zone of each cell: the first zone the faces bordering its polygon give it, else -1."""
+    """Zone of each cell: the first zone the faces bordering its polygon give it, else -1.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        Polygon label of each cell, from `mesh.regular._staircase_edges`.
+    label_left : numpy.ndarray
+        Label of the cell on the left of each face. Set in `mesh.regular.regular`.
+    label_right : numpy.ndarray
+        Label of the cell on the right of each face. Set in `mesh.regular.regular`.
+    row : dict of str to numpy.ndarray
+        Face columns of the family, from `mesh.regular._staircase_rows`.
+
+    Returns
+    -------
+    np.ndarray
+        Zone of each cell, int32, -1 if none.
+    """
     seen_labels = np.concatenate([label_left, label_right])
     seen_zones = np.concatenate([row["zone_left"], row["zone_right"]])
     named = seen_zones >= 0

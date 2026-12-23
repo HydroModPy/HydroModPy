@@ -95,7 +95,25 @@ class InverseDistance(Numbers):
 
 @dataclass(frozen=True)
 class Gridded:
-    """Regular pixel grid of one variable: ``(T, ny, nx)`` with ``stamps``, or static ``(ny, nx)``."""
+    """Regular pixel grid of one variable.
+
+    Its values are (T, ny, nx) with `stamps`, or (ny, nx) when static.
+
+    Parameters
+    ----------
+    stamps : np.ndarray | None
+        Date of each slice, (T,), None for a static grid.
+    x : np.ndarray
+        Pixel centres along x, (nx,).
+    y : np.ndarray
+        Pixel centres along y, (ny,).
+    values : np.ndarray
+        Values of the pixels, NaN without data.
+    crs : str | None, optional
+        CRS of the grid, None when the source declares none.
+    source : str, optional
+        Name of the grid used in refusals.
+    """
 
     stamps: np.ndarray | None
     x: np.ndarray  # (nx,) pixel centres
@@ -106,7 +124,26 @@ class Gridded:
 
 
 def gridded_of(source, name: str | None = None) -> Gridded:
-    """Build a ``Gridded`` from a ``Raster`` or an xarray Dataset (nodata as NaN)."""
+    """Build a ``Gridded`` from a ``Raster`` or an xarray Dataset (nodata as NaN).
+
+    Parameters
+    ----------
+    source : Raster | xr.Dataset
+        Raster or dataset of a loaded item. Set in `model.climate.grids_of`.
+    name : str | None, optional
+        Grid to read in a dataset, None or an unknown name to take its only grid. From
+        `Loaded.variable` or set in `model.climate.grids_of`.
+
+    Returns
+    -------
+    Gridded
+        Grid with its pixel centres.
+
+    Raises
+    ------
+    DataError
+        When the dataset holds several grids and none is named `name` (E201).
+    """
     if hasattr(source, "transform"):
         a, _, c, _, e, f = source.transform
         rows, cols = source.values.shape
@@ -145,7 +182,20 @@ def gridded_of(source, name: str | None = None) -> Gridded:
 
 
 def station_mean(records) -> tuple[np.ndarray, np.ndarray]:
-    """Pointwise mean across station records at each union timestamp, ignoring missing samples."""
+    """Pointwise mean across station records at each union timestamp, ignoring missing samples.
+
+    Parameters
+    ----------
+    records : Sequence[Record]
+        Station records of one variable.
+
+    Returns
+    -------
+    stamps : np.ndarray
+        Union of the record timestamps.
+    values : np.ndarray
+        Mean of the stations at each timestamp, missing samples ignored.
+    """
     if len(records) == 1:
         return records[0].stamps, np.asarray(records[0].values, dtype=float)
     stamps = np.unique(np.concatenate([r.stamps for r in records]))
@@ -158,7 +208,33 @@ def station_mean(records) -> tuple[np.ndarray, np.ndarray]:
 def on_periods(
     time: TimeAxis, stamps, values, policy: str = "refuse", label: str = "the record"
 ) -> np.ndarray:
-    """Volume-preserving period mean of a dated array; applies ``policy`` on uncovered periods."""
+    """Volume-preserving period mean of a dated array; applies ``policy`` on uncovered periods.
+
+    Parameters
+    ----------
+    time : TimeAxis
+        Stress periods of the run.
+    stamps : np.ndarray
+        Date of each sample.
+    values : np.ndarray
+        Samples, first axis being time.
+    policy : str, optional
+        `refuse`, `warn` or `ignore` for an uncovered period, as outside_record of `[run]`.
+    label : str, optional
+        Name of the record in messages.
+
+    Returns
+    -------
+    np.ndarray
+        Mean of each period, with the unit of `values`.
+
+    Raises
+    ------
+    ConfigError
+        When the policy is unknown (E101).
+    DataError
+        When a period is not covered and the policy is `refuse` (E206).
+    """
     if policy not in ("refuse", "warn", "ignore"):
         raise ConfigError(
             f"outside_record = {policy!r} is unknown, write refuse, warn or ignore", code="E101"
@@ -179,6 +255,22 @@ def grids_of(item: Loaded) -> list[Gridded]:
     """The grids of a loaded family, one per product, in the unit of the family.
 
     The liquid and the solid precipitation of one product are one rain: they add up.
+
+    Parameters
+    ----------
+    item : Loaded
+        Loaded variable.
+
+    Returns
+    -------
+    list[Gridded]
+        One grid per product, liquid and solid precipitation added.
+
+    Raises
+    ------
+    DataError
+        When the two precipitation phases differ in days or pixels, or a file grid cannot be named
+        (E201).
     """
     parts, grids = {}, []
     for field in (*item.fields, *item.rasters):
@@ -208,6 +300,25 @@ def spatial_mean(grid: Gridded, outline: object | None = None) -> tuple[np.ndarr
 
     The no-data pixels are left out, and a slice with no valid pixel is refused. The pixels
     weigh the same without an outline.
+
+    Parameters
+    ----------
+    grid : Gridded
+        Gridded variable, from `model.climate.gridded_of`.
+    outline : object | None, optional
+        Catchment polygon, None to weigh the pixels equally.
+
+    Returns
+    -------
+    stamps : np.ndarray
+        Date of each slice, a placeholder date for a static grid.
+    means : np.ndarray
+        Mean of each slice, in the unit of the grid.
+
+    Raises
+    ------
+    DataError
+        When a slice has no valid pixel (E209).
     """
     stack = grid.values if grid.stamps is not None else grid.values[None]
     flat = stack.reshape(stack.shape[0], -1)
@@ -226,7 +337,20 @@ def spatial_mean(grid: Gridded, outline: object | None = None) -> tuple[np.ndarr
 
 
 def uniform_grid(grid: Gridded, outline: object | None) -> Gridded:
-    """The grid with the catchment mean on every pixel, slice by slice."""
+    """The grid with the catchment mean on every pixel, slice by slice.
+
+    Parameters
+    ----------
+    grid : Gridded
+        Gridded variable, from `model.climate.gridded_of`.
+    outline : object | None
+        Catchment polygon, None to weigh the pixels equally. From `Given.watershed`.
+
+    Returns
+    -------
+    Gridded
+        Grid with the same pixels and dates.
+    """
     _, means = spatial_mean(grid, outline)
     values = np.broadcast_to(means[:, None, None], (means.size, grid.y.size, grid.x.size))
     return replace(grid, values=values if grid.stamps is not None else values[0])
@@ -245,6 +369,27 @@ def catchment_rate(
     their unit, else as the mean of its grids over the catchment `outline`, in mm/day. It
     can also be one daily grid in mm/day (the runoff of the soil balance). None without
     data, and for an undated run, which has no date to read a series at.
+
+    Parameters
+    ----------
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    source : Loaded | Gridded | None
+        Loaded item or daily grid in mm/day, None without data. Set in
+        `model.model.climate_on_the_aquifer` or `model.model.lake_climate_of`.
+    variable : str
+        Name of the variable in messages.
+    policy : str
+        `refuse`, `warn` or `ignore` for an uncovered period, as outside_record of `[run]`. From
+        `Given.policy`.
+    outline : object | None, optional
+        Catchment polygon, None to weigh the pixels equally. From `Given.watershed` or set in
+        `model.model.lake_climate_of`.
+
+    Returns
+    -------
+    np.ndarray | None
+        Rate of each period in m/s, (nper,), or None.
     """
     if source is None or not time.dated:
         return None
@@ -267,6 +412,27 @@ def catchment_records(
     """The area mean of each dated grid over the catchment, as a record in mm/day.
 
     A pixel without data under the catchment is refused, as on a mesh.
+
+    Parameters
+    ----------
+    grids : list[Gridded]
+        Grids of one variable in mm/day, from `model.climate.grids_of`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    outline : object
+        Catchment polygon. From `Given.watershed`.
+    variable : str
+        Name of the variable in the records.
+
+    Returns
+    -------
+    tuple[Record, ...]
+        One record per grid.
+
+    Raises
+    ------
+    DataError
+        When a CRS differs from the mesh or a pixel under the catchment has no data (E209).
     """
     records = []
     for g in grids:
@@ -287,7 +453,24 @@ def catchment_records(
 
 
 def area_weights(grid: Grid, x, y):
-    """Exact overlap area (m2) between each mesh cell polygon and each grid pixel, CSR ``(n_cells, ny * nx)``."""
+    """Compute the overlap area of each mesh cell with each grid pixel.
+
+    The areas are exact, in m2, in a CSR matrix (n_cells, ny * nx).
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    x : np.ndarray
+        Pixel centres along x, in m, sorted. Set in `model.climate.grids_on_cells`.
+    y : np.ndarray
+        Pixel centres along y, in m, sorted. Set in `model.climate.grids_on_cells`.
+
+    Returns
+    -------
+    sparse.csr_array
+        Overlap areas in m2, (n_cells, ny * nx).
+    """
     from scipy import sparse
 
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
@@ -302,6 +485,22 @@ def area_weights(grid: Grid, x, y):
     low, high = rings.min(axis=1), rings.max(axis=1)
 
     def spans(edges, lo, hi):
+        """Find the range of pixels each cell box touches along one axis.
+
+        Parameters
+        ----------
+        edges : np.ndarray
+            Ascending pixel edges, in m. From `model.climate._pixel_edges`.
+        lo : np.ndarray
+            Lower bound of each cell box, in m. Set in `model.climate.area_weights`.
+        hi : np.ndarray
+            Upper bound of each cell box, in m. Set in `model.climate.area_weights`.
+
+        Returns
+        -------
+        tuple
+            First pixel index and end index of each cell.
+        """
         n = edges.size - 1
         a = np.clip(np.searchsorted(edges, lo, side="right") - 1, 0, n)
         return a, np.maximum(np.clip(np.searchsorted(edges, hi, side="left"), 0, n), a)
@@ -339,7 +538,20 @@ def area_weights(grid: Grid, x, y):
 
 
 def area_mean(weights, stack) -> np.ndarray:
-    """Area-weighted mean of ``(k, ny, nx)`` over cells, shape ``(k, n_cells)``; NaN if uncovered."""
+    """Area-weighted mean of ``(k, ny, nx)`` over cells, shape ``(k, n_cells)``; NaN if uncovered.
+
+    Parameters
+    ----------
+    weights : sparse.csr_array
+        Overlap areas in m2, (n_cells, ny * nx), from `model.climate.area_weights`.
+    stack : np.ndarray
+        Slices (k, ny, nx), NaN without data. Set in `model.climate.on_cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Mean of each slice on each cell.
+    """
     flat = np.asarray(stack, dtype=float).reshape(stack.shape[0], -1)
     finite = np.isfinite(flat)
     covered = weights @ finite.T.astype(float)
@@ -352,7 +564,28 @@ def area_mean(weights, stack) -> np.ndarray:
 def on_cells(
     stack, x, y, grid: Grid, method: str, idw: InverseDistance = InverseDistance()
 ) -> np.ndarray:
-    """Interpolate ``(k, ny, nx)`` slices onto ``grid`` cells, shape ``(k, n_cells)``."""
+    """Interpolate ``(k, ny, nx)`` slices onto ``grid`` cells, shape ``(k, n_cells)``.
+
+    Parameters
+    ----------
+    stack : np.ndarray
+        Slices (k, ny, nx), NaN without data. Set in `model.climate.grids_on_cells`.
+    x : np.ndarray
+        Pixel centres along x, in m. Set in `model.climate.grids_on_cells`.
+    y : np.ndarray
+        Pixel centres along y, in m. Set in `model.climate.grids_on_cells`.
+    grid : Grid
+        Mesh of the model.
+    method : str
+        `nearest`, `linear`, `idw` or `area`.
+    idw : InverseDistance, optional
+        Numbers of the inverse-distance weighting.
+
+    Returns
+    -------
+    np.ndarray
+        Value of each slice on each cell, (k, n_cells).
+    """
     stack = np.asarray(stack, dtype=float)
     if method == "area":
         out = area_mean(area_weights(grid, x, y), stack)
@@ -393,7 +626,41 @@ def grids_on_cells(
     idw: InverseDistance = InverseDistance(),
     limits: WeatherLimits = WeatherLimits(),
 ) -> np.ndarray:
-    """Project gridded forcing(s) in mm/day onto ``(nper, n_cells)`` rates in m/s (equal weights)."""
+    """Project gridded forcing(s) in mm/day onto ``(nper, n_cells)`` rates in m/s (equal weights).
+
+    Parameters
+    ----------
+    grids : list[Gridded]
+        Grids in mm/day, from `model.climate.grids_of`.
+    time : TimeAxis
+        Stress periods of the run.
+    grid : Grid
+        Mesh of the model.
+    method : str, optional
+        `nearest`, `linear`, `idw` or `area`.
+    factor : float, optional
+        Multiplier of the pixel values.
+    policy : str, optional
+        `refuse`, `warn` or `ignore` for an uncovered period, as outside_record of `[run]`.
+    peak_label : str | None, optional
+        Name of the variable for the peak check, None to skip it. Set in
+        `model.model._records_or_cells`.
+    idw : InverseDistance, optional
+        Numbers of the inverse-distance weighting.
+    limits : WeatherLimits, optional
+        Numbers of `[model.weather_limits]`. From `ModelOptions.weather_limits`.
+
+    Returns
+    -------
+    np.ndarray
+        Rate of each period and cell in m/s, (nper, n_cells), the grids averaged with equal weights.
+
+    Raises
+    ------
+    DataError
+        When a CRS differs, a cell reads no data, the peak exceeds `max_rain`, or a period is
+        uncovered.
+    """
     unit = to_si(1.0, "mm/day", "velocity")
     total = np.zeros((time.ends.size, grid.n_cells))
     for g in grids:
@@ -429,7 +696,40 @@ def stations_on_cells(
     policy: str = "refuse",
     idw: InverseDistance = InverseDistance(),
 ) -> np.ndarray:
-    """Interpolate located station records onto ``(nper, n_cells)`` rates in m/s."""
+    """Interpolate located station records onto ``(nper, n_cells)`` rates in m/s.
+
+    Parameters
+    ----------
+    records : Sequence[Record]
+        Station records with their position (x, y). Set in `model.model._records_or_cells`.
+    time : TimeAxis
+        Stress periods of the run. From `Given.time`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    method : str, optional
+        `nearest`, `linear` or `idw`. From `Given.options` or set in
+        `model.model.climate_on_the_aquifer`.
+    factor : float, optional
+        Multiplier of the record values.
+    policy : str, optional
+        `refuse`, `warn` or `ignore` for an uncovered period, as outside_record of `[run]`. From
+        `Given.policy`.
+    idw : InverseDistance, optional
+        Numbers of the inverse-distance weighting. From `Given.options` or set in
+        `model.model.climate_on_the_aquifer`.
+
+    Returns
+    -------
+    np.ndarray
+        Rate of each period and cell in m/s, (nper, n_cells).
+
+    Raises
+    ------
+    ConfigError
+        When the method is `area` (E101).
+    DataError
+        When a station CRS differs, a period is uncovered or a mean is not finite (E209).
+    """
     if method == "area":
         raise ConfigError(
             "interpolation_method 'area' requires pixel footprints, not point stations; use nearest, linear or idw",
@@ -474,6 +774,20 @@ def basin_series(item: Loaded | None, outline: object | None, unit: str | None =
     Station records of a rate are converted to ``unit``; ``unit=None`` keeps the values
     (temperature). Gridded fields are already in mm/day. Returns a ``pandas.Series``
     indexed by day, or None when nothing was loaded.
+
+    Parameters
+    ----------
+    item : Loaded | None
+        Loaded variable, None when not loaded.
+    outline : object | None
+        Catchment polygon, None to weigh the pixels equally.
+    unit : str | None, optional
+        Unit to convert station records of a rate to, None to keep their values.
+
+    Returns
+    -------
+    pd.Series | None
+        Series indexed by day, or None.
     """
     import pandas as pd
 
@@ -499,6 +813,16 @@ def on_each_day(series):
     A sample of a monthly or yearly record stands for its calendar month or year, another one
     for the usual spacing from its date. A missing sample leaves its days out, as NaN.
     Yearly totals, formulas and the closure count days.
+
+    Parameters
+    ----------
+    series : pd.Series | None
+        Dated series. From `model.climate.basin_series` or `model.climate.gauge_mm_per_day`.
+
+    Returns
+    -------
+    pd.Series | None
+        Daily series, the input unchanged when it is daily or too short.
     """
     import pandas as pd
 
@@ -518,7 +842,25 @@ def on_each_day(series):
 
 
 def gauge_mm_per_day(hydrometry: Loaded | None, area_km2: float | None):
-    """The discharge of the outlet gauge as a depth over the catchment, mm/day by day."""
+    """The discharge of the outlet gauge as a depth over the catchment, mm/day by day.
+
+    Parameters
+    ----------
+    hydrometry : Loaded | None
+        Loaded discharge with one station, None when not loaded.
+    area_km2 : float | None
+        Catchment area, in km2.
+
+    Returns
+    -------
+    pd.Series
+        Discharge by day, in mm/day.
+
+    Raises
+    ------
+    DataError
+        When no gauge or several are loaded, or the area is unknown (E206).
+    """
     if hydrometry is None or not hydrometry.records:
         raise DataError("no [data.discharge] loaded, add it", code="E206")
     if len(hydrometry.records) != 1:
@@ -540,7 +882,33 @@ def gauge_mm_per_day(hydrometry: Loaded | None, area_km2: float | None):
 
 
 def scenario(values, stamps, dry_years=(), repeat: int = 0, start: int | None = None) -> np.ndarray:
-    """Replace each stamp with the calendar-month mean, inserting ``repeat`` dry years from ``start``."""
+    """Replace each sample with the mean of its calendar month.
+
+    Dry years are inserted, `repeat` of them from `start`.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Samples of the record, first axis being time.
+    stamps : np.ndarray
+        Date of each sample.
+    dry_years : Sequence[int], optional
+        Years whose monthly means make the dry year.
+    repeat : int, optional
+        Number of dry years inserted.
+    start : int | None, optional
+        Calendar year of the first dry year.
+
+    Returns
+    -------
+    np.ndarray
+        Scenario values, with the shape of `values`.
+
+    Raises
+    ------
+    DataError
+        When the record lacks a month or a dry year, or `start` is outside it (E209).
+    """
     stamps = np.asarray(stamps, dtype="datetime64[s]")
     month = stamps.astype("datetime64[M]").astype(int) % 12
     year = stamps.astype("datetime64[Y]").astype(int) + 1970
@@ -574,6 +942,18 @@ def scenario_of(item: Loaded, options) -> Loaded:
     """The loaded recharge replaced by its scenario, stations and grids alike.
 
     `options` is `[data.recharge.scenario]`.
+
+    Parameters
+    ----------
+    item : Loaded
+        Loaded recharge. Set in `pipeline.data.data_of`.
+    options : object
+        Table `[data.recharge.scenario]`.
+
+    Returns
+    -------
+    Loaded
+        Recharge with its stations and grids replaced.
     """
     years = {"dry_years": options.dry_years, "repeat": options.repeat, "start": options.start}
     fields = []
@@ -596,6 +976,25 @@ def closure_station(discharge: Loaded | None, station: str, gauge_id: str | None
     """The discharge record the volume is closed on.
 
     "gauge" is the only record loaded, else the one of [site] gauge.
+
+    Parameters
+    ----------
+    discharge : Loaded | None
+        Loaded discharge, None when not loaded. Set in `model.climate.volume_closure`.
+    station : str
+        `"gauge"` or a station id, from `[data]` closure.
+    gauge_id : str | None
+        Station of `[site]` gauge, None when not written.
+
+    Returns
+    -------
+    Loaded | None
+        Discharge with the chosen record only, or unchanged when nothing has to be chosen.
+
+    Raises
+    ------
+    DataError
+        When the station is not among the loaded ones (E204).
     """
     records = () if discharge is None else discharge.records
     if not records or (station == "gauge" and len(records) == 1):
@@ -617,6 +1016,26 @@ def closure_days(first, last, gauge, recharge, runoff=None) -> tuple[np.ndarray,
 
     Each series is a ``(stamps, values)`` pair. Days ``first`` to ``last`` are both
     included, and a runoff that is not given counts as zero.
+
+    Parameters
+    ----------
+    first : date
+        First day, included.
+    last : date
+        Last day, included.
+    gauge : tuple
+        Gauge as (stamps, values) in mm/day.
+    recharge : tuple
+        Recharge as (stamps, values) in mm/day.
+    runoff : tuple | None, optional
+        Runoff as (stamps, values) in mm/day, None for zero.
+
+    Returns
+    -------
+    gauge : np.ndarray
+        Gauge values on the common days.
+    water : np.ndarray
+        Recharge plus runoff on the common days.
     """
     days = np.arange(np.datetime64(first, "D"), np.datetime64(last, "D") + np.timedelta64(1, "D"))
     g, r = _on_days(days, gauge), _on_days(days, recharge)
@@ -626,9 +1045,37 @@ def closure_days(first, last, gauge, recharge, runoff=None) -> tuple[np.ndarray,
 
 
 def closure_factor(first, last, gauge, recharge, runoff=None, *, min_days: int) -> float:
-    """Volume closure ratio ``F = mean(gauge) / mean(recharge + runoff)`` on common finite days (mm/day).
+    """Compute the volume closure ratio of the gauge.
+
+    The ratio is F = mean(gauge) / mean(recharge + runoff) on the common finite days, in mm/day. It
+    is refused under `min_days` common days.
 
     It is refused under `min_days` common days.
+
+    Parameters
+    ----------
+    first : date
+        First day, included.
+    last : date
+        Last day, included.
+    gauge : tuple
+        Gauge as (stamps, values) in mm/day.
+    recharge : tuple
+        Recharge as (stamps, values) in mm/day.
+    runoff : tuple | None, optional
+        Runoff as (stamps, values) in mm/day, None for zero.
+    min_days : int
+        Fewest common days accepted.
+
+    Returns
+    -------
+    float
+        Factor F, dimensionless.
+
+    Raises
+    ------
+    DataError
+        When the common days are too few (E206) or a mean is not positive (E209).
     """
     g, water = closure_days(first, last, gauge, recharge, runoff)
     if g.size < min_days:
@@ -650,7 +1097,27 @@ def closure_factor(first, last, gauge, recharge, runoff=None, *, min_days: int) 
 
 @dataclass(frozen=True)
 class VolumeClosure:
-    """The factor F on recharge and runoff, its origin, and what a computed F rests on."""
+    """The factor F on recharge and runoff, its origin, and what a computed F rests on.
+
+    Parameters
+    ----------
+    factor : float
+        Factor F on recharge and runoff.
+    origin : str
+        `written` by hand, or computed against the `gauge`.
+    station : str | None, optional
+        Id of the gauge, None for a written factor.
+    start : date | None, optional
+        First day of the window, None for a written factor.
+    end : date | None, optional
+        Last day of the window, None for a written factor.
+    n_days : int | None, optional
+        Number of common days, None for a written factor.
+    gauge_mm_per_year : float | None, optional
+        Mean gauge discharge, in mm per year, None for a written factor.
+    forcing_mm_per_year : float | None, optional
+        Mean recharge plus runoff, in mm per year, None for a written factor.
+    """
 
     factor: float
     origin: str  # "written" by hand, or computed against the "gauge"
@@ -662,7 +1129,13 @@ class VolumeClosure:
     forcing_mm_per_year: float | None = None
 
     def warning(self) -> str:
-        """The one line that says the forcing was corrected."""
+        """The one line that says the forcing was corrected.
+
+        Returns
+        -------
+        str
+            Warning text.
+        """
         head = f"volume closure on: recharge and runoff multiplied by F = {self.factor:g}, "
         if self.origin == "written":
             return head + "written by hand in [data] closure"
@@ -684,6 +1157,34 @@ def volume_closure(
 
     A computed F reads the days of `options`, each missing bound taken from the run, else from
     the gauge record. `gauge_id` is [site] gauge.
+
+    Parameters
+    ----------
+    options : ClosureOptions
+        Closure of `[data]`.
+    loaded : dict[str, Loaded]
+        Loaded data by variable. Set in `pipeline.data.data_of`.
+    area_km2 : float | None
+        Catchment area in km2, None when unknown. From `pipeline.data.area_of`.
+    run_window : tuple[date, date] | None
+        Start and end of the run, None to take those of the gauge record. Set in
+        `pipeline.data.data_of`.
+    outline : object | None, optional
+        Catchment polygon, None to weigh the pixels equally. Set in `pipeline.data.data_of`.
+    gauge_id : str | None, optional
+        Station of `[site]` gauge, None when not written.
+
+    Returns
+    -------
+    VolumeClosure
+        Factor and what it rests on.
+
+    Raises
+    ------
+    ConfigError
+        When no recharge is loaded (E102).
+    DataError
+        When a series is missing, too short or not positive.
     """
     if "recharge" not in loaded:
         raise ConfigError(
@@ -719,7 +1220,22 @@ def volume_closure(
 
 
 def scaled(item: Loaded, factor: float, reason: str = "volume closure") -> Loaded:
-    """The loaded variable times ``factor``: stations, grids and rasters, sources marked."""
+    """The loaded variable times ``factor``: stations, grids and rasters, sources marked.
+
+    Parameters
+    ----------
+    item : Loaded
+        Loaded variable. Set in `pipeline.data.data_of`.
+    factor : float
+        Multiplier, dimensionless.
+    reason : str, optional
+        Text added to the sources.
+
+    Returns
+    -------
+    Loaded
+        Copy of the item with scaled values.
+    """
     mark = f" x {factor:g} ({reason})"
     fields = []
     for dataset in item.fields:
@@ -748,13 +1264,44 @@ def scaled(item: Loaded, factor: float, reason: str = "volume closure") -> Loade
 
 
 def _pixels(x, y) -> np.ndarray:
-    """``(ny * nx, 2)`` pixel centres of a regular grid, row-major, in model CRS metres."""
+    """``(ny * nx, 2)`` pixel centres of a regular grid, row-major, in model CRS metres.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Pixel centres along x, in m. Set in `model.climate.grids_on_cells`.
+    y : np.ndarray
+        Pixel centres along y, in m. Set in `model.climate.grids_on_cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Centres (ny * nx, 2), row-major.
+    """
     px, py = np.meshgrid(np.asarray(x, dtype=float), np.asarray(y, dtype=float), indexing="xy")
     return np.column_stack([px.ravel(), py.ravel()])
 
 
 def _idw(points, values, targets, idw: InverseDistance) -> np.ndarray:
-    """Inverse-distance weighting of ``values`` at ``targets`` over the nearest neighbours."""
+    """Inverse-distance weighting of ``values`` at ``targets`` over the nearest neighbours.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Sample positions (n, 2), in m. From `model.climate._pixels` or set in
+        `model.climate.stations_on_cells`.
+    values : np.ndarray
+        Sample values, (n,). Set in `model.climate.on_cells` or `model.climate.stations_on_cells`.
+    targets : np.ndarray
+        Positions to fill (m, 2), in m. From `Grid.centres`.
+    idw : InverseDistance
+        Numbers of the inverse-distance weighting.
+
+    Returns
+    -------
+    np.ndarray
+        Value at each target.
+    """
     from scipy.spatial import cKDTree
 
     k = min(len(points), idw.neighbours)
@@ -777,7 +1324,27 @@ def _idw(points, values, targets, idw: InverseDistance) -> np.ndarray:
 
 
 def _interpolate(points, values, targets, method: str, idw: InverseDistance) -> np.ndarray:
-    """``nearest``, ``linear`` or ``idw`` interpolation; outside the hull, the nearest sample."""
+    """``nearest``, ``linear`` or ``idw`` interpolation; outside the hull, the nearest sample.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Sample positions (n, 2), in m. From `model.climate._pixels` or set in
+        `model.climate.stations_on_cells`.
+    values : np.ndarray
+        Sample values, (n,). Set in `model.climate.on_cells` or `model.climate.stations_on_cells`.
+    targets : np.ndarray
+        Positions to fill (m, 2), in m. From `Grid.centres`.
+    method : str
+        `nearest`, `linear` or `idw`.
+    idw : InverseDistance
+        Numbers of the inverse-distance weighting.
+
+    Returns
+    -------
+    np.ndarray
+        Value at each target, NaN replaced by zero.
+    """
     if method == "idw":
         return _idw(points, values, targets, idw)
     from scipy.interpolate import griddata
@@ -791,7 +1358,27 @@ def _interpolate(points, values, targets, method: str, idw: InverseDistance) -> 
 
 
 def _pixel_edges(centres, axis: str) -> tuple[np.ndarray, bool]:
-    """Pixel boundary coordinates along one regular axis (metres) and whether it descends."""
+    """Pixel boundary coordinates along one regular axis (metres) and whether it descends.
+
+    Parameters
+    ----------
+    centres : np.ndarray
+        Sorted pixel centres along one axis, in m. Set in `model.climate.area_weights`.
+    axis : str
+        Name of the axis, for the refusal.
+
+    Returns
+    -------
+    edges : np.ndarray
+        Ascending pixel edges, in m.
+    descending : bool
+        True when the centres descend.
+
+    Raises
+    ------
+    DataError
+        When there are fewer than two centres or they are not sorted (E209).
+    """
     c = np.asarray(centres, dtype=float).reshape(-1)
     if c.size < 2:
         raise DataError(
@@ -810,7 +1397,24 @@ def _pixel_edges(centres, axis: str) -> tuple[np.ndarray, bool]:
 def _clip_halfplane(
     rings: np.ndarray, axis: int, bound: np.ndarray, keep_below: bool
 ) -> np.ndarray:
-    """Sutherland-Hodgman clip of ``(n, m, 2)`` polygon rings by one axis-aligned half-plane."""
+    """Sutherland-Hodgman clip of ``(n, m, 2)`` polygon rings by one axis-aligned half-plane.
+
+    Parameters
+    ----------
+    rings : np.ndarray
+        Polygon rings (n, m, 2). Set in `model.climate.area_weights`.
+    axis : int
+        0 for x, 1 for y. Set in `model.climate.area_weights`.
+    bound : np.ndarray
+        Position of the line that bounds the half-plane, (n,). Set in `model.climate.area_weights`.
+    keep_below : bool
+        True to keep the side at or below `bound`.
+
+    Returns
+    -------
+    np.ndarray
+        Clipped rings, padded with their last point.
+    """
     n, m = rings.shape[:2]
     value = rings[..., axis]
     inside = value <= bound[:, None] if keep_below else value >= bound[:, None]
@@ -832,7 +1436,20 @@ def _clip_halfplane(
 
 
 def _same_crs(left, right) -> bool:
-    """True when two CRS strings name the same CRS, axis order ignored."""
+    """True when two CRS strings name the same CRS, axis order ignored.
+
+    Parameters
+    ----------
+    left : str
+        First CRS.
+    right : str
+        Second CRS. From `Grid.crs` or `Site.crs`.
+
+    Returns
+    -------
+    bool
+        True also when a string cannot be read as a CRS.
+    """
     from pyproj import CRS
     from pyproj.exceptions import CRSError
 
@@ -848,7 +1465,24 @@ def _same_crs(left, right) -> bool:
 
 
 def refuse_other_crs(name: str, found, crs: str | None, what: str) -> None:
-    """Refuse a forcing whose CRS is not the one of the model, `crs`."""
+    """Refuse a forcing whose CRS is not the one of the model, `crs`.
+
+    Parameters
+    ----------
+    name : str
+        Name of the forcing.
+    found : str | None
+        CRS of the forcing, None when unknown.
+    crs : str | None
+        CRS of the mesh. From `Grid.crs` or `Site.crs`.
+    what : str
+        Kind of the forcing, `grid` or `station`.
+
+    Raises
+    ------
+    DataError
+        When both CRS are known and differ (E209).
+    """
     if found and crs and not _same_crs(found, crs):
         raise DataError(
             f"{what} {name} is in {found} while the mesh is in {crs}; reproject to {crs}",
@@ -857,7 +1491,30 @@ def refuse_other_crs(name: str, found, crs: str | None, what: str) -> None:
 
 
 def _refuse_nodata(stack, x, y, grid: Grid, method: str, name: str, neighbours: int) -> None:
-    """Refuse nodata pixels that the chosen ``method`` would read under a mesh cell."""
+    """Refuse nodata pixels that the chosen ``method`` would read under a mesh cell.
+
+    Parameters
+    ----------
+    stack : np.ndarray
+        Slices (k, ny, nx), NaN without data. Set in `model.climate.grids_on_cells`.
+    x : np.ndarray
+        Pixel centres along x, in m. Set in `model.climate.grids_on_cells`.
+    y : np.ndarray
+        Pixel centres along y, in m. Set in `model.climate.grids_on_cells`.
+    grid : Grid
+        Mesh of the model.
+    method : str
+        `nearest`, `linear`, `idw` or `area`.
+    name : str
+        Name of the grid in messages. Set in `model.climate.grids_on_cells`.
+    neighbours : int
+        Pixels a cell reads with `idw`. From `InverseDistance.neighbours`.
+
+    Raises
+    ------
+    DataError
+        When a cell would read a pixel without data (E209).
+    """
     nodata = ~np.isfinite(stack.reshape(stack.shape[0], -1))
     if method == "linear" and min(len(x), len(y)) < 2:
         raise DataError(
@@ -906,7 +1563,20 @@ def _refuse_nodata(stack, x, y, grid: Grid, method: str, name: str, neighbours: 
 
 
 def _on_days(days: np.ndarray, series) -> np.ndarray:
-    """Sample a dated ``(stamps, values)`` series on each day of ``days`` (NaN where absent)."""
+    """Sample a dated ``(stamps, values)`` series on each day of ``days`` (NaN where absent).
+
+    Parameters
+    ----------
+    days : np.ndarray
+        Days to sample, datetime64. Set in `model.climate.closure_days`.
+    series : tuple
+        Dated series as (stamps, values), stamps sorted.
+
+    Returns
+    -------
+    np.ndarray
+        Value on each day, NaN where absent.
+    """
     out = np.full(days.size, np.nan)
     stamps = np.asarray(series[0], dtype="datetime64[D]")
     at = np.clip(np.searchsorted(stamps, days), 0, stamps.size - 1)

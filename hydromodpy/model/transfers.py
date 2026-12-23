@@ -28,6 +28,22 @@ class Transfer:
 
     A lake gives its water by an outlet, so `from_id` is then the number of the outlet over all
     the lakes (`Outlet.index`). `to_id` is the lake, or the reach.
+
+    Parameters
+    ----------
+    from_kind : str
+        Kind of the feature that gives the water: lake, reach or drain.
+    from_id : int
+        Number of this feature, from 0. For a drain it is the row of the drain.
+    to_kind : str
+        Kind of the feature that receives the water: lake or reach.
+    to_id : int
+        Number of the receiving lake or reach, from 0.
+    rule : str, optional
+        Transfer rule: FACTOR takes a share, UPTO caps, EXCESS takes the part above, THRESHOLD is
+        all-or-nothing.
+    value : float, optional
+        Number read by the rule, zero or positive.
     """
 
     from_kind: str
@@ -39,7 +55,27 @@ class Transfer:
 
 
 def _checked(transfer: Transfer, *, location: str) -> Transfer:
-    """The transfer with its rule uppercased and validated, its value validated."""
+    """The transfer with its rule uppercased and validated, its value validated.
+
+    Parameters
+    ----------
+    transfer : Transfer
+        Transfer to validate. Set in `model.transfers.outlet_transfers` or
+        `model.transfers.stream_to_lake_transfers`.
+    location : str
+        Name of the section the transfer comes from. Set in `model.model.lakes_to_streams_and_lakes`
+        or `model.model.streams_to_lakes`.
+
+    Returns
+    -------
+    Transfer
+        Copy with the rule in upper case and the value as a float.
+
+    Raises
+    ------
+    ConfigError
+        When the rule is unknown or the value is negative.
+    """
     rule = str(transfer.rule).strip().upper()
     if rule not in MOVER_RULES:
         raise ConfigError(
@@ -62,6 +98,19 @@ def outlet_transfers(outlets: Sequence, *, location: str = "") -> tuple[Transfer
 
     Each tuple is (outlet id, receiver kind, receiver id, rule, value) of one lake, in the
     outlet order of that lake.
+
+    Parameters
+    ----------
+    outlets : Sequence
+        One tuple per outlet: (outlet id, receiver kind, receiver id, rule, value). Set in
+        `model.model.lakes_to_streams_and_lakes`.
+    location : str, optional
+        Name of the section of the outlets. Set in `model.model.lakes_to_streams_and_lakes`.
+
+    Returns
+    -------
+    tuple[Transfer, ...]
+        Checked transfers from the lake outlets, in the order of `outlets`.
     """
     return tuple(
         _checked(
@@ -78,6 +127,29 @@ def dam_foot_reach(lake_id: str, lake: int, foot: int | None, networks: Sequence
     `lake` is the place of the lake in `[model.lakes]`, from 0. The nearest reach is never a
     guess for a missing one, because it can be a tributary of the lake. A reach whose water
     comes back to the same lake is refused, the overflow would circulate around the loop.
+
+    Parameters
+    ----------
+    lake_id : str
+        Name of the lake in `[model.lakes]`. Set in `model.model.lakes_to_streams_and_lakes`.
+    lake : int
+        Place of the lake in `[model.lakes]`, from 0. Set in
+        `model.model.lakes_to_streams_and_lakes`.
+    foot : int | None
+        Cell under the dam of the lake, None when there is none. Set in
+        `model.model.lakes_to_streams_and_lakes`.
+    networks : Sequence
+        Stream networks on the mesh (`model.streams.ReachNetwork`). Set in `model.model.build`.
+
+    Returns
+    -------
+    int
+        Number of the reach on the dam foot cell, from 0, within its network.
+
+    Raises
+    ------
+    ConfigError
+        When no reach is on the cell, or its water flows back to the lake.
     """
     where = f"model.lakes.{lake_id} outlet mover downstream_reach"
     for network in networks:
@@ -128,6 +200,43 @@ def stream_to_lake_transfers(
     `feeder_snap_m` of a shoreline snaps to the nearest lake cell; a terminal closer than
     `keepout_m` to the model outlet is the below-dam discharge reach and stays out.
     `terminal_lake` and `outflow_to_lake` count the lakes from 0, in the order of `lake_cells`.
+
+    Parameters
+    ----------
+    reach_cell : np.ndarray
+        Cell of each reach, -1 without a cell, from `ReachNetwork.cell`.
+    terminal : np.ndarray
+        True for each reach that ends on a lake shore, from `ReachNetwork.terminal`.
+    terminal_lake : np.ndarray
+        Lake in which each reach ends, from 0 in the order of `lake_cells`, -1 when none, from
+        `ReachNetwork.terminal_lake`.
+    has_downstream : np.ndarray
+        True for each reach that has a downstream reach, from `ReachNetwork.down_ptr`.
+    centroids : np.ndarray
+        Centre (x, y) of each cell in m, from `Grid.centres`.
+    lake_cells : Sequence[Sequence[int]]
+        Cells of each lake. Set in `model.model.streams_to_lakes`.
+    outlet_xy : tuple[float, float] | None
+        Outlet (x, y) of the model in m, None when there is none, from `Site.outlet`.
+    outflow_to_lake : int | None
+        Lake that receives a feeding reach without a tagged lake, from 0, None when none is named.
+        Set in `model.model.streams_to_lakes`.
+    rule : str
+        Transfer rule, from `[model.streams]`.
+    value : float
+        Number read by the rule, from `[model.streams]`.
+    feeder_snap_m : float
+        Largest distance in m from a dead end to a lake cell for it to feed this lake, from
+        `[model.streams]`.
+    keepout_m : float
+        Distance to the outlet in m under which a reach is left out, from `[model.streams]`.
+    location : str
+        Name of the section of the network. Set in `model.model.streams_to_lakes`.
+
+    Returns
+    -------
+    list[Transfer]
+        Checked transfers from reaches to lakes.
     """
     reach_cell = np.asarray(reach_cell, dtype=np.int64)
     terminal = np.asarray(terminal, dtype=bool)
@@ -144,6 +253,18 @@ def stream_to_lake_transfers(
     mvrtype = str(rule).strip().upper()
 
     def near_outlet(cell: int) -> bool:
+        """Test whether a cell is closer to the model outlet than the keepout distance.
+
+        Parameters
+        ----------
+        cell : int
+            Cell of a reach, -1 without a cell. Set in `model.transfers.stream_to_lake_transfers`.
+
+        Returns
+        -------
+        bool
+            True when the cell is closer, False without an outlet or a cell.
+        """
         if outlet_xy is None or cell < 0:
             return False
         here = centroids[cell]
@@ -189,6 +310,31 @@ def drainage_transfers(
     the row index, so the drain rows must be static. A chain that leaves the model first
     keeps a plain drain. On a quad mesh the descent steps diagonally, so when both cells
     flanking a step are reach cells the walk ends on the lower one on the mesh top.
+
+    Parameters
+    ----------
+    drn_cells : np.ndarray
+        Cell of each period-0 drain row, in row order. From `Drain.cells`.
+    receiver : np.ndarray
+        Downstream cell of each cell, -1 at an outlet, from `Descent.stopping_receiver`.
+    constant_head : np.ndarray
+        True on each cell with a fixed head, where the descent stops. Set in `model.model.build`.
+    basin : np.ndarray
+        True on the cells of the basin of the outlet. Set in `model.model.build`.
+    face_adjacency : Sequence[set[int]]
+        Set of neighbour cells of each cell. Set in `model.model.drains_to_streams_and_lakes`.
+    mesh_top : np.ndarray
+        Top elevation of each cell, in m, from `Column.top`.
+    reach_of_cell : dict[int, int]
+        Reach number of each cell that holds a reach. Set in
+        `model.model.drains_to_streams_and_lakes`.
+    lake_of_cell : dict[int, int]
+        Lake number of each lake cell. From `LakesOnMesh.lake_of_cell`.
+
+    Returns
+    -------
+    list[Transfer]
+        One transfer per routed drain, from the drain row to a reach or a lake.
     """
     drn_cells = np.asarray(drn_cells, dtype=np.int64)
     stopping = np.where(
@@ -201,6 +347,21 @@ def drainage_transfers(
     top = np.asarray(mesh_top, dtype=float).reshape(-1)
 
     def crossed_reach(cell: int, nxt: int) -> int | None:
+        """Find the reach cell that a diagonal step of the descent crosses.
+
+        Parameters
+        ----------
+        cell : int
+            Cell the step leaves. Set in `model.transfers.drainage_transfers.descent_target`.
+        nxt : int
+            Cell the step reaches.
+
+        Returns
+        -------
+        int | None
+            Lower of the two flanking reach cells on the mesh top, None for a step through a face or
+            without two such cells.
+        """
         if nxt in face_adjacency[cell]:
             return None
         flanks = face_adjacency[cell] & face_adjacency[nxt]
@@ -211,6 +372,23 @@ def drainage_transfers(
     target_of: dict[int, tuple[str, int] | None] = {}
 
     def descent_target(start: int) -> tuple[str, int] | None:
+        """Follow the descent from a cell to the first lake or reach.
+
+        Parameters
+        ----------
+        start : int
+            Cell where the descent starts. Set in `model.transfers.drainage_transfers`.
+
+        Returns
+        -------
+        tuple[str, int] | None
+            Kind and number of the lake or reach met, None when the chain leaves the model first.
+
+        Raises
+        ------
+        ConfigError
+            When the descent loops.
+        """
         path: list[int] = []
         seen: set[int] = set()
         cell = start
@@ -262,7 +440,24 @@ def check_transfers(
     n_lakes: int,
     location: str = "",
 ) -> None:
-    """Refuse a transfer whose receiver feature is not built."""
+    """Refuse a transfer whose receiver feature is not built.
+
+    Parameters
+    ----------
+    transfers : Sequence[Transfer]
+        Transfers of the model. Set in `model.model.build`.
+    n_reaches : int
+        Number of reaches the model builds, all networks together. Set in `model.model.build`.
+    n_lakes : int
+        Number of lakes the model builds. Set in `model.model.build`.
+    location : str, optional
+        Name placed at the start of the refusal.
+
+    Raises
+    ------
+    ConfigError
+        When a transfer names a reach or a lake that is not built.
+    """
     for transfer in transfers:
         if transfer.to_kind == "reach" and not 0 <= transfer.to_id < n_reaches:
             raise ConfigError(

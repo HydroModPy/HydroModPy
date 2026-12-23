@@ -68,6 +68,24 @@ def per_period(run: Run, frame: pd.DataFrame, key: str, values: tuple[str, ...])
     """One row per period and per `key` of a table, with `start`, `end`, the key and the values.
 
     A period the table has no row for keeps a row with NaN values: it is a gap, not a zero.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    frame : pd.DataFrame
+        Table with a column `timestep`, a column `key` and the columns `values`, such as one of
+        `runs.run.Run.table`. From `Run.table` or set in `figures.budget.water_budget_table`.
+    key : str
+        Column that names the series, such as "term" or "quantity".
+    values : tuple[str, ...]
+        Columns to keep. Set in `figures.budget.budget_error_table` or
+        `figures.budget.water_budget_table`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table with columns `start`, `end`, the key and the values, with `attrs["dated"]`.
     """
     starts, ends, dated = time_bounds_of(run)
     axis_start, axis_end = on_axis(starts, ends, dated)
@@ -90,7 +108,19 @@ def per_period(run: Run, frame: pd.DataFrame, key: str, values: tuple[str, ...])
 
 
 def peak_of(values: np.ndarray) -> float:
-    """The largest absolute value of a per-period series, 0 when it has no finite one."""
+    """The largest absolute value of a per-period series, 0 when it has no finite one.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        One value per period, NaN where the period has none. Set in
+        `figures.budget.water_budget_table`.
+
+    Returns
+    -------
+    float
+        Largest absolute finite value, or 0.
+    """
     finite = values[np.isfinite(values)]
     return float(np.abs(finite).max()) if finite.size else 0.0
 
@@ -99,6 +129,19 @@ def mean_of_periods(values: np.ndarray, lengths: np.ndarray) -> float:
     """The mean of a per-period series, each saved period weighted by its length in seconds.
 
     A period without a value (NaN) does not count in the mean.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        One value per period, NaN where the period has none. Set in
+        `figures.budget.water_budget_table`.
+    lengths : np.ndarray
+        Length of each period, in s. Set in `figures.budget.water_budget_table`.
+
+    Returns
+    -------
+    float
+        Weighted mean, NaN when no period has a value.
     """
     held = np.isfinite(values)
     total = float(np.sum(lengths[held]))
@@ -118,6 +161,25 @@ def water_budget_table(
     at zero is left out. Over the catchment, the closing term `across_the_divide` (found by
     difference, the negative sum of the other terms) is added when it is above `divide_share`
     of the largest term; over the domain there is none.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    zone : Zone, optional
+        "catchment" for the cells that drain to the outlet, "domain" for every active cell.
+    divide_share : DivideShare, optional
+        Share of the largest term above which the flow across the divide is added.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per period and term, fluxes in m3/s, with `attrs["zone"]` and `attrs["dated"]`.
+
+    Raises
+    ------
+    DisplayError
+        When the zone is unknown, the run holds no budget for it, or every term is zero.
     """
     if zone not in ZONES:
         raise DisplayError(f"{run.name} has no zone {zone!r}{nearest(zone, ZONES)}", code="E700")
@@ -185,6 +247,21 @@ def budget_error_table(run: Run) -> pd.DataFrame:
 
     Columns `start` and `end` on the axis of the figure, `quantity` (water, each solute as the
     project writes its name) and `percent_error` of the table `mass_balance`.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per period and quantity, with `percent_error` in percent.
+
+    Raises
+    ------
+    DisplayError
+        When the run kept no `mass_balance` table.
     """
     if "mass_balance" not in run.tables():
         raise DisplayError(
@@ -214,6 +291,32 @@ def water_budget(
     `unit="m3/s"` the flows of the table. Over the catchment the closing term "Across the divide"
     is drawn when it is above `divide_share` of the largest term; over the domain there is none.
     A steady run draws only the means.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    zone : Zone, optional
+        "catchment" for the cells that drain to the outlet, "domain" for every active cell.
+    unit : Unit, optional
+        "mm/day" over the area of the zone, or "m3/s".
+    divide_share : DivideShare, optional
+        Share of the largest term above which the flow across the divide is drawn.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+
+    Raises
+    ------
+    DisplayError
+        When the unit or the zone is unknown, the run holds no budget for the zone, or every term is
+        zero.
     """
     if unit not in UNITS:
         raise DisplayError(f"unit {unit!r} is not drawn{nearest(unit, UNITS)}", code="E700")
@@ -264,7 +367,22 @@ def water_budget(
 def budget_error(
     run: Run, *, width: theme.Width = "double", style: theme.Look = theme.Style()
 ) -> Figure:
-    """The closure error of the solver at each period, in percent, one panel per quantity."""
+    """The closure error of the solver at each period, in percent, one panel per quantity.
+
+    Parameters
+    ----------
+    run : Run
+        Run folder, read on demand.
+    width : theme.Width, optional
+        Width on the page, "single", "medium" or "double".
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        The matplotlib figure.
+    """
     table = budget_error_table(run)
     quantities = list(dict.fromkeys(table["quantity"]))
     fig, axes = theme.new_figure(width, 0.36, len(quantities), 1, sharex=True, style=style)
@@ -297,6 +415,23 @@ def stack_steps(
     When the table gives `flux_in` and `flux_out` the two sides are stacked as they are, else the
     positive part of the net `flux` goes above and its negative part below. A period without a row
     leaves a gap. `colours` gives the colour of each term, `term_colours` builds one when it is None.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to draw on. From `figures.theme.new_figure` or set in `figures.budget.water_budget`.
+    table : pd.DataFrame
+        One row per period and term, with `start`, `end`, `term` and either `flux_in` and `flux_out`
+        or the net `flux`. From `figures.budget.water_budget_table` or set in
+        `figures.lakes.lake_budget`.
+    terms : list[str]
+        Names of the terms, in stacking order. Set in `figures.budget.water_budget` or
+        `figures.lakes.lake_budget`.
+    factor : float
+        Multiplier from the unit of the table to the unit of the axis.
+    colours : dict[str, str] | None, optional
+        Colour of each term. None builds them with `figures.budget.term_colours`. From
+        `figures.budget.term_colours` or `figures.lakes._flow_colours`.
     """
     style = theme.style_of(ax)
     if colours is None:
@@ -327,7 +462,29 @@ def fill_step(
     colour: str,
     label: str | None = None,
 ) -> np.ndarray:
-    """One stacked filled step from `base` to `base + part`, held to the end of each period."""
+    """One stacked filled step from `base` to `base + part`, held to the end of each period.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to draw on. From `figures.theme.new_figure` or set in `figures.budget.water_budget`.
+    edges : np.ndarray
+        Ends of the periods along x, one more value than `base`. Set in
+        `figures.budget.stack_steps`.
+    base : np.ndarray
+        Value each step starts from, one per period. Set in `figures.budget.stack_steps`.
+    part : np.ndarray
+        Height of each step, NaN for a gap. Set in `figures.budget.stack_steps`.
+    colour : str
+        Fill colour. Set in `figures.budget.stack_steps`.
+    label : str | None, optional
+        Legend label, None for none. From `figures.budget.label_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Top of the steps, `base + part`.
+    """
     high = base + part
     # one polygon per run of periods without a gap: a step ends with its period, not at the gap
     for first, end in contiguous_regions(np.isfinite(high)):
@@ -345,7 +502,18 @@ def fill_step(
 
 
 def label_of(term: str) -> str:
-    """The label of a budget term, the one written for it, else the one of its field or series."""
+    """The label of a budget term, the one written for it, else the one of its field or series.
+
+    Parameters
+    ----------
+    term : str
+        Name of a budget term. Set in `figures.budget.stack_steps` or `figures.budget.water_budget`.
+
+    Returns
+    -------
+    str
+        Label to show for the term.
+    """
     if term in LABELS:
         return LABELS[term]
     row = FIELDS.get(term) or SERIES.get(term)
@@ -357,6 +525,19 @@ def term_colours(terms: list[str], style: theme.Look = theme.Style()) -> dict[st
 
     Two terms of a run never share a colour: a name already taken by another term sends the next
     one to the palette, and the palette entries already taken are skipped.
+
+    Parameters
+    ----------
+    terms : list[str]
+        Names of the terms, in stacking order. Set in `figures.budget.water_budget` or
+        `figures.lakes.lake_budget`.
+    style : theme.Look, optional
+        Look shared by every figure, the keys of `[figures.style]`.
+
+    Returns
+    -------
+    dict[str, str]
+        Colour of each term, by name.
     """
     colours: dict[str, str] = {}
     taken: set[str] = set()

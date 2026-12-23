@@ -47,6 +47,32 @@ class Reach:
     connected `ifno` values, `rlen` is length (m), `rtp` is outlet streambed top (m), `rgrd`
     is floored slope (m/m), `area_km2` is outlet drainage area (km2), and `terminal_lake` is
     the lake a reach ends in, from 0 in the order of `lakes`, when `is_terminal_to_lake` is True.
+
+    Parameters
+    ----------
+    ifno : int
+        Index of the reach, from 0, increasing downstream.
+    line : object
+        Line from headwater to outlet (shapely), in the projected CRS.
+    rlen : float
+        Length of the reach, in m.
+    rtp : float
+        Streambed top at the outlet, in m.
+    rgrd : float
+        Slope of the streambed, in m/m, at least the minimum slope.
+    strahler : int
+        Strahler order at the outlet, 1 without an order raster.
+    area_km2 : float
+        Drainage area at the outlet, in km2.
+    upstream : tuple[int, ...]
+        `ifno` of the reaches that drain into this one.
+    downstream : tuple[int, ...]
+        `ifno` of the receiving reach, empty when none.
+    is_terminal_to_lake : bool
+        True when the reach ends in a lake.
+    terminal_lake : int | None, optional
+        Index from 0 of the lake the reach ends in, in the order of `lakes`, None when there is no
+        such lake or its index is unknown.
     """
 
     ifno: int
@@ -64,7 +90,15 @@ class Reach:
 
 @dataclass(frozen=True)
 class ReachNetwork:
-    """Topologically ordered stream reaches and the WKT string of their projected CRS."""
+    """Topologically ordered stream reaches and the WKT string of their projected CRS.
+
+    Parameters
+    ----------
+    reaches : tuple[Reach, ...]
+        Reaches in downstream order.
+    crs_wkt : str
+        WKT string of the projected CRS.
+    """
 
     reaches: tuple[Reach, ...]
     crs_wkt: str
@@ -72,8 +106,18 @@ class ReachNetwork:
 
 @dataclass(frozen=True)
 class ReachRule:
-    """Reach constraints: dimensionless minimum bed slope and minimum reach length (m), the
-    `min_slope` and `min_reach_length` of a [model.streams.<name>] table."""
+    """Constraints on the reaches, the keys of a [model.streams.<name>] table.
+
+    Parameters
+    ----------
+    min_slope : float, optional
+        Smallest bed slope, in m/m, the `min_slope` key.
+    min_reach_length_m : float, optional
+        Shortest reach kept, in m, the `min_reach_length` key.
+    max_gap_cells : int, optional
+        Largest number of cells walked below a reach, past cells of no river, before it ends with
+        nothing downstream.
+    """
 
     min_slope: float = 1.0e-4
     min_reach_length_m: float = 0.0
@@ -82,7 +126,22 @@ class ReachRule:
 
 
 def _downstream_cell(row: int, col: int, d8: np.ndarray) -> tuple[int, int] | None:
-    """Return the D8 receiver `(row, col)` of `(row, col)`, or None at a pit or grid border."""
+    """Return the D8 receiver `(row, col)` of `(row, col)`, or None at a pit or grid border.
+
+    Parameters
+    ----------
+    row : int
+        Row of the cell.
+    col : int
+        Column of the cell.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+
+    Returns
+    -------
+    tuple[int, int] | None
+        Receiver (row, col), or None at a pit or grid border.
+    """
     offset = D8_WBT.get(int(d8[row, col]))
     if offset is None:
         return None
@@ -93,13 +152,44 @@ def _downstream_cell(row: int, col: int, d8: np.ndarray) -> tuple[int, int] | No
 
 
 def _cell_xy(row: int, col: int, transform) -> tuple[float, float]:
-    """Projected `(x, y)` centre (m) of raster cell `(row, col)`."""
+    """Projected `(x, y)` centre (m) of raster cell `(row, col)`.
+
+    Parameters
+    ----------
+    row : int
+        Row of the cell.
+    col : int
+        Column of the cell.
+    transform : affine.Affine
+        Affine transform of the grid.
+
+    Returns
+    -------
+    x : float
+        Easting of the cell centre, in m.
+    y : float
+        Northing of the cell centre, in m.
+    """
     x, y = transform @ (col + 0.5, row + 0.5)
     return float(x), float(y)
 
 
 def _order_link_cells(cells: list[tuple[int, int]], d8: np.ndarray) -> list[tuple[int, int]]:
-    """Order the cells of one stream link from headwater to outlet along the D8 pointer."""
+    """Order the cells of one stream link from headwater to outlet along the D8 pointer.
+
+    Parameters
+    ----------
+    cells : list[tuple[int, int]]
+        Cells (row, col) of one stream link. From `terrain.reaches._cells_by_link` or set in
+        `terrain.reaches._link_reaches`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        The same cells from headwater to outlet, the cells off that path last.
+    """
     cell_set = set(cells)
     has_upstream: set[tuple[int, int]] = set()
     for cell in cells:
@@ -122,7 +212,24 @@ def _order_link_cells(cells: list[tuple[int, int]], d8: np.ndarray) -> list[tupl
 def _link_outlet_cell(
     ordered_cells: list[tuple[int, int]], d8: np.ndarray, cell_set: set[tuple[int, int]]
 ) -> tuple[int, int]:
-    """Return the link cell whose D8 receiver leaves the link."""
+    """Return the link cell whose D8 receiver leaves the link.
+
+    Parameters
+    ----------
+    ordered_cells : list[tuple[int, int]]
+        Cells of the link from headwater to outlet. Set in `terrain.reaches._link_reaches`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+    cell_set : set[tuple[int, int]]
+        Cells of the link. Set in `terrain.reaches._link_reaches`.
+
+    Returns
+    -------
+    row : int
+        Row of the outlet cell.
+    col : int
+        Column of the outlet cell.
+    """
     for cell in reversed(ordered_cells):
         next_cell = _downstream_cell(cell[0], cell[1], d8)
         if next_cell is None or next_cell not in cell_set:
@@ -131,7 +238,24 @@ def _link_outlet_cell(
 
 
 def _cells_by_link(link_id: np.ndarray) -> dict[int, list[tuple[int, int]]]:
-    """Group positive stream-link cells by link id, refusing grids with no stream cell."""
+    """Group positive stream-link cells by link id, refusing grids with no stream cell.
+
+    Parameters
+    ----------
+    link_id : np.ndarray
+        Stream link id of each cell, 0 or less off the streams. Set in
+        `terrain.reaches.reach_network`.
+
+    Returns
+    -------
+    dict[int, list[tuple[int, int]]]
+        Cells (row, col) of each link id.
+
+    Raises
+    ------
+    TerrainError
+        When the raster holds no stream cell.
+    """
     cells_by_link: dict[int, list[tuple[int, int]]] = {}
     rows, cols = np.where(link_id > 0)
     for row, col in zip(rows.tolist(), cols.tolist(), strict=True):
@@ -154,6 +278,22 @@ def _split_links_below_lakes(
 
     Without splitting, truncating the link at the lake shoreline would drop the channel below
     the dam. Updates `cells_by_link` in place and returns a copied link-id raster.
+
+    Parameters
+    ----------
+    cells_by_link : dict[int, list[tuple[int, int]]]
+        Cells of each link id, updated in place. From `terrain.reaches._cells_by_link`.
+    link_id : np.ndarray
+        Stream link id raster. Set in `terrain.reaches.reach_network`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+    lake : np.ndarray
+        Boolean mask of the lake cells. Set in `terrain.reaches.reach_network`.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of the link id raster with the new ids.
     """
     link_id = link_id.copy()
     next_link = int(link_id.max()) + 1
@@ -188,7 +328,43 @@ def _reach_attributes(
     min_slope: float,
     cell_area_km2: float,
 ) -> dict:
-    """Compute geometry, length (m), bed top (m), slope (m/m), Strahler order and area (km2)."""
+    """Compute geometry, length (m), bed top (m), slope (m/m), Strahler order and area (km2).
+
+    Parameters
+    ----------
+    link : int
+        Link id, named in the refusal. Set in `terrain.reaches._link_reaches`.
+    ordered : list[tuple[int, int]]
+        Cells of the link from headwater to outlet. Set in `terrain.reaches._link_reaches`.
+    outlet : tuple[int, int]
+        Outlet cell (row, col) of the link. Set in `terrain.reaches._link_reaches`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+    acc : np.ndarray
+        Flow accumulation, in cells. From `terrain.reaches._array`.
+    top_dem : np.ndarray
+        Model top elevation, in m, NaN on no-data. Set in `terrain.reaches.reach_traces`.
+    transform : affine.Affine
+        Affine transform of the grid. Set in `terrain.reaches.reach_traces`.
+    dem_res_m : float
+        Side of a pixel, in m. From `Raster.dx`.
+    strahler : np.ndarray | None
+        Strahler order raster, None for order 1 everywhere. Set in `terrain.reaches.reach_traces`.
+    min_slope : float
+        Smallest bed slope, in m/m. Set in `terrain.reaches.reach_traces`.
+    cell_area_km2 : float
+        Area of a pixel, in km2. Set in `terrain.reaches.reach_network`.
+
+    Returns
+    -------
+    dict
+        Line, length, bed top, slope, Strahler order and area of the reach.
+
+    Raises
+    ------
+    TerrainError
+        When the model top has no data at the head or the outlet.
+    """
     from shapely.geometry import LineString
 
     head = ordered[0]
@@ -232,7 +408,30 @@ def _trace_downstream_target(
     this_link: int,
     max_steps: int,
 ) -> tuple[str, tuple[int, int] | None]:
-    """Walk the D8 pointer past non-stream gap cells to the next lake or distinct stream link."""
+    """Walk the D8 pointer past non-stream gap cells to the next lake or distinct stream link.
+
+    Parameters
+    ----------
+    outlet : tuple[int, int]
+        Outlet cell (row, col) of the link. Set in `terrain.reaches._link_reaches`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+    link_id : np.ndarray
+        Stream link id raster. Set in `terrain.reaches.reach_network`.
+    lake : np.ndarray | None
+        Boolean mask of the lake cells, None without lakes. Set in `terrain.reaches.reach_network`.
+    this_link : int
+        Id of the link that is left. Set in `terrain.reaches._link_reaches`.
+    max_steps : int
+        Largest number of cells walked. Set in `terrain.reaches.reach_traces`.
+
+    Returns
+    -------
+    kind : str
+        `lake`, `link` or `none`.
+    target : tuple[int, int] | None
+        Cell (row, col) reached, None when `kind` is `none`.
+    """
     step = _downstream_cell(outlet[0], outlet[1], d8)
     seen: set[tuple[int, int]] = set()
     steps = 0
@@ -261,7 +460,38 @@ def _downstream_target(
     lake_label: np.ndarray | None,
     max_steps: int,
 ) -> tuple[int | None, bool, int | None]:
-    """Determine `(downstream_link, is_terminal_to_lake, lake_index)` for one link outlet."""
+    """Determine `(downstream_link, is_terminal_to_lake, lake_index)` for one link outlet.
+
+    Parameters
+    ----------
+    link : int
+        Link id. Set in `terrain.reaches._link_reaches`.
+    outlet : tuple[int, int]
+        Outlet cell (row, col) of the link. Set in `terrain.reaches._link_reaches`.
+    truncation_lake_cell : tuple[int, int] | None
+        Lake cell where the link was cut, None when it was not. Set in
+        `terrain.reaches._link_reaches`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+    link_id : np.ndarray
+        Stream link id raster. Set in `terrain.reaches.reach_network`.
+    lake : np.ndarray | None
+        Boolean mask of the lake cells, None without lakes. Set in `terrain.reaches.reach_network`.
+    lake_label : np.ndarray | None
+        Lake label of each cell, from 1, 0 off the lakes, None without lakes. Set in
+        `terrain.reaches.reach_network`.
+    max_steps : int
+        Largest number of gap cells walked. Set in `terrain.reaches.reach_traces`.
+
+    Returns
+    -------
+    downstream_link : int | None
+        Id of the receiving link, None when none.
+    is_terminal_to_lake : bool
+        True when the link drains into a lake.
+    lake_index : int | None
+        Index of that lake from 0, None otherwise.
+    """
     next_cell = _downstream_cell(outlet[0], outlet[1], d8)
     is_lake = bool(lake is not None and next_cell is not None and lake[next_cell])
     if truncation_lake_cell is not None or is_lake:
@@ -296,7 +526,49 @@ def _link_reaches(
     max_gap_cells: int,
     cell_area_km2: float,
 ) -> tuple[dict[int, dict], dict[int, int | None], dict[int, bool], dict[int, int | None]]:
-    """Build reach attributes and downstream links, truncating links at lake shorelines."""
+    """Build reach attributes and downstream links, truncating links at lake shorelines.
+
+    Parameters
+    ----------
+    cells_by_link : dict[int, list[tuple[int, int]]]
+        Cells of each link id. From `terrain.reaches._cells_by_link`.
+    link_id : np.ndarray
+        Stream link id raster. Set in `terrain.reaches.reach_network`.
+    d8 : np.ndarray
+        D8 pointer grid in the Whitebox codes. From `terrain.reaches._array`.
+    acc : np.ndarray
+        Flow accumulation, in cells. From `terrain.reaches._array`.
+    top_dem : np.ndarray
+        Model top elevation, in m, NaN on no-data. Set in `terrain.reaches.reach_traces`.
+    transform : affine.Affine
+        Affine transform of the grid. Set in `terrain.reaches.reach_traces`.
+    dem_res_m : float
+        Side of a pixel, in m. From `Raster.dx`.
+    strahler : np.ndarray | None
+        Strahler order raster, None for order 1 everywhere. Set in `terrain.reaches.reach_traces`.
+    lake : np.ndarray | None
+        Boolean mask of the lake cells, None without lakes. Set in `terrain.reaches.reach_network`.
+    lake_label : np.ndarray | None
+        Lake label of each cell, from 1, 0 off the lakes, None without lakes. Set in
+        `terrain.reaches.reach_network`.
+    min_slope : float
+        Smallest bed slope, in m/m. Set in `terrain.reaches.reach_traces`.
+    max_gap_cells : int
+        Largest number of gap cells walked. Set in `terrain.reaches.reach_traces`.
+    cell_area_km2 : float
+        Area of a pixel, in km2. Set in `terrain.reaches.reach_network`.
+
+    Returns
+    -------
+    info : dict[int, dict]
+        Attributes of each kept link.
+    downstream_link : dict[int, int | None]
+        Receiving link of each link, None when none.
+    terminal_to_lake : dict[int, bool]
+        Whether each link drains into a lake.
+    terminal_lake_of : dict[int, int | None]
+        Lake index of the links with a known lake.
+    """
     info: dict[int, dict] = {}
     downstream_link: dict[int, int | None] = {}
     terminal_to_lake: dict[int, bool] = {}
@@ -357,7 +629,21 @@ def _prune_short_links(
     terminal_lake_of: dict[int, int | None],
     min_length_m: float,
 ) -> None:
-    """Drop links shorter than `min_length_m` (m) and reconnect their tributaries downstream."""
+    """Drop links shorter than `min_length_m` (m) and reconnect their tributaries downstream.
+
+    Parameters
+    ----------
+    info : dict[int, dict]
+        Attributes of each link, updated in place. From `terrain.reaches._link_reaches`.
+    downstream_link : dict[int, int | None]
+        Receiving link of each link, updated in place. From `terrain.reaches._link_reaches`.
+    terminal_to_lake : dict[int, bool]
+        Lake flag of each link, updated in place. From `terrain.reaches._link_reaches`.
+    terminal_lake_of : dict[int, int | None]
+        Lake index of each link, updated in place. From `terrain.reaches._link_reaches`.
+    min_length_m : float
+        Shortest reach kept, in m. Set in `terrain.reaches.reach_traces`.
+    """
     for link in [link for link, data in info.items() if data["rlen"] < min_length_m]:
         down = downstream_link.get(link)
         for upstream, target in downstream_link.items():
@@ -375,7 +661,20 @@ def _prune_short_links(
 def _upstream_links(
     info: dict[int, dict], downstream_link: dict[int, int | None]
 ) -> dict[int, list[int]]:
-    """Map each kept link id to the list of kept link ids draining into it."""
+    """Map each kept link id to the list of kept link ids draining into it.
+
+    Parameters
+    ----------
+    info : dict[int, dict]
+        Attributes of each kept link. From `terrain.reaches._link_reaches`.
+    downstream_link : dict[int, int | None]
+        Receiving link of each link, None when none. From `terrain.reaches._link_reaches`.
+
+    Returns
+    -------
+    dict[int, list[int]]
+        Links that drain into each kept link.
+    """
     upstream_links: dict[int, list[int]] = {link: [] for link in info}
     for link, down in downstream_link.items():
         if down is not None and down in upstream_links:
@@ -388,7 +687,27 @@ def _topological_downstream_order(
     downstream_link: dict[int, int | None],
     upstream_links: dict[int, list[int]],
 ) -> list[int]:
-    """Kahn (1962) topological sort ordering every upstream link before its receiver."""
+    """Kahn (1962) topological sort ordering every upstream link before its receiver.
+
+    Parameters
+    ----------
+    info : dict[int, dict]
+        Attributes of each kept link. From `terrain.reaches._link_reaches`.
+    downstream_link : dict[int, int | None]
+        Receiving link of each link, None when none. From `terrain.reaches._link_reaches`.
+    upstream_links : dict[int, list[int]]
+        Links that drain into each link. From `terrain.reaches._upstream_links`.
+
+    Returns
+    -------
+    list[int]
+        Link ids, each one before its receiver.
+
+    Raises
+    ------
+    TerrainError
+        When the reaches form a cycle.
+    """
     indegree = {link: len(upstream_links[link]) for link in info}
     queue = deque(sorted(link for link, deg in indegree.items() if deg == 0))
     order: list[int] = []
@@ -418,7 +737,28 @@ def _reach_rows(
     terminal_to_lake: dict[int, bool],
     terminal_lake_of: dict[int, int | None],
 ) -> list[Reach]:
-    """Convert ordered link dicts into immutable `Reach` rows numbered 0..n-1."""
+    """Convert ordered link dicts into immutable `Reach` rows numbered 0..n-1.
+
+    Parameters
+    ----------
+    order : list[int]
+        Link ids from upstream to downstream. From `terrain.reaches._topological_downstream_order`.
+    info : dict[int, dict]
+        Attributes of each link. From `terrain.reaches._link_reaches`.
+    downstream_link : dict[int, int | None]
+        Receiving link of each link, None when none. From `terrain.reaches._link_reaches`.
+    upstream_links : dict[int, list[int]]
+        Links that drain into each link. From `terrain.reaches._upstream_links`.
+    terminal_to_lake : dict[int, bool]
+        Whether each link drains into a lake. From `terrain.reaches._link_reaches`.
+    terminal_lake_of : dict[int, int | None]
+        Lake index of the links with a known lake. From `terrain.reaches._link_reaches`.
+
+    Returns
+    -------
+    list[Reach]
+        Reaches numbered from 0 in that order.
+    """
     ifno_of = {link: ifno for ifno, link in enumerate(order)}
     reaches: list[Reach] = []
     for link in order:
@@ -465,6 +805,46 @@ def reach_network(
     upstream accumulation in cells, `top_dem` is model top elevation (m), `dem_res_m` is
     pixel side (m), and `lake_mask` labels the lakes 1..k, 0 off the lakes (a boolean mask is
     one lake). The reaches count them from 0, so label 1 is lake 0.
+
+    Parameters
+    ----------
+    link_id : np.ndarray
+        Stream link id of each pixel, positive on the streams. Set in
+        `terrain.reaches.reach_traces`.
+    d8 : np.ndarray
+        D8 pointer in the Whitebox codes. From `terrain.reaches._array`.
+    acc : np.ndarray
+        Flow accumulation, in cells. From `terrain.reaches._array`.
+    top_dem : np.ndarray
+        Model top elevation, in m. Set in `terrain.reaches.reach_traces`.
+    transform : affine.Affine
+        Affine transform of the grid. Set in `terrain.reaches.reach_traces`.
+    crs_wkt : str
+        WKT string of the projected CRS. Set in `terrain.reaches.reach_traces`.
+    dem_res_m : float
+        Side of a pixel, in m. From `Raster.dx`.
+    strahler : np.ndarray | None, optional
+        Strahler order raster, None for order 1 everywhere. Set in `terrain.reaches.reach_traces`.
+    lake_mask : np.ndarray | None, optional
+        Lake labels 1 to k, 0 off the lakes, a boolean mask being one lake, None without lakes. Set
+        in `terrain.reaches.reach_traces`.
+    min_slope : float, optional
+        Smallest bed slope, in m/m. Set in `terrain.reaches.reach_traces`.
+    min_reach_length_m : float, optional
+        Shortest reach kept, in m, 0 to keep all. Set in `terrain.reaches.reach_traces`.
+    max_gap_cells : int, optional
+        Largest number of gap cells walked below a reach. Set in `terrain.reaches.reach_traces`.
+
+    Returns
+    -------
+    ReachNetwork
+        Ordered reaches and their CRS.
+
+    Raises
+    ------
+    TerrainError
+        When the grids differ in shape, no cell is a stream, the model top has no data or the
+        reaches form a cycle.
     """
     if link_id.shape != d8.shape or link_id.shape != top_dem.shape:
         raise TerrainError(
@@ -506,13 +886,37 @@ def reach_network(
 
 
 def _array(raster: Raster, *, as_int: bool = False) -> np.ndarray:
-    """Extract a raster's numpy array, replacing NaN with zero."""
+    """Extract a raster's numpy array, replacing NaN with zero.
+
+    Parameters
+    ----------
+    raster : Raster
+        Raster to read.
+    as_int : bool, optional
+        True to cast the values to int.
+
+    Returns
+    -------
+    np.ndarray
+        Values with NaN replaced by 0.
+    """
     values = np.nan_to_num(np.asarray(raster.values), nan=0.0)
     return values.astype(int) if as_int else values
 
 
 def _wkt(crs: str) -> str:
-    """Convert a CRS specification into its WKT string."""
+    """Convert a CRS specification into its WKT string.
+
+    Parameters
+    ----------
+    crs : str
+        CRS in any form rasterio reads. From `Raster.crs`.
+
+    Returns
+    -------
+    str
+        WKT string.
+    """
     from rasterio.crs import CRS
 
     return CRS.from_user_input(crs).to_wkt()
@@ -535,6 +939,39 @@ def reach_traces(
     the exact shape and affine transform of the full DEM. `terminal_lake` of a reach
     is a place in `lakes`, where None is a lake without an outline. `watershed` restricts the
     stream links to the modelled catchment.
+
+    Parameters
+    ----------
+    links : Raster
+        Stream link id raster of the full DEM. From `Site.rasters`.
+    pointer : Raster
+        D8 pointer of the full DEM, from `Site.pointer`.
+    accumulation : Raster
+        Flow accumulation of the full DEM, in cells. From `Site.rasters`.
+    top : Raster
+        Elevations that give the streambed top, in m, from `Site.routed`.
+    networks : Mapping[str, ReachRule]
+        Constraints of each stream network, by name, from `[model.streams.<name>]`.
+    strahler : Raster | None, optional
+        Strahler order raster of the full DEM, None for order 1 everywhere. Set in
+        `model.model.traces_on_the_dem`.
+    lakes : Sequence[object], optional
+        Polygon of each lake, None for a lake without an outline. Set in
+        `model.model.traces_on_the_dem`.
+    watershed : Sequence[object], optional
+        Polygons of the modelled catchment that limit the stream cells, empty for no limit. Set in
+        `model.model.traces_on_the_dem`.
+
+    Returns
+    -------
+    dict[str, ReachNetwork]
+        One reach network per entry of `networks`.
+
+    Raises
+    ------
+    TerrainError
+        When a raster does not match the grid of `links`, or `terrain.reaches.reach_network` refuses
+        the arrays.
     """
     from affine import Affine
 

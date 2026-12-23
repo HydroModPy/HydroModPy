@@ -48,7 +48,27 @@ from hydromodpy.scoring import MetricNumbers
 
 @dataclass(frozen=True)
 class Group:
-    """The sites of one search, and what it needs to play a trial on each."""
+    """The sites of one search, and what it needs to play a trial on each.
+
+    Parameters
+    ----------
+    phase : PhaseOptions
+        Options of the phase, from `[calibration]`.
+    site : str | None
+        Name of the site of a search of its own, None when the sites are searched together.
+    places : dict[str, Path]
+        Folder of each site, by name.
+    briefs : dict[str, Brief]
+        What the session knows of the ready case of each site, from `pipeline.trial.prepare_case`.
+    shared : Shared
+        Unknowns of the search and what each one is on a site.
+    weights : dict[str, float]
+        Weight of each site in the cost.
+    ranges : dict[str, tuple[float, float]]
+        Plausible range (low, high) in SI of each key that is not fitted.
+    fitted : list[str]
+        Keys found by this phase and by the ones it starts from.
+    """
 
     phase: PhaseOptions
     site: str | None  # the one of a search of its own, None when they are searched together
@@ -65,7 +85,18 @@ class Group:
         return self.phase.name if self.site is None else f"{self.phase.name}-{self.site}"
 
     def score_of(self, scores: Mapping[str, Score]) -> Score:
-        """The score of a trial: the weighted mean over the sites."""
+        """The score of a trial: the weighted mean over the sites.
+
+        Parameters
+        ----------
+        scores : Mapping[str, Score]
+            Score of the trial on each site, by name.
+
+        Returns
+        -------
+        Score
+            Score whose cost is the weighted mean over the sites.
+        """
         if len(scores) == 1:
             return next(iter(scores.values()))
         total = sum(self.weights.values())
@@ -85,7 +116,27 @@ class Group:
 
 @dataclass
 class Stage:
-    """What the searches of a session share."""
+    """What the searches of a session share.
+
+    Parameters
+    ----------
+    journal : Journal
+        Journal of the session, from `calibration.journal.open_journal`.
+    call : Call
+        Bounds of the session.
+    options : CalibrationOptions
+        Options of the calibration, from `[calibration]`.
+    sites : tuple[str, ...]
+        Names of the sites of the session.
+    workers : Workers
+        Processes that solve the trials, from `calibration.workers.Workers`.
+    clock : Clock
+        Clock that sums the times of the trials.
+    on_trial : Callable[[dict], None] | None, optional
+        Function that receives a record of each ended trial, None to receive none.
+    lock : threading.Lock, optional
+        Lock shared by the threads of the searches.
+    """
 
     journal: Journal
     call: Call
@@ -101,6 +152,18 @@ class Stage:
 
         The first error ends the others too, and is raised once nothing runs any more: a site that
         went on would write in a session that is over.
+
+        Parameters
+        ----------
+        items : list
+            Items the function is applied to.
+        function : Callable[[Any], Any]
+            Function of one item, run in a thread when there are several items.
+
+        Returns
+        -------
+        list
+            Results in the order of the items.
         """
         if len(items) == 1:
             return [function(items[0])]
@@ -124,7 +187,24 @@ class Stage:
         worth: set[Mark] | None = None,
         changes: Mapping[str, float] | None = None,
     ) -> Score:
-        """The score of one solve on one site, in a free process."""
+        """The score of one solve on one site, in a free process.
+
+        Parameters
+        ----------
+        place : Path
+            Folder of the site.
+        values : Mapping[str, float]
+            Value of each parameter of the trial on this site.
+        worth : set[Mark] | None, optional
+            Marks of the trials whose flow is still worth keeping, None to keep no flow.
+        changes : Mapping[str, float] | None, optional
+            SI values of other keys of the project, to see what a fixed parameter moves.
+
+        Returns
+        -------
+        Score
+            Score of the solve.
+        """
         limit_s = self.options.trial_limit
         played: Played = self.workers.call(
             play_trial, place, values, worth, limit_s, changes, near=place, limit_s=limit_s
@@ -139,7 +219,35 @@ class Stage:
 def search_group(
     stage: Stage, group: Group, at_once: int, keep: str | int, last: bool
 ) -> tuple[Result, dict]:
-    """Look for the values of a group of sites, keep its best trials as runs, and say how sure."""
+    """Look for the values of a group of sites, keep its best trials as runs, and say how sure.
+
+    Parameters
+    ----------
+    stage : Stage
+        What the searches of the session share.
+    group : Group
+        Sites of this search. Set in `pipeline.calibrate._Play._phase`.
+    at_once : int
+        Number of trials of this search played at once. Set in `pipeline.calibrate._Play._phase`.
+    keep : str | int
+        Trials to make runs of, "best", "none", "all" or a number. Set in
+        `pipeline.calibrate._Play._phase`.
+    last : bool
+        True for the last phase, whose run names leave out the phase. Set in
+        `pipeline.calibrate._Play.phases`.
+
+    Returns
+    -------
+    result : Result
+        Result of the search.
+    row : dict
+        Record of the phase, with its best trial, its runs and its uncertainty.
+
+    Raises
+    ------
+    CalibrationError
+        When the method needs a signed misfit that the targets do not give.
+    """
     phase, trials = group.phase, Trials(stage, group, keep)
     name, options = method_of(phase.method or stage.options.method)
     space = group.shared.space
@@ -166,6 +274,13 @@ def search_group(
     lowest = math.inf
 
     def ended(trial: Trial) -> None:
+        """Record an ended trial, count it and note a new lowest cost.
+
+        Parameters
+        ----------
+        trial : Trial
+            Trial that ended.
+        """
         nonlocal lowest
         trials.ended(trial)
         count(trial.number, seeking.max_trials, f"{trial.number} of {seeking.max_trials} trials")
@@ -218,7 +333,20 @@ def search_group(
 def sample_of(
     result: Result, kept: int = ReportNumbers().kept_draws
 ) -> list[dict[str, float]] | None:
-    """The posterior sample of a phase in SI, at most `kept` even draws, None for a point."""
+    """The posterior sample of a phase in SI, at most `kept` even draws, None for a point.
+
+    Parameters
+    ----------
+    result : Result
+        Result of the search, from `calibration.search.drive`.
+    kept : int, optional
+        Number of draws kept at most, evenly spaced. From `ReportNumbers.kept_draws`.
+
+    Returns
+    -------
+    list[dict[str, float]] | None
+        Values in SI of each kept draw, None when the answer is a point.
+    """
     points = result.answer.sample
     if points is None:
         return None
@@ -227,7 +355,20 @@ def sample_of(
 
 
 def at_bounds(result: Result, share: float = ReportNumbers().at_bound_share) -> list[str]:
-    """The parameters whose value ended within `share` of its range from one of its bounds."""
+    """The parameters whose value ended within `share` of its range from one of its bounds.
+
+    Parameters
+    ----------
+    result : Result
+        Result of the search, from `calibration.search.drive`.
+    share : float, optional
+        Share of the range within which a value counts as at a bound.
+
+    Returns
+    -------
+    list[str]
+        Names of the parameters that ended at a bound.
+    """
     space = result.space
     point = space.point(result.values)
     gap = np.minimum(point - space.low, space.high - point) / space.width
@@ -245,6 +386,29 @@ def series_of(
     """The file of the simulated values of a site at these values, written once.
 
     Its name holds the key of the case too: the same values on other data give other series.
+
+    Parameters
+    ----------
+    stage : Stage
+        What the searches of the session share.
+    group : Group
+        Sites of this search.
+    site : str
+        Name of the site, a key of `Group.places`, from `pipeline.calibrate._Play._phase`.
+    values : Mapping[str, float]
+        Value of each parameter on this site. From `Shared.on` or set in
+        `pipeline.search.Trials._write`.
+    score : Score
+        Score of the solve, which holds the simulated values. Set in `pipeline.search.Trials._write`
+        or `pipeline.search._solved`.
+    changes : Mapping[str, float] | None, optional
+        SI values of other keys of the project, None when none moved.
+
+    Returns
+    -------
+    str | None
+        Path of the file relative to the journal folder, None when the score holds no simulated
+        value.
     """
     brief = group.briefs[site]
     digest = sha256_value([brief.key, mark_of({**values, **(changes or {})})])
@@ -262,6 +426,17 @@ class Trials:
     """The trials of one search: play them, remember them, keep the best ones."""
 
     def __init__(self, stage: Stage, group: Group, keep: str | int) -> None:
+        """Prepare the trials of one search.
+
+        Parameters
+        ----------
+        stage : Stage
+            What the searches of the session share.
+        group : Group
+            Sites of this search.
+        keep : str | int
+            Trials to make runs of, "best", "none", "all" or a number.
+        """
         self.session, self.group, self.keep = stage, group, keep
         self.wanted = {"best": 1, "none": 0, "all": math.inf}.get(keep, keep)
         self.scores: dict[Mark, dict[str, Score]] = {}  # of each point, by site
@@ -269,7 +444,18 @@ class Trials:
         self.written: dict[Mark, set[int | None]] = {}
 
     def known(self, values: Mapping[str, float]) -> Score | None:
-        """The score of a point a former trial solved on every site."""
+        """The score of a point a former trial solved on every site.
+
+        Parameters
+        ----------
+        values : Mapping[str, float]
+            Value of each parameter of the point.
+
+        Returns
+        -------
+        Score | None
+            Score of the point, None when a site has no former solve of it.
+        """
         scores = {}
         for site, brief in self.group.briefs.items():
             one = self.session.journal.known(brief.key, self.group.shared.on(site, values))
@@ -280,19 +466,57 @@ class Trials:
         return self._told(values, scores)
 
     def _told(self, values: Mapping[str, float], scores: dict[str, Score]) -> Score:
+        """Keep the cost of a point and give its score.
+
+        Parameters
+        ----------
+        values : Mapping[str, float]
+            Value of each parameter of the point.
+        scores : dict[str, Score]
+            Score of the point on each site, by name. Set in `pipeline.search.Trials.known` or
+            `pipeline.search.Trials.play`.
+
+        Returns
+        -------
+        Score
+            Score of the point over the sites.
+        """
         score = self.group.score_of(scores)
         with self.session.lock:
             self.costs[mark_of(values)] = score.cost
         return score
 
     def _worth(self) -> list[dict[str, float]]:
-        """The points whose flow may still become a run: the best ones so far."""
+        """The points whose flow may still become a run: the best ones so far.
+
+        Returns
+        -------
+        list[dict[str, float]]
+            Values of the points with the lowest costs, as many as the runs to keep.
+        """
         with self.session.lock:
             ranked = sorted(self.costs, key=self.costs.get)
         return [dict(mark) for mark in ranked[: None if self.wanted == math.inf else self.wanted]]
 
     def play(self, trial: Trial) -> Score:
-        """Play a trial on every site of the group, and write its line."""
+        """Play a trial on every site of the group, and write its line.
+
+        Parameters
+        ----------
+        trial : Trial
+            Trial to play, from `calibration.search.Search.ask`.
+
+        Returns
+        -------
+        Score
+            Score of the trial over the sites.
+
+        Raises
+        ------
+        CalibrationError
+            When a site fails and the search has several sites. With one site its own error is
+            raised.
+        """
         started = time.perf_counter()
         sites = list(self.group.places)
         worth = self._worth() if self.wanted else None
@@ -300,6 +524,13 @@ class Trials:
         outcome: dict[str, Score | Exception] = {}
 
         def one(site: str) -> None:
+            """Play the trial on one site, unless the journal already knows it.
+
+            Parameters
+            ----------
+            site : str
+                Name of the site.
+            """
             marks = (
                 None if worth is None else {mark_of(self.group.shared.on(site, v)) for v in worth}
             )
@@ -327,7 +558,13 @@ class Trials:
         return score
 
     def ended(self, trial: Trial) -> None:
-        """Write the line of a trial that was read back, or solved before it was asked."""
+        """Write the line of a trial that was read back, or solved before it was asked.
+
+        Parameters
+        ----------
+        trial : Trial
+            Trial that ended.
+        """
         mark = mark_of(trial.values)
         outcome = self.scores.get(mark)
         numbers = self.written.get(mark, set())
@@ -349,6 +586,19 @@ class Trials:
             )
 
     def _write(self, trial: Trial, score: Score | None, outcome: Mapping[str, Any]) -> None:
+        """Write the line of a trial in the journal.
+
+        Parameters
+        ----------
+        trial : Trial
+            Trial to write.
+        score : Score | None
+            Score over the sites, None when a site failed. From `Trial.score` or
+            `pipeline.search.Trials._told`.
+        outcome : Mapping[str, Any]
+            Score or error of each site, by name. Set in `pipeline.search.Trials.ended` or
+            `pipeline.search.Trials.play`.
+        """
         journal, group = self.session.journal, self.group
         number = trial.number or None  # a point solved before the method asked it has none yet
         mark = mark_of(trial.values)
@@ -387,6 +637,20 @@ class Trials:
 
         A run that cannot be made, because its transport fails for instance, does not take the
         values found with it. The second table says why, by the name the run would have.
+
+        Parameters
+        ----------
+        result : Result
+            Result of the search, from `calibration.search.drive`.
+        last : bool
+            True for the last phase, whose run names leave out the phase.
+
+        Returns
+        -------
+        runs : dict[str, str]
+            Run of the answer on each site, by site.
+        unrecorded : dict[str, str]
+            Why a run could not be made, by the name it would have had.
         """
         if not self.wanted or not all(b.solves for b in self.group.briefs.values()):
             return {}, {}
@@ -420,6 +684,23 @@ class Trials:
         return answers, lost
 
     def _run_name(self, site: str, number: int | None, last: bool) -> str:
+        """Build the name of the run of a trial.
+
+        Parameters
+        ----------
+        site : str
+            Name of the site, part of the name when the session has several sites, from
+            `pipeline.calibrate._Play._phase`.
+        number : int | None
+            Number of the trial, None for the answer. Set in `pipeline.search.Trials.record`.
+        last : bool
+            True for the last phase, which leaves the phase out of the name.
+
+        Returns
+        -------
+        str
+            Name of the run.
+        """
         parts = [stem_of(self.session.journal.path.name)]
         if len(self.session.sites) > 1:
             parts.append(site)
@@ -432,6 +713,29 @@ class Trials:
     def _recorded(
         self, result: Result, trial: Trial, site: str, place: Path, name: str, best: bool
     ) -> str:
+        """Make the run of a kept trial on one site.
+
+        Parameters
+        ----------
+        result : Result
+            Result of the search, from `calibration.search.drive`.
+        trial : Trial
+            Trial to keep. Set in `pipeline.search.Trials.record`.
+        site : str
+            Name of the site, a key of `Group.places`, from `pipeline.calibrate._Play._phase`.
+        place : Path
+            Folder of the site, a value of `Group.places`, from `pipeline.calibrate._Play._phase`.
+        name : str
+            Name of the run. From `pipeline.search.Trials._run_name`.
+        best : bool
+            True for the answer of the search, whose facts go under `calibration`. Set in
+            `pipeline.search.Trials.record`.
+
+        Returns
+        -------
+        str
+            Name of the run made.
+        """
         phase, session = self.group.phase, self.session
         about = {
             "session": session.journal.path.name,
@@ -469,6 +773,21 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
 
     One solve moves each parameter by a step, and two take each parameter of `fixed_range` at the
     ends of its range. Each solve is written in the journal, so a session that goes on finds it.
+
+    Parameters
+    ----------
+    stage : Stage
+        What the searches of the session share.
+    group : Group
+        Sites of this search. Set in `pipeline.calibrate._Play._phase`.
+    result : Result
+        Result of the search, from `calibration.search.drive`.
+
+    Returns
+    -------
+    dict
+        Widths of the values, the parameters that move together, the shifts and the sentences that
+        say them.
     """
     space = result.space
     point = space.point(result.values)
@@ -569,13 +888,44 @@ def widths_of(stage: Stage, group: Group, result: Result) -> dict:
 
 
 def _no_width(why: str) -> dict:
+    """Build the answer of `widths_of` when no width can be given.
+
+    Parameters
+    ----------
+    why : str
+        Reason, in words.
+
+    Returns
+    -------
+    dict
+        Empty widths with one sentence that says why.
+    """
     return {"widths": {}, "together": [], "shifts": [], "sentences": [f"No width: {why}"]}
 
 
 def _solved(
     stage: Stage, group: Group, why: str, values: Mapping[str, float], changes: dict | None
 ) -> dict[str, Score] | None:
-    """The score of each site at these values, from the journal or from a solve. None if one fails."""
+    """The score of each site at these values, from the journal or from a solve. None if one fails.
+
+    Parameters
+    ----------
+    stage : Stage
+        What the searches of the session share.
+    group : Group
+        Sites of this search.
+    why : str
+        Why the point is solved, written in the journal.
+    values : Mapping[str, float]
+        Value of each parameter of the point.
+    changes : dict | None
+        SI values of other keys of the project, None when none moved.
+
+    Returns
+    -------
+    dict[str, Score] | None
+        Score of each site, None if one solve fails.
+    """
     started = time.perf_counter()
     scores, lines, error, known = {}, {}, None, True
     for site, place in group.places.items():

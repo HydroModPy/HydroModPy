@@ -33,7 +33,29 @@ class OptunaOptions(Options):
 def optuna(
     space: Space, options: OptunaOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Ask Optuna for one point, tell it the trials that ended, repeat."""
+    """Ask Optuna for one point, tell it the trials that ended, repeat.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : OptunaOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator that yields one point at a time.
+
+    Raises
+    ------
+    CalibrationError
+        When optuna, or cmaes for its sampler, is missing.
+    """
     try:
         import optuna
     except ModuleNotFoundError as exc:
@@ -66,6 +88,15 @@ def optuna(
     study = optuna.create_study(direction="minimize", sampler=samplers[options.sampler](**kwargs))
 
     def ask_one() -> tuple[object, np.ndarray]:
+        """Ask the study for one point.
+
+        Returns
+        -------
+        trial : object
+            Optuna trial, to be told its cost later.
+        point : np.ndarray
+            Its point, (size,), on the scale of the search.
+        """
         trial = study.ask()
         point = np.array(
             [
@@ -175,7 +206,29 @@ class GpMappingOptions(Options):
 def gp_mapping(
     space: Space, options: GpMappingOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:
-    """Fit a GP to the played points, propose where the acquisition is highest."""
+    """Fit a GP to the played points, propose where the acquisition is highest.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : GpMappingOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator of one batch at a time that returns an `Answer`.
+
+    Raises
+    ------
+    CalibrationError
+        When scikit-learn is missing.
+    """
     try:
         from sklearn.gaussian_process import GaussianProcessRegressor
         from sklearn.gaussian_process.kernels import RBF, ConstantKernel
@@ -192,6 +245,21 @@ def gp_mapping(
     box = [(0.0, 1.0)] * size
 
     def fit_gp(xs: np.ndarray, ys: np.ndarray) -> object | None:
+        """Fit a Gaussian process to the costs of the played points.
+
+        Parameters
+        ----------
+        xs : np.ndarray
+            Played points in the unit cube of the bounds, (n, size). Set in
+            `calibration.methods.surrogates.gp_mapping`.
+        ys : np.ndarray
+            Cost at each point, (n,). From `calibration.methods.surrogates.gp_mapping.fit_costs`.
+
+        Returns
+        -------
+        object | None
+            The fitted regressor, None when the fit fails.
+        """
         kernel = ConstantKernel(options.amplitude, options.amplitude_bounds) * RBF(
             np.full(size, options.length), options.length_bounds
         )
@@ -209,7 +277,22 @@ def gp_mapping(
         return gp
 
     def promised(x: np.ndarray, gp: object, y_best: float) -> np.ndarray:
-        """The improvement the surrogate still promises at `x`, to be maximised."""
+        """The improvement the surrogate still promises at `x`, to be maximised.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Points in the unit cube of the bounds, (size,) or (n, size).
+        gp : object
+            Regressor from `gp_mapping.fit_gp`.
+        y_best : float
+            Least cost scored so far. Set in `calibration.methods.surrogates.gp_mapping`.
+
+        Returns
+        -------
+        np.ndarray
+            One value per point, the expected improvement or with `kappa` the confidence bound gain.
+        """
         mu, sigma = gp.predict(np.atleast_2d(x), return_std=True)
         sigma = np.clip(np.asarray(sigma, dtype=float), 1e-12, None)
         if options.kappa != 0.0:
@@ -220,7 +303,18 @@ def gp_mapping(
         return np.clip(np.where(sigma > 0.0, ei, 0.0), 0.0, None)
 
     def fit_costs(trials: list[Trial]) -> np.ndarray:
-        """The costs to fit: a failed trial at the worst cost seen so far."""
+        """The costs to fit: a failed trial at the worst cost seen so far.
+
+        Parameters
+        ----------
+        trials : list[Trial]
+            Played trials. Set in `calibration.methods.surrogates.gp_mapping`.
+
+        Returns
+        -------
+        np.ndarray
+            One cost per trial.
+        """
         finite = [t.cost for t in trials if not t.failed]
         worst = max(finite) if finite else FAILED_COST
         return np.array([t.cost if not t.failed else worst for t in trials])
@@ -229,6 +323,18 @@ def gp_mapping(
         """A uniform point of the cube that is not one already played.
 
         The played points may leave no room, so the last draw is kept after many.
+
+        Parameters
+        ----------
+        played : list[np.ndarray]
+            Points already played, in the unit cube of the bounds. Set in
+            `calibration.methods.surrogates.gp_mapping` or
+            `calibration.methods.surrogates.gp_mapping.propose`.
+
+        Returns
+        -------
+        np.ndarray
+            Point in the unit cube, (size,).
         """
         for _ in range(options.acquisition_cloud):
             point = rng.uniform(0.0, 1.0, size)
@@ -240,7 +346,25 @@ def gp_mapping(
     def propose(
         gp: object, y_best: float, played: list[np.ndarray]
     ) -> tuple[list[np.ndarray], float]:
-        """The `batch_size` best distinct candidates, and the most the surrogate promises."""
+        """The `batch_size` best distinct candidates, and the most the surrogate promises.
+
+        Parameters
+        ----------
+        gp : object
+            Regressor from `gp_mapping.fit_gp`.
+        y_best : float
+            Least cost scored so far. Set in `calibration.methods.surrogates.gp_mapping`.
+        played : list[np.ndarray]
+            Points already played, in the unit cube of the bounds. Set in
+            `calibration.methods.surrogates.gp_mapping`.
+
+        Returns
+        -------
+        points : list[np.ndarray]
+            The `batch_size` candidates in the unit cube.
+        value : float
+            Largest promise of the surrogate.
+        """
         scored: list[tuple[np.ndarray, float]] = []
         # the promise is flat over most of the cube, where a descent would not move
         cloud = rng.uniform(0.0, 1.0, (options.acquisition_cloud, size))

@@ -36,7 +36,21 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class SnappedWall:
-    """A cutoff wall laid on the lake shore: `line` runs with the lake on its left."""
+    """A cutoff wall laid on the lake shore: `line` runs with the lake on its left.
+
+    Parameters
+    ----------
+    line : LineString
+        Wall line, with the lake on its left.
+    shore : LineString
+        Section of the lake shore the wall follows.
+    polygon : BaseGeometry
+        Lake footprint, cut along the trace when it crosses the lake.
+    gap_m : float
+        Distance from the declared trace to the lake in m.
+    cut_area_m2 : float
+        Lake area dropped by the cut in m2.
+    """
 
     line: LineString
     shore: LineString
@@ -47,8 +61,21 @@ class SnappedWall:
 
 @dataclass(frozen=True)
 class WallLine:
-    """One resolved wall: the declared `trace`, the snapped `line`, the shore section, the
-    cut footprint and the options."""
+    """One resolved cutoff wall.
+
+    Parameters
+    ----------
+    trace : LineString
+        Declared trace of the wall.
+    line : LineString
+        Trace snapped onto the shore.
+    shore : LineString
+        Section of the lake shore the wall follows.
+    polygon : BaseGeometry | None
+        Cut lake footprint, None without a footprint.
+    options : CutoffWallOptions
+        Table `cutoff_wall` of the lake.
+    """
 
     trace: LineString
     line: LineString
@@ -59,8 +86,19 @@ class WallLine:
 
 @dataclass(frozen=True)
 class LakeMeshLines:
-    """What the mesh step takes: `lakes` and `cutoff_walls` for `MeshInputs`, `walls` and
-    `polygons` for the lake sizing."""
+    """Lake polygons and wall lines that the mesh step takes.
+
+    Parameters
+    ----------
+    lakes : tuple[tuple[str, BaseGeometry | None], ...]
+        Id and footprint of each lake, for `MeshInputs`.
+    cutoff_walls : tuple[tuple[str, LineString], ...]
+        Id and wall line of each walled lake, for `MeshInputs`.
+    walls : dict[str, WallLine]
+        Resolved wall of each walled lake by id, for the lake sizing.
+    polygons : dict[str, BaseGeometry | None]
+        Footprint of each lake by id, for the lake sizing.
+    """
 
     lakes: tuple[tuple[str, BaseGeometry | None], ...]
     cutoff_walls: tuple[tuple[str, LineString], ...]
@@ -79,6 +117,28 @@ def snap_wall_to_shore(
     A trace that crosses the lake first cuts the footprint along it; the largest piece
     stays the lake. A trace farther than `tolerance` from the shore, facing no shore, or
     entering the lake without crossing it raises ValueError.
+
+    Parameters
+    ----------
+    lake_polygon : BaseGeometry
+        Lake footprint. Set in `model.lake_wall.mesh_lines`.
+    trace : LineString
+        Declared trace of the wall. Set in `model.lake_wall.resolve_wall`.
+    tolerance : float
+        Largest distance from the trace to the shore in m, the `snap_tolerance` of the wall. From
+        `CutoffWallOptions.snap_tolerance`.
+    laying : WallLaying, optional
+        Numbers used to lay the wall. From `CutoffWallOptions.laying`.
+
+    Returns
+    -------
+    SnappedWall
+        Snapped wall, shore section and footprint.
+
+    Raises
+    ------
+    ValueError
+        When the trace is too far from the shore, faces none or enters the lake without crossing it.
     """
     from shapely.geometry import MultiPolygon
     from shapely.ops import orient
@@ -100,7 +160,27 @@ def snap_wall_to_shore(
 
 
 def _cut_along_trace(lake: BaseGeometry, trace: LineString) -> tuple[BaseGeometry, float]:
-    """The lake cut along the trace, its largest piece kept, and the area dropped."""
+    """The lake cut along the trace, its largest piece kept, and the area dropped.
+
+    Parameters
+    ----------
+    lake : BaseGeometry
+        One part of the lake footprint. Set in `model.lake_wall.snap_wall_to_shore`.
+    trace : LineString
+        Declared trace of the wall. Set in `model.lake_wall.resolve_wall`.
+
+    Returns
+    -------
+    lake : BaseGeometry
+        Largest piece of the lake, or the lake itself when the trace does not enter it.
+    area : float
+        Area dropped by the cut in m2.
+
+    Raises
+    ------
+    ValueError
+        When the trace enters the lake without crossing it.
+    """
     from shapely.ops import split
 
     inside = trace.intersection(lake).length - trace.intersection(lake.boundary).length
@@ -116,7 +196,32 @@ def _cut_along_trace(lake: BaseGeometry, trace: LineString) -> tuple[BaseGeometr
 def _laid_on_shore(
     ring: LineString, trace: LineString, tolerance: float, laying: WallLaying
 ) -> tuple[LineString, LineString]:
-    """The wall through the shore section the trace faces, and that section."""
+    """The wall through the shore section the trace faces, and that section.
+
+    Parameters
+    ----------
+    ring : LineString
+        Outer ring of the lake, counter-clockwise.
+    trace : LineString
+        Declared trace of the wall. Set in `model.lake_wall.resolve_wall`.
+    tolerance : float
+        Largest distance from a trace sample to the shore it faces, in m. From
+        `CutoffWallOptions.snap_tolerance`.
+    laying : WallLaying
+        Numbers used to lay the wall. From `CutoffWallOptions.laying`.
+
+    Returns
+    -------
+    line : LineString
+        Trace with its facing part replaced by the shore section.
+    shore : LineString
+        Shore section the trace faces.
+
+    Raises
+    ------
+    ValueError
+        When the trace faces no shore within the tolerance.
+    """
     import shapely
     from shapely.geometry import LineString
     from shapely.ops import nearest_points, substring
@@ -163,7 +268,30 @@ def _facing(
     tolerance: float,
     laying: WallLaying,
 ) -> np.ndarray:
-    """Whether each trace sample faces its nearest shore point, within `facing_angle`."""
+    """Whether each trace sample faces its nearest shore point, within `facing_angle`.
+
+    Parameters
+    ----------
+    trace : LineString
+        Declared trace of the wall. Set in `model.lake_wall._laid_on_shore`.
+    samples : np.ndarray
+        Points (shapely) sampled along the trace. Set in `model.lake_wall._laid_on_shore`.
+    ring : LineString
+        Outer ring of the lake.
+    on_ring : np.ndarray
+        Distance along the ring of the shore point nearest each sample. Set in
+        `model.lake_wall._laid_on_shore`.
+    tolerance : float
+        Largest distance from a sample to the shore in m. From `CutoffWallOptions.snap_tolerance`.
+    laying : WallLaying
+        Numbers used to lay the wall, whose `facing_angle` is in degrees. From
+        `CutoffWallOptions.laying`.
+
+    Returns
+    -------
+    np.ndarray
+        True for each sample that faces the shore.
+    """
     import shapely
 
     xy = shapely.get_coordinates(samples)
@@ -181,7 +309,22 @@ def _facing(
 
 
 def _covering_arc(stations: np.ndarray, length: float) -> tuple[float, float]:
-    """Start and end of the shortest ring arc that holds every station."""
+    """Start and end of the shortest ring arc that holds every station.
+
+    Parameters
+    ----------
+    stations : np.ndarray
+        Sorted distances along the ring. Set in `model.lake_wall._laid_on_shore`.
+    length : float
+        Length of the ring.
+
+    Returns
+    -------
+    start : float
+        Distance along the ring where the arc starts.
+    end : float
+        Distance along the ring where the arc ends.
+    """
     if stations.size == 1:
         return float(stations[0]), float(stations[0])
     gaps = np.diff(np.append(stations, stations[0] + length))
@@ -190,7 +333,22 @@ def _covering_arc(stations: np.ndarray, length: float) -> tuple[float, float]:
 
 
 def _ring_arc(ring: LineString, start: float, end: float) -> LineString:
-    """The ring from `start` to `end` in its direction; empty when they meet."""
+    """The ring from `start` to `end` in its direction; empty when they meet.
+
+    Parameters
+    ----------
+    ring : LineString
+        Closed shore line.
+    start : float
+        Distance along the ring where the arc starts. From `model.lake_wall._covering_arc`.
+    end : float
+        Distance along the ring where the arc ends. From `model.lake_wall._covering_arc`.
+
+    Returns
+    -------
+    LineString
+        Line of the arc.
+    """
     from shapely.geometry import LineString
     from shapely.ops import substring
 
@@ -204,7 +362,19 @@ def _ring_arc(ring: LineString, start: float, end: float) -> LineString:
 
 
 def _without_repeats(coords: list) -> list[tuple[float, float]]:
-    """The coordinates without consecutive duplicates."""
+    """The coordinates without consecutive duplicates.
+
+    Parameters
+    ----------
+    coords : list
+        Coordinates (x, y) of a line. Set in `model.lake_wall._laid_on_shore` or
+        `model.lake_wall._ring_arc`.
+
+    Returns
+    -------
+    list[tuple[float, float]]
+        Points without consecutive duplicates.
+    """
     points = np.asarray(coords, dtype=float)[:, :2]
     keep = np.ones(len(points), dtype=bool)
     keep[1:] = np.hypot(*np.diff(points, axis=0).T) > 1.0e-9
@@ -220,6 +390,26 @@ def auto_dam_axis(
 
     The axis is the chord of the footprint through that point, perpendicular to the
     outlet direction, made `extension` times longer so it crosses both banks.
+
+    Parameters
+    ----------
+    polygon : BaseGeometry
+        Lake footprint. Set in `model.lake_wall.mesh_lines`.
+    outlet_xy : tuple[float, float]
+        Catchment outlet (x, y), from `Site.outlet`.
+    axis : DamAxis, optional
+        Numbers that place and size the axis, the `dam_axis` of the wall table. From
+        `CutoffWallOptions.dam_axis`.
+
+    Returns
+    -------
+    LineString
+        Line of the dam axis.
+
+    Raises
+    ------
+    ValueError
+        When the perpendicular probe does not cross the footprint.
     """
     from shapely.geometry import LineString, Point
     from shapely.ops import nearest_points
@@ -260,7 +450,34 @@ def resolve_wall(
     where: str,
     crs: str | None = None,
 ) -> WallLine:
-    """One declared wall resolved: the trace, then snapped on the shore."""
+    """One declared wall resolved: the trace, then snapped on the shore.
+
+    Parameters
+    ----------
+    options : CutoffWallOptions
+        Table `cutoff_wall` of the lake. Set in `model.lake_wall.mesh_lines`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder` or
+        `Prepared.call`.
+    polygon : BaseGeometry | None
+        Lake footprint, None leaves the trace as declared. Set in `model.lake_wall.mesh_lines`.
+    outlet_xy : tuple[float, float] | None
+        Catchment outlet (x, y), needed with `auto`, from `Site.outlet`.
+    where : str
+        Name of the table in messages. Set in `model.lake_wall.mesh_lines`.
+    crs : str | None, optional
+        CRS of the site. From `Given.site` or `Site.crs`.
+
+    Returns
+    -------
+    WallLine
+        Resolved wall.
+
+    Raises
+    ------
+    ConfigError
+        When `auto` lacks a footprint or an outlet, or the trace cannot be snapped (E101).
+    """
     from shapely.geometry import LineString
 
     if options.auto:
@@ -299,6 +516,25 @@ def mesh_lines(
 
     `polygons` holds the loaded footprints of [data.lakes.lake_geometry]; a lake with an
     enabled cutoff wall gets its footprint cut along the trace and its snapped line.
+
+    Parameters
+    ----------
+    lakes : Mapping[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+    polygons : Mapping[str, BaseGeometry | None]
+        Loaded footprint of each lake by id, from `[data.lakes.lake_geometry]`.
+    folder : Path
+        Folder where the relative paths of the options start. From `Given.folder` or
+        `Prepared.call`.
+    outlet_xy : tuple[float, float] | None, optional
+        Catchment outlet (x, y), from `Site.outlet`.
+    crs : str | None, optional
+        CRS of the site. From `Given.site` or `Site.crs`.
+
+    Returns
+    -------
+    LakeMeshLines
+        Lake polygons and wall lines.
     """
     lakes_out: list[tuple[str, BaseGeometry | None]] = []
     walls_out: list[tuple[str, LineString]] = []
@@ -332,7 +568,24 @@ def mesh_lines(
 def lake_shore_faces(
     grid: Grid, line: LineString, lake_cells: np.ndarray, laying: WallLaying = WallLaying()
 ) -> np.ndarray:
-    """Interior edge ids between a lake cell and a cell downstream of the wall."""
+    """Interior edge ids between a lake cell and a cell downstream of the wall.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    line : LineString
+        Wall line, with the lake on its left.
+    lake_cells : np.ndarray
+        Cell ids of the lake.
+    laying : WallLaying, optional
+        Numbers used to lay the wall.
+
+    Returns
+    -------
+    np.ndarray
+        Edge ids of the barred shore faces.
+    """
     geo = geometry(grid)
     lake = np.zeros(geo.n_cells, dtype=bool)
     lake[np.asarray(lake_cells, dtype=np.int64)] = True
@@ -352,7 +605,26 @@ def cutoff_wall_faces(
     trace: LineString | None = None,
     laying: WallLaying = WallLaying(),
 ) -> list[BarrierFace]:
-    """The faces of a lake wall: its shore faces plus the faces its line crosses, along `trace`."""
+    """The faces of a lake wall: its shore faces plus the faces its line crosses, along `trace`.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    line : LineString
+        Wall line, with the lake on its left.
+    lake_cells : np.ndarray
+        Cell ids of the lake.
+    trace : LineString | None, optional
+        Declared trace along which the stations are measured, None for `line`.
+    laying : WallLaying, optional
+        Numbers used to lay the wall.
+
+    Returns
+    -------
+    list[BarrierFace]
+        Barred faces, sorted by their station as a fraction of the length.
+    """
     import shapely
 
     geo = geometry(grid)
@@ -390,7 +662,26 @@ def sealed_pairs(
     trace: LineString | None = None,
     laying: WallLaying = WallLaying(),
 ) -> set[tuple[int, int]]:
-    """The (cell_a, cell_b) pairs a lake wall bars; the LAK seal and the HFB close the same faces."""
+    """The (cell_a, cell_b) pairs a lake wall bars; the LAK seal and the HFB close the same faces.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    line : LineString
+        Wall line, with the lake on its left. Set in `model.model.lakes_and_walls`.
+    lake_cells : np.ndarray
+        Cell ids of the lake. Set in `model.model.lakes_and_walls`.
+    trace : LineString | None, optional
+        Declared trace of the wall, None for `line`. Set in `model.model.lakes_and_walls`.
+    laying : WallLaying, optional
+        Numbers used to lay the wall. Set in `model.model.lakes_and_walls`.
+
+    Returns
+    -------
+    set[tuple[int, int]]
+        Cell pairs (cell_a, cell_b) the wall bars.
+    """
     faces = cutoff_wall_faces(grid, line, lake_cells, trace, laying)
     return {(face.cell_a, face.cell_b) for face in faces}
 
@@ -401,7 +692,29 @@ def wall_rows(
     column: Column,
     cells_by_lake: Mapping[str, Sequence[int]],
 ) -> tuple[Barrier, ...]:
-    """The barrier rows of the cutoff walls, in the order of `walls` (lake walls first)."""
+    """The barrier rows of the cutoff walls, in the order of `walls` (lake walls first).
+
+    Parameters
+    ----------
+    walls : Mapping[str, WallLine]
+        Resolved wall of each lake by id, from `model.lake_wall.mesh_lines`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.model.build`.
+    cells_by_lake : Mapping[str, Sequence[int]]
+        Cells of each lake by id, from `model.lake_cells.lake_cells_of_lakes`.
+
+    Returns
+    -------
+    tuple[Barrier, ...]
+        One barrier per wall.
+
+    Raises
+    ------
+    ConfigError
+        When a wall crosses no interior face of the mesh (E101).
+    """
     import shapely
 
     if not walls:
@@ -439,7 +752,29 @@ def wall_leaks(
     reach: float,
     laying: WallLaying,
 ) -> np.ndarray:
-    """Lake-side cells the downstream side reaches without crossing a barred face."""
+    """Lake-side cells the downstream side reaches without crossing a barred face.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    line : LineString
+        Wall line, with the lake on its left. From `WallLine.line`.
+    lake_cells : np.ndarray
+        Cell ids of the lake. Set in `model.lake_wall.check_wall_seal`.
+    barred : Sequence[BarrierFace]
+        Faces the wall bars. From `model.lake_wall.cutoff_wall_faces`.
+    reach : float
+        Distance from the line in m within which cells are walked. Set in
+        `model.lake_wall._wall_openings`.
+    laying : WallLaying
+        Numbers used to lay the wall. From `CutoffWallOptions.laying`.
+
+    Returns
+    -------
+    np.ndarray
+        Ids of the leaking cells.
+    """
     import shapely
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -477,6 +812,26 @@ def check_wall_seal(
 
     `lakes` are the `Lake` records (for the bank connections), `hfb` every barrier row
     (the lake walls first). Raises SolverError E405 with the four counts.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.model.build`.
+    cells_by_lake : Mapping[str, Sequence[int]]
+        Cells of each lake, by id. From `LakesOnMesh.cells`.
+    walls : Mapping[str, WallLine]
+        Resolved wall of each lake, by id. From `LakeMeshLines.walls`.
+    lakes : Sequence[Lake]
+        `Lake` records, read for their bank connections. From `model.lakes.lake_records`.
+    hfb : Sequence[Barrier]
+        Every barrier row of the model, the lake walls first. Set in `model.model.lakes_and_walls`.
+
+    Raises
+    ------
+    SolverError
+        When a wall leaves the lake open past the dam (E405).
     """
     lake_index = {lake.id: i for i, lake in enumerate(lakes)}
     rows = set()
@@ -501,7 +856,35 @@ def check_wall_seal(
 def _wall_openings(
     grid: Grid, column: Column, wall: WallLine, cells: np.ndarray, lake: Lake, rows: set
 ) -> tuple[int, int, int, int]:
-    """Leaks, unsealed bank connections, shore faces without HFB rows, cells between."""
+    """Leaks, unsealed bank connections, shore faces without HFB rows, cells between.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    column : Column
+        Column of the model. Set in `model.model.build`.
+    wall : WallLine
+        Resolved wall of the lake. Set in `model.lake_wall.check_wall_seal`.
+    cells : np.ndarray
+        Cell ids of the lake. Set in `model.lake_wall.check_wall_seal`.
+    lake : Lake
+        `Lake` record, read for its bank connections. From `model.lakes.lake_records`.
+    rows : set
+        Barred (layer, cell, cell) triples of the model, the cell ids sorted. Set in
+        `model.lake_wall.check_wall_seal`.
+
+    Returns
+    -------
+    leaks : int
+        Number of cells that the downstream side reaches.
+    connected : int
+        Number of downstream cells with a lake bank connection.
+    unbarred : int
+        Number of shore faces without a barrier row.
+    between : int
+        Number of cells between the lake and the wall.
+    """
     from hydromodpy.model.barriers import barrier_band, face_layers
 
     line = wall.line
@@ -543,7 +926,24 @@ def _wall_openings(
 def _cells_between(
     grid: Grid, wall: WallLine, faces: Sequence[BarrierFace], lake_mask: np.ndarray
 ) -> int:
-    """Non-lake cells on the lake side of the wall faces along the shore section."""
+    """Non-lake cells on the lake side of the wall faces along the shore section.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    wall : WallLine
+        Resolved wall of the lake. Set in `model.lake_wall.check_wall_seal`.
+    faces : Sequence[BarrierFace]
+        Faces the wall bars. From `model.lake_wall.cutoff_wall_faces`.
+    lake_mask : np.ndarray
+        True on the lake cells, (ncpl,). Set in `model.lake_wall._wall_openings`.
+
+    Returns
+    -------
+    int
+        Number of non-lake cells on the lake side of the wall.
+    """
     import shapely
     from shapely.geometry import Point
 

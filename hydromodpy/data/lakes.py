@@ -65,7 +65,27 @@ class LakeGeometryData(DataSection):
 
 
 def read_geometry(spec: Any, request: Request, call: Call) -> Loaded:
-    """The polygons of a vector file, in the CRS of the file."""
+    """The polygons of a vector file, in the CRS of the file.
+
+    Parameters
+    ----------
+    spec : Any
+        Source entry of `[data.lake_geometry]`, a file or a URL already downloaded.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Lake footprints as a GeoDataFrame in `features`.
+
+    Raises
+    ------
+    DataError
+        When the file holds no polygon.
+    """
     import geopandas as gpd
 
     path = user_path("lake_geometry", spec, call)
@@ -114,7 +134,22 @@ class LakeBathymetryData(DataSection):
 
 
 def read_bathymetry(spec: Any, request: Request, call: Call) -> Loaded:
-    """The bed raster of `spec.path`, read as a user raster."""
+    """The bed raster of `spec.path`, read as a user raster.
+
+    Parameters
+    ----------
+    spec : Any
+        Source entry of `[data.lake_bathymetry]`, a file or a URL already downloaded.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked, from `pipeline.data._request_of`.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Lake bed raster in `rasters`.
+    """
     return read_user_raster("lake_bathymetry", spec, call)
 
 
@@ -160,7 +195,26 @@ class LakeAbacusData(DataSection):
 
 
 def _check_abacus(frame, name: str):
-    """The abacus law: numeric columns, stage strictly rising, volume not falling."""
+    """The abacus law: numeric columns, stage strictly rising, volume not falling.
+
+    Parameters
+    ----------
+    frame : pd.DataFrame
+        Table with the columns lake_id, stage (m), volume (m3) and sarea (m2). Set in
+        `data.lakes.read_abacus`.
+    name : str
+        File name, written in the refusal. From `data.rasters.user_path`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Copy with these four columns, lake_id as text and the others as float.
+
+    Raises
+    ------
+    DataError
+        When a column is missing, a value is not numeric or negative, or the law is not monotonic.
+    """
     import pandas as pd
 
     missing = [c for c in ABACUS_COLUMNS if c not in frame.columns]
@@ -195,7 +249,27 @@ def _check_abacus(frame, name: str):
 
 
 def read_abacus(spec: Any, request: Request, call: Call) -> Loaded:
-    """The table of `spec.path` with a lake_id column, checked, as a DataFrame in `features`."""
+    """The table of `spec.path` with a lake_id column, checked, as a DataFrame in `features`.
+
+    Parameters
+    ----------
+    spec : Any
+        Source entry of `[data.lake_abacus]`, a file or a URL already downloaded.
+    request : Request
+        Variable, cache folder, box, CRS, mask and period asked.
+    call : Call
+        Bounds, lock, data root and stop flag of the run.
+
+    Returns
+    -------
+    Loaded
+        Checked abacus table in `features`.
+
+    Raises
+    ------
+    DataError
+        When the format is not .csv or .parquet, or the table breaks the abacus contract.
+    """
     import pandas as pd
 
     path = user_path("lake_abacus", spec, call)
@@ -252,11 +326,38 @@ class LakeWithdrawalData(LakeSeriesData):
 
 
 def _series(variable: str):
-    """The `file` source of one lake series, read as chronicles of the lake ids."""
+    """The `file` source of one lake series, read as chronicles of the lake ids.
+
+    Parameters
+    ----------
+    variable : str
+        Lake series kind, one of `data.lakes.SERIES`.
+
+    Returns
+    -------
+    Callable
+        Source function registered as the `file` source of this variable.
+    """
 
     @source(variable, "file", kind="points")
     def read(spec: StationFile, request: Request, call: Call) -> Loaded:
-        """Read the chronicles of the series of one lake variable."""
+        """Read the chronicles of the series of one lake variable.
+
+        Parameters
+        ----------
+        spec : StationFile
+            Source entry of the section, a folder of chronicles or one file.
+        request : Request
+            Variable, cache folder, box, CRS, mask and period asked, from
+            `pipeline.data._request_of`.
+        call : Call
+            Bounds, lock, data root and stop flag of the run.
+
+        Returns
+        -------
+        Loaded
+            Chronicles in the internal unit of the variable, the station id being the lake id.
+        """
         return read_chronicles(
             spec,
             request,
@@ -270,7 +371,22 @@ def _series(variable: str):
 
 
 def lake_polygons(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[str, Any]:
-    """The footprint of each lake: the union of the rows of its `lake_id`, else the one lake."""
+    """The footprint of each lake: the union of the rows of its `lake_id`, else the one lake.
+
+    Parameters
+    ----------
+    loaded : Sequence[Loaded]
+        Answers of the sources of `[data.lake_geometry]`. From `Given.data` or set in
+        `pipeline.mesh.structures_of`.
+    lake_ids : Sequence[str]
+        Names of the lakes of the model. A file without lake_id column serves only a single one.
+        From `ModelOptions.lakes`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Footprint polygon of each lake, by lake id.
+    """
     found: dict[str, Any] = {}
     for item in loaded:
         frame = item.features
@@ -285,7 +401,18 @@ def lake_polygons(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[str
 
 
 def lake_abacus(loaded: Sequence[Loaded]) -> dict[str, dict[str, list[float]]]:
-    """The abacus of each lake: its stage, volume and sarea columns as lists."""
+    """The abacus of each lake: its stage, volume and sarea columns as lists.
+
+    Parameters
+    ----------
+    loaded : Sequence[Loaded]
+        Answers of the sources of `[data.lake_abacus]`. From `Given.data`.
+
+    Returns
+    -------
+    dict[str, dict[str, list[float]]]
+        For each lake id, the lists stage (m), volume (m3) and sarea (m2).
+    """
     found: dict[str, dict[str, list[float]]] = {}
     for item in loaded:
         if item.features is None:
@@ -298,7 +425,20 @@ def lake_abacus(loaded: Sequence[Loaded]) -> dict[str, dict[str, list[float]]]:
 
 
 def lake_bathymetry(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[str, Raster]:
-    """The bed raster of each lake. One raster serves the one lake, else the file name holds the id."""
+    """The bed raster of each lake. One raster serves the one lake, else the file name holds the id.
+
+    Parameters
+    ----------
+    loaded : Sequence[Loaded]
+        Answers of the sources of `[data.lake_bathymetry]`. From `Given.data`.
+    lake_ids : Sequence[str]
+        Names of the lakes of the model, searched in the file names. From `ModelOptions.lakes`.
+
+    Returns
+    -------
+    dict[str, Raster]
+        Bed raster of each lake, by lake id.
+    """
     rasters = [(item.files[0], item.rasters[0]) for item in loaded if item.rasters]
     if len(rasters) == 1 and len(lake_ids) == 1:
         return {lake_ids[0]: rasters[0][1]}

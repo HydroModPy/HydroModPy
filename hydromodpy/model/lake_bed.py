@@ -28,8 +28,27 @@ from hydromodpy.terrain.dem import Raster
 
 @dataclass(frozen=True)
 class LakeBed:
-    """The bed carved into the columns of one lake. `bed_by_cell` is the carved bed (after
-    the min_thickness clamp), in m; `occupied_by_cell` is empty for a lake with a moving shore."""
+    """The bed carved into the columns of one lake.
+
+    Parameters
+    ----------
+    bed_by_cell : dict[int, float]
+        Carved bed elevation of each lake cell in m, after the `min_thickness` clamp.
+    area_by_cell : dict[int, float]
+        Lake area of each cell in m2.
+    occupied_layers : int
+        Number of top layers the lake occupies, from the `occupied_layers` of the lake.
+    occupied_by_cell : dict[int, int]
+        Number of layers the lake occupies on each cell, empty for a lake with a moving shore.
+    moving_shore : bool
+        True when the cells stay active with their top on the bed, set by the key `dynamic_area`.
+    abacus_stage : list[float] | None
+        Stages of the abacus in m, None without one.
+    abacus_sarea : list[float] | None
+        Wetted area of the abacus at each stage in m2, None without one.
+    diagnostics : dict[str, float]
+        Numbers of the carve by name, such as the areas, the bed range and the clamp shift.
+    """
 
     bed_by_cell: dict[int, float]
     area_by_cell: dict[int, float]
@@ -42,7 +61,30 @@ class LakeBed:
 
 
 def _raster_frame(raster: Raster) -> tuple[np.ndarray, float, float, float, float, int, int]:
-    """The raster as (values with NaN nodata, xmin, ymax, dx, dy, nrows, ncols)."""
+    """The raster as (values with NaN nodata, xmin, ymax, dx, dy, nrows, ncols).
+
+    Parameters
+    ----------
+    raster : Raster
+        Bathymetry raster of bed elevations. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    values : np.ndarray
+        Pixels, (rows, columns), NaN without data.
+    xmin : float
+        West edge of the raster.
+    ymax : float
+        North edge of the raster.
+    dx : float
+        Width of a pixel.
+    dy : float
+        Height of a pixel.
+    nrows : int
+        Number of rows.
+    ncols : int
+        Number of columns.
+    """
     values = np.asarray(raster.values, dtype=float)
     if raster.nodata is not None:
         values = np.where(values == float(raster.nodata), np.nan, values)
@@ -52,7 +94,24 @@ def _raster_frame(raster: Raster) -> tuple[np.ndarray, float, float, float, floa
 
 
 def _sample(frame: tuple, x: float, y: float) -> float:
-    """Bilinear sample at (x, y), NaN outside the raster support."""
+    """Bilinear sample at (x, y), NaN outside the raster support.
+
+    Parameters
+    ----------
+    frame : tuple
+        Raster frame, from `model.lake_bed._raster_frame`.
+    x : float
+        Coordinate of the point along x, in the CRS of the raster. Set in
+        `model.lake_bed.cell_bed_from_surface`.
+    y : float
+        Coordinate of the point along y, in the CRS of the raster. Set in
+        `model.lake_bed.cell_bed_from_surface`.
+
+    Returns
+    -------
+    float
+        Interpolated value, NaN outside the raster or without a finite corner.
+    """
     values, xmin, ymax, dx, dy, nrows, ncols = frame
     if dx <= 0.0 or dy <= 0.0 or nrows < 1 or ncols < 1:
         return float("nan")
@@ -88,7 +147,22 @@ def _zonal_mean(
     frame: tuple,
     min_pixels: int,
 ) -> float | None:
-    """Mean of the pixel centres inside `poly`; None when fewer than min_pixels."""
+    """Mean of the pixel centres inside `poly`; None when fewer than min_pixels.
+
+    Parameters
+    ----------
+    poly : np.ndarray
+        Vertices (x, y) of one cell. From `Grid.vertices`.
+    frame : tuple
+        Raster frame, from `model.lake_bed._raster_frame`.
+    min_pixels : int
+        Fewest pixel centres needed for a mean. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    float | None
+        Mean of the finite pixels, or None.
+    """
     import shapely
 
     values, xmin, ymax, dx, dy, nrows, ncols = frame
@@ -119,7 +193,24 @@ def cell_bed_from_surface(
     *,
     min_pixels: int = 1,
 ) -> dict[int, float]:
-    """The bed of each cell: the zonal mean, else a bilinear sample at the vertex mean."""
+    """The bed of each cell: the zonal mean, else a bilinear sample at the vertex mean.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    raster : Raster
+        Bathymetry raster of bed elevations. Set in `model.lake_bed.carve_lake_bed`.
+    cell_ids : Sequence[int]
+        Cells of one lake. Set in `model.lake_bed.carve_lake_bed`.
+    min_pixels : int, optional
+        Fewest pixel centres in a cell for a zonal mean. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    dict[int, float]
+        Bed elevation of each cell, by cell id.
+    """
     frame = _raster_frame(raster)
     geo = geometry(grid)
     out: dict[int, float] = {}
@@ -136,7 +227,27 @@ def cell_bed_from_surface(
 def _checked_abacus(
     abacus_stage: Sequence[float], abacus_sarea: Sequence[float]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The abacus columns as arrays, or refuse one the remap cannot invert."""
+    """The abacus columns as arrays, or refuse one the remap cannot invert.
+
+    Parameters
+    ----------
+    abacus_stage : Sequence[float]
+        Stages of the abacus in m, strictly increasing. Set in `model.lake_bed.carve_lake_bed`.
+    abacus_sarea : Sequence[float]
+        Wetted area at each stage in m2, non-decreasing. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    stage : np.ndarray
+        Stages as a float array.
+    sarea : np.ndarray
+        Areas as a float array.
+
+    Raises
+    ------
+    ConfigError
+        When the abacus has under 2 aligned rows, unsorted columns or no positive top area (E101).
+    """
     stage = np.asarray(abacus_stage, dtype=float)
     sarea = np.asarray(abacus_sarea, dtype=float)
     if stage.size < 2 or stage.size != sarea.size:
@@ -157,7 +268,26 @@ def _checked_abacus(
 
 
 def _beds_with_gaps_at_the_median(beds: np.ndarray) -> tuple[np.ndarray, int]:
-    """Put a NaN bed at the median; return the beds and the count filled."""
+    """Put a NaN bed at the median; return the beds and the count filled.
+
+    Parameters
+    ----------
+    beds : np.ndarray
+        Regridded bed of each lake cell in m, NaN where it has none. Set in
+        `model.lake_bed.reconcile_bed_to_abacus`.
+
+    Returns
+    -------
+    beds : np.ndarray
+        Beds with the NaN values at the median of the others.
+    count : int
+        Number of beds filled.
+
+    Raises
+    ------
+    ConfigError
+        When no bed is finite (E101).
+    """
     finite = np.isfinite(beds)
     if not np.any(finite):
         raise ConfigError("reconcile_bed_to_abacus: no finite regridded bed to rank", code="E101")
@@ -168,7 +298,22 @@ def _beds_with_gaps_at_the_median(beds: np.ndarray) -> tuple[np.ndarray, int]:
 
 
 def _sarea_inverse(stage: np.ndarray, sarea: np.ndarray, target_area: float) -> float:
-    """Smallest stage whose wetted area reaches `target_area`."""
+    """Smallest stage whose wetted area reaches `target_area`.
+
+    Parameters
+    ----------
+    stage : np.ndarray
+        Stages of the abacus in m. From `model.lake_bed._checked_abacus`.
+    sarea : np.ndarray
+        Wetted area at each stage in m2. From `model.lake_bed._checked_abacus`.
+    target_area : float
+        Wetted area sought in m2. Set in `model.lake_bed._quantile_mapped`.
+
+    Returns
+    -------
+    float
+        Stage in m, interpolated between the rows of the abacus.
+    """
     if target_area <= sarea[0]:
         return float(stage[0])
     for i in range(sarea.size - 1):
@@ -186,7 +331,27 @@ def _sarea_inverse(stage: np.ndarray, sarea: np.ndarray, target_area: float) -> 
 def _quantile_mapped(
     beds: np.ndarray, areas: np.ndarray, stage: np.ndarray, sarea: np.ndarray, scale: float
 ) -> np.ndarray:
-    """Give each cell the abacus stage at its ranked mid area."""
+    """Give each cell the abacus stage at its ranked mid area.
+
+    Parameters
+    ----------
+    beds : np.ndarray
+        Regridded bed of each lake cell in m. Set in `model.lake_bed.reconcile_bed_to_abacus`.
+    areas : np.ndarray
+        Lake area of each cell in m2. Set in `model.lake_bed.reconcile_bed_to_abacus`.
+    stage : np.ndarray
+        Stages of the abacus in m. From `model.lake_bed._checked_abacus`.
+    sarea : np.ndarray
+        Wetted area at each stage in m2. From `model.lake_bed._checked_abacus`.
+    scale : float
+        Footprint area of the lake over the top area of the abacus. Set in
+        `model.lake_bed.reconcile_bed_to_abacus`.
+
+    Returns
+    -------
+    np.ndarray
+        Carved bed of each cell in m, in the order of `beds`.
+    """
     order = np.argsort(beds, kind="stable")
     areas_sorted = areas[order]
     cum = np.cumsum(areas_sorted)
@@ -213,6 +378,32 @@ def reconcile_bed_to_abacus(
     of its rank, scaled by footprint area over full-pool area, so the flooded area of
     the carved bed follows the abacus sarea at every stage. The two areas may differ by the
     share `area_gap` before a warning.
+
+    Parameters
+    ----------
+    bed_by_cell : Mapping[int, float]
+        Regridded bed of each cell in m, from `model.lake_bed.cell_bed_from_surface`.
+    area_by_cell : Mapping[int, float]
+        Lake area of each cell in m2. Set in `model.lake_bed.carve_lake_bed`.
+    abacus_stage : Sequence[float]
+        Stages of the abacus in m, from `[data] lake_abacus`.
+    abacus_sarea : Sequence[float]
+        Wetted area at each stage in m2, from `[data] lake_abacus`.
+    area_gap : float, optional
+        Relative gap between the footprint and abacus areas above which a warning is raised. Set in
+        `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    bed : dict[int, float]
+        Carved bed of each cell in m.
+    diagnostics : dict[str, float]
+        Areas, scale, cell counts and bed range.
+
+    Raises
+    ------
+    ConfigError
+        When there is no cell, the abacus is invalid or a cell area is not positive (E101).
     """
     cells = sorted(int(c) for c in bed_by_cell)
     if not cells:
@@ -259,7 +450,37 @@ def reconstruct_lake_bed(
     min_pixels: int = 1,
     area_gap: float = LakeBedOptions().area_gap,
 ) -> tuple[dict[int, float], dict[str, float]]:
-    """Regrid the bathymetry onto the lake cells, reconciled to the abacus."""
+    """Regrid the bathymetry onto the lake cells, reconciled to the abacus.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    raster : Raster
+        Bathymetry raster of bed elevations. Set in `model.lake_bed.carve_lake_bed`.
+    cell_ids : Sequence[int]
+        Cells of one lake. Set in `model.lake_bed.carve_lake_bed`.
+    area_by_cell : Mapping[int, float]
+        Lake area of each cell in m2. Set in `model.lake_bed.carve_lake_bed`.
+    abacus_stage : Sequence[float]
+        Stages of the abacus in m. Set in `model.lake_bed.carve_lake_bed`.
+    abacus_sarea : Sequence[float]
+        Wetted area at each stage in m2. Set in `model.lake_bed.carve_lake_bed`.
+    reconcile : bool, optional
+        True to map the regridded bed onto the abacus. Set in `model.lake_bed.carve_lake_bed`.
+    min_pixels : int, optional
+        Fewest pixel centres in a cell for a zonal mean. Set in `model.lake_bed.carve_lake_bed`.
+    area_gap : float, optional
+        Relative gap between the footprint and abacus areas above which a warning is raised. Set in
+        `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    bed : dict[int, float]
+        Bed elevation of each cell in m.
+    diagnostics : dict[str, float]
+        Numbers of the regrid by name.
+    """
     raw_bed = cell_bed_from_surface(grid, raster, cell_ids, min_pixels=min_pixels)
     if not reconcile:
         return raw_bed, {"n_cells": float(len(raw_bed)), "area_scale": 1.0}
@@ -273,7 +494,22 @@ def reconstruct_lake_bed(
 
 
 def _bed_ceiling(terrain_ceiling: float, stage_max: float | None) -> float:
-    """Highest bed a column may carry: the terrain, or the full pool when higher."""
+    """Highest bed a column may carry: the terrain, or the full pool when higher.
+
+    Parameters
+    ----------
+    terrain_ceiling : float
+        Highest bed the terrain allows in m. Set in `model.lake_bed.carve_lake_bed` or
+        `model.lake_bed.regrade_column_to_bed`.
+    stage_max : float | None
+        Full pool stage in m, the top stage of the abacus, None without one. Set in
+        `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    float
+        Higher of the two, in m.
+    """
     if stage_max is None:
         return terrain_ceiling
     return max(terrain_ceiling, float(stage_max))
@@ -287,7 +523,29 @@ def _regrade_segment(
     bot_edge: float,
     min_thickness: float,
 ) -> np.ndarray:
-    """Re-proportion layer bottoms into [bot_edge, top_edge], each at least min_thickness."""
+    """Re-proportion layer bottoms into [bot_edge, top_edge], each at least min_thickness.
+
+    Parameters
+    ----------
+    orig_top : float
+        Top of the segment before the regrade, in m. Set in `model.lake_bed.carve_lake_bed` or
+        `model.lake_bed.regrade_column_to_bed`.
+    orig_bottoms : np.ndarray
+        Layer bottoms of the segment before the regrade, in m. Set in
+        `model.lake_bed.regrade_column_active_top` or `model.lake_bed.regrade_column_to_bed`.
+    top_edge : float
+        New top of the segment in m.
+    bot_edge : float
+        New bottom of the segment in m. Set in `model.lake_bed.regrade_column_active_top` or
+        `model.lake_bed.regrade_column_to_bed`.
+    min_thickness : float
+        Smallest thickness of a layer in m. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    np.ndarray
+        New layer bottoms in m, in the proportions of the old thicknesses.
+    """
     orig_bottoms = np.asarray(orig_bottoms, dtype=float)
     count = orig_bottoms.size
     tops = np.concatenate(([orig_top], orig_bottoms[:-1]))
@@ -315,7 +573,33 @@ def regrade_column_to_bed(
     min_thickness: float,
     stage_max: float | None = None,
 ) -> np.ndarray:
-    """New bottoms of one column, the bed at `botm[occupied_layers - 1]`; top unchanged."""
+    """New bottoms of one column, the bed at `botm[occupied_layers - 1]`; top unchanged.
+
+    Parameters
+    ----------
+    top : float
+        Top elevation of the cell in m. Set in `model.lake_bed.carve_lake_bed`.
+    botm_col : np.ndarray
+        Layer bottoms of the column in m. Set in `model.lake_bed.carve_lake_bed`.
+    bed : float
+        Target bed elevation in m. From `model.lake_bed.reconstruct_lake_bed`.
+    occupied_layers : int
+        Number of layers above the bed. Set in `model.lake_bed.carve_lake_bed`.
+    min_thickness : float
+        Smallest thickness of a layer in m. Set in `model.lake_bed.carve_lake_bed`.
+    stage_max : float | None, optional
+        Full pool stage in m, None without an abacus. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    np.ndarray
+        New layer bottoms in m.
+
+    Raises
+    ------
+    ConfigError
+        When `occupied_layers` leaves no layer below, or the column is too thin (E101).
+    """
     botm_col = np.asarray(botm_col, dtype=float)
     nlay = botm_col.size
     occ = int(occupied_layers)
@@ -360,7 +644,33 @@ def regrade_column_active_top(
     min_thickness: float,
     stage_max: float | None = None,
 ) -> tuple[float, np.ndarray]:
-    """Re-grade one column of a moving shore: the cell stays active, its top becomes the bed."""
+    """Re-grade one column of a moving shore: the cell stays active, its top becomes the bed.
+
+    Parameters
+    ----------
+    orig_top : float
+        Top elevation of the cell in m, before the carve. Set in `model.lake_bed.carve_lake_bed`.
+    botm_col : np.ndarray
+        Layer bottoms of the column in m. Set in `model.lake_bed.carve_lake_bed`.
+    bed : float
+        Target bed elevation in m. From `model.lake_bed.reconstruct_lake_bed`.
+    min_thickness : float
+        Smallest thickness of a layer in m. Set in `model.lake_bed.carve_lake_bed`.
+    stage_max : float | None, optional
+        Full pool stage in m, None without an abacus. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    top : float
+        New top of the cell in m, the clamped bed.
+    botm : np.ndarray
+        New layer bottoms in m.
+
+    Raises
+    ------
+    ConfigError
+        When the column is too thin for its layers (E101).
+    """
     botm_col = np.asarray(botm_col, dtype=float)
     nlay = botm_col.size
     base = float(botm_col[-1])
@@ -384,7 +694,20 @@ def regrade_column_active_top(
 
 
 def _lake_bed_layers(idomain_col: np.ndarray, occupied_layers: int) -> np.ndarray:
-    """The layers a carve re-grades: the cap, plus the non-pass-through below."""
+    """The layers a carve re-grades: the cap, plus the non-pass-through below.
+
+    Parameters
+    ----------
+    idomain_col : np.ndarray
+        `idomain` of one column. From `Column.idomain`.
+    occupied_layers : int
+        Number of top layers the lake occupies, 0 for a moving shore.
+
+    Returns
+    -------
+    np.ndarray
+        Indices of the layers to regrade.
+    """
     column = np.asarray(idomain_col)
     layers = np.arange(column.size)
     return layers[(layers < occupied_layers) | (column != -1)]
@@ -393,7 +716,25 @@ def _lake_bed_layers(idomain_col: np.ndarray, occupied_layers: int) -> np.ndarra
 def _flat_pass_through(
     top: float, layers: np.ndarray, bottoms: np.ndarray, nlay: int
 ) -> np.ndarray:
-    """Bottoms of a column whose left-out layers sit flat on the cell above."""
+    """Bottoms of a column whose left-out layers sit flat on the cell above.
+
+    Parameters
+    ----------
+    top : float
+        Top elevation of the cell in m. From `model.lake_bed.regrade_column_active_top` or set in
+        `model.lake_bed.carve_lake_bed`.
+    layers : np.ndarray
+        Indices of the regraded layers. Set in `model.lake_bed.carve_lake_bed`.
+    bottoms : np.ndarray
+        New bottoms of these layers in m. Set in `model.lake_bed.carve_lake_bed`.
+    nlay : int
+        Number of layers of the model. Set in `model.lake_bed.carve_lake_bed`.
+
+    Returns
+    -------
+    np.ndarray
+        Bottoms of all the layers in m, (nlay,).
+    """
     out = np.empty(nlay, dtype=float)
     upper = float(top)
     kept = dict(zip((int(k) for k in layers), (float(b) for b in bottoms), strict=True))
@@ -417,6 +758,35 @@ def carve_lake_bed(
 
     Returns the new `Column` (top and botm re-graded on the lake cells, idomain
     untouched) and one `LakeBed` per carved lake.
+
+    Parameters
+    ----------
+    column : Column
+        Column of the model before the carve. Set in `model.model.dig_the_lakes`.
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    cells_by_lake : Mapping[str, Sequence[int]]
+        Cells of each lake, by id, from `model.lake_cells.lake_cells_of_lakes`.
+    area_by_lake : Mapping[str, Mapping[int, float]]
+        Lake area of each cell in m2, by lake id, from `model.lake_cells.lake_cells_of_lakes`.
+    lakes : Mapping[str, LakeOptions]
+        Lake options by id, from `[model.lakes]`.
+    bathymetry : Mapping[str, Raster]
+        Bed elevation raster of each lake, by id, from `data.lakes.lake_bathymetry`.
+    abacus : Mapping[str, Mapping[str, Sequence[float]]]
+        Columns `stage` (m) and `sarea` (m2) of each lake, by id, from `data.lakes.lake_abacus`.
+
+    Returns
+    -------
+    column : Column
+        Column with `top` and `botm` regraded on the lake cells.
+    beds : dict[str, LakeBed]
+        `LakeBed` of each carved lake, by id.
+
+    Raises
+    ------
+    ConfigError
+        When the raster or the abacus of a lake is missing, or a column cannot hold the bed (E101).
     """
     targets = {
         lake_id: lakes[lake_id] for lake_id in cells_by_lake if lakes[lake_id].bed is not None

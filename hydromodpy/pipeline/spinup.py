@@ -29,7 +29,18 @@ SPINUP_PREFIX = "spinup"
 
 @dataclass(frozen=True)
 class SpinupCycle:
-    """The run of one cycle and its change from the cycle before, m."""
+    """The run of one cycle and its change from the cycle before, m.
+
+    Parameters
+    ----------
+    run : Run
+        Run of the cycle.
+    d_head : float | None
+        Largest head change from the cycle before, in m, None for the first cycle.
+    d_stage : float | None
+        Largest lake stage change from the cycle before, in m, None for the first cycle or without a
+        shared lake.
+    """
 
     run: Run
     d_head: float | None
@@ -38,7 +49,15 @@ class SpinupCycle:
 
 @dataclass(frozen=True)
 class SpinupResult:
-    """The cycles of a loop, and whether the last one settled."""
+    """The cycles of a loop, and whether the last one settled.
+
+    Parameters
+    ----------
+    converged : bool
+        True when the last cycle settled.
+    cycles : tuple[SpinupCycle, ...]
+        Cycles in their order.
+    """
 
     converged: bool
     cycles: tuple[SpinupCycle, ...]
@@ -48,6 +67,30 @@ def cycle_delta(previous_head, head, previous_stages, stages) -> tuple[float, fl
     """The (d_head, d_stage) changes between two cycles, both as a max absolute difference in m.
 
     `d_stage` is None when the cycles share no lake, so the loop cannot conclude on it.
+
+    Parameters
+    ----------
+    previous_head : array
+        Last head of the cycle before, in m. Set in `pipeline.spinup.spinup`.
+    head : array
+        Last head of this cycle, in m, of the same shape. From `PriorState.head`.
+    previous_stages : dict
+        Stage of each lake of the cycle before, by id, in m. Set in `pipeline.spinup.spinup`.
+    stages : dict
+        Stage of each lake of this cycle, by id, in m. From `PriorState.lake_stages`.
+
+    Returns
+    -------
+    d_head : float
+        Largest absolute head change, in m.
+    d_stage : float | None
+        Largest absolute stage change of the shared lakes, in m, 0 without lakes, None when the
+        cycles share none.
+
+    Raises
+    ------
+    ConfigError
+        When the shape of the head changed.
     """
     before, after = np.asarray(previous_head, float), np.asarray(head, float)
     if before.shape != after.shape:
@@ -72,6 +115,23 @@ def cycle_converged(
 
     `d_stage` None, when the two cycles shared no lake, never converges; neither does a
     first cycle, whose deltas are None.
+
+    Parameters
+    ----------
+    d_head : float | None
+        Head change of the cycle, in m, None for a first cycle. Set in `pipeline.spinup.spinup`.
+    d_stage : float | None
+        Stage change of the cycle, in m, None when it cannot be told. Set in
+        `pipeline.spinup.spinup`.
+    tol_head : float
+        Tolerance on the head change, in m, from `[run.spinup]`.
+    tol_stage : float
+        Tolerance on the stage change, in m, from `[run.spinup]`.
+
+    Returns
+    -------
+    bool
+        True when both changes are strictly below their tolerances.
     """
     if d_head is None or d_stage is None:
         return False
@@ -79,7 +139,25 @@ def cycle_converged(
 
 
 def spinup(project: ProjectBase, call: Call | None = None) -> SpinupResult:
-    """Play the cycles of `[run.spinup]`. Each one is a run, `spinup_0`, `spinup_1`..."""
+    """Play the cycles of `[run.spinup]`. Each one is a run, `spinup_0`, `spinup_1`...
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project whose run is repeated.
+    call : Call | None, optional
+        Bounds of the runs, completed by the project.
+
+    Returns
+    -------
+    SpinupResult
+        Cycles of the loop and whether the last one settled.
+
+    Raises
+    ------
+    ConfigError
+        When the first period is steady, or a bound of [run.spinup] has no dated run or is no date.
+    """
     settings = project.run.spinup or SpinupOptions()
     # a steady period forgets the head it starts from, so every cycle would repeat the first
     if project.run.regime == "steady" or project.run.first_period == "steady":

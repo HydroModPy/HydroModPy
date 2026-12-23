@@ -46,10 +46,21 @@ from hydromodpy.units import to_si
 
 @dataclass(frozen=True)
 class Native:
-    """Recharge chronicle on its native steps: ``n + 1`` edges (datetime64[s]) and ``n`` rates (m/s).
+    """Recharge chronicle on its native steps.
+
+    ``n + 1`` edges (datetime64[s]) and ``n`` rates (m/s).
 
     `periods` is the recharge per period and cell built from the same record. A Model whose
     recharge differs from it has been changed, and the chronicle does not speak for it.
+
+    Parameters
+    ----------
+    edges : np.ndarray
+        Bounds of the native steps as datetime64[s], n + 1 values.
+    rates : np.ndarray
+        Rate of each step in m/s.
+    periods : np.ndarray | None, optional
+        Recharge per period and cell built from the same record, None until it is set.
     """
 
     edges: np.ndarray
@@ -59,7 +70,15 @@ class Native:
 
 @dataclass(frozen=True)
 class Rates:
-    """Per-period aquifer recharge ``(nper, n)`` in m/s and optional routed deficit (m/s)."""
+    """Per-period aquifer recharge ``(nper, n)`` in m/s and optional routed deficit (m/s).
+
+    Parameters
+    ----------
+    recharge : np.ndarray
+        Recharge of each period and cell in m/s, (nper, n), positive into the aquifer.
+    deficit : np.ndarray | None
+        Rate the water table gives up as evapotranspiration in m/s, (nper, n), None without any.
+    """
 
     recharge: np.ndarray
     deficit: np.ndarray | None
@@ -67,7 +86,19 @@ class Rates:
 
 @dataclass(frozen=True)
 class Evaporation:
-    """Groundwater evaporation: rate ``(nper, n)`` m/s, reference surface ``(n,)`` m, extinction depth m."""
+    """Groundwater evaporation demand.
+
+    Rate ``(nper, n)`` m/s, reference surface ``(n,)`` m, extinction depth m.
+
+    Parameters
+    ----------
+    rate : np.ndarray
+        Demand of each period and cell in m/s, (nper, n).
+    surface : np.ndarray
+        Elevation in m from which the full rate leaves, (n,).
+    depth : float
+        Depth under `surface` in m at which the uptake is zero.
+    """
 
     rate: np.ndarray
     surface: np.ndarray
@@ -81,6 +112,27 @@ def steady_rows(rows, steady, durations, steady_rate, sign: float | None = None)
     """`rows` `(nper,)` or `(nper, n)` with the steady periods filled by `steady_rate`.
 
     `sign` picks the part of a written rate a split row holds: 1 the recharge, -1 the deficit.
+
+    Parameters
+    ----------
+    rows : np.ndarray
+        Rates of each period, (nper,) or (nper, n). Set in `model.recharge.etp_rates` or
+        `model.recharge.recharge_rates`.
+    steady : np.ndarray
+        One flag per period, True for a steady period. From `TimeAxis.steady`.
+    durations : np.ndarray
+        Length of each period, the weights of the mean. From `time.lengths`.
+    steady_rate : str | float
+        "mean", "first" or a rate in m/s. From `EtpOptions.steady_rate` or
+        `RechargeOptions.steady_rate`.
+    sign : float | None, optional
+        Part of a written rate the rows hold, 1 for recharge and -1 for deficit, None to take the
+        rate as it is.
+
+    Returns
+    -------
+    np.ndarray
+        Copy of `rows` with the steady periods filled.
     """
     out = np.array(rows, dtype=float)
     steady = np.asarray(steady, dtype=bool)
@@ -107,6 +159,32 @@ def own_rates(
     """Rate of each period in m/s, `(nper,)` or `(nper, n)`, before the steady rule.
 
     The rates on the cells come first, then the station records, then the written series.
+
+    Parameters
+    ----------
+    series : Series | None
+        Rate written in the options, None when none is written. From `EtpOptions.rate` or set in
+        `model.recharge.recharge_rates`.
+    time : TimeAxis
+        Periods of the run. From `Given.time`.
+    record : object
+        Station record or records of `[data]`, None without any. From
+        `model.model._records_or_cells`.
+    cells : np.ndarray | None
+        Rates in m/s on the cells for each period, None without any. From
+        `model.model._records_or_cells` or set in `model.model.climate_on_the_aquifer`.
+    folder : Path
+        Folder where the relative paths of a written series start. From `Given.folder`.
+    policy : str
+        What to do with a period a record does not cover, `outside_record` of `[run]`. From
+        `Given.policy`.
+    label : str
+        Name of the rate in refusals.
+
+    Returns
+    -------
+    np.ndarray
+        Rate of each period in m/s, (nper,) or (nper, n), zeros when nothing gives a rate.
     """
     if cells is not None:
         return np.asarray(cells, dtype=float)
@@ -131,7 +209,46 @@ def recharge_rates(
     policy: str = "refuse",
     limits: WeatherLimits = WeatherLimits(),
 ) -> Rates:
-    """Recharge `(nper, n)` and deficit in m/s; the cells of `no_recharge` receive nothing."""
+    """Recharge `(nper, n)` and deficit in m/s; the cells of `no_recharge` receive nothing.
+
+    Parameters
+    ----------
+    options : RechargeOptions
+        `recharge` of `[model]`. Set in `model.model.climate_on_the_aquifer`.
+    time : TimeAxis
+        Periods of the run. From `Given.time`.
+    n : int
+        Number of cells of the mesh. From `Grid.n_cells`.
+    record : object, optional
+        Station record or records of `[data.recharge]`, None without any. From
+        `model.model._records_or_cells`.
+    cells : np.ndarray | None, optional
+        Recharge on the cells in m/s, from grids or the soil balance, None without any. Set in
+        `model.model.climate_on_the_aquifer`.
+    no_recharge : np.ndarray | None, optional
+        True on the cells that receive no recharge, such as the lake cells, (n,). From
+        `LakesOnMesh.on_lake`.
+    folder : Path, optional
+        Folder where the relative paths of a written series start. From `Given.folder`.
+    policy : str, optional
+        What to do with a period a record does not cover, `outside_record` of `[run]`. From
+        `Given.policy`.
+    limits : WeatherLimits, optional
+        Bounds on the weather, whose `max_rain` is in mm/day. From `Given.options`.
+
+    Returns
+    -------
+    Rates
+        Recharge and deficit on the cells.
+
+    Raises
+    ------
+    ConfigError
+        When only a steady rate is written for a transient run (E101), or a rate is negative and
+        `negative` refuses it (E101).
+    DataError
+        When a record exceeds the largest daily rain or a rate is not finite (E209).
+    """
     stations = _records(record)
     if stations:
         peak = max(float(np.max(np.abs(r.values))) for r in stations)
@@ -181,7 +298,32 @@ def etp_rates(
     folder: Path = Path("."),
     policy: str = "refuse",
 ) -> np.ndarray:
-    """Potential rate `(nper, n)` in m/s, never negative, steady periods filled."""
+    """Potential rate `(nper, n)` in m/s, never negative, steady periods filled.
+
+    Parameters
+    ----------
+    options : EtpOptions
+        Options of `[model.evapotranspiration]`. From `Given.options`.
+    time : TimeAxis
+        Periods of the run. From `Given.time`.
+    n : int
+        Number of cells of the mesh. From `Grid.n_cells`.
+    record : object, optional
+        Station record or records of `[data.pet]`, None without any. From
+        `model.model._records_or_cells`.
+    cells : np.ndarray | None, optional
+        Potential rate on the cells in m/s, None without any. From `model.model._records_or_cells`.
+    folder : Path, optional
+        Folder where the relative paths of a written series start. From `Given.folder`.
+    policy : str, optional
+        What to do with a period a record does not cover, `outside_record` of `[run]`. From
+        `Given.policy`.
+
+    Returns
+    -------
+    np.ndarray
+        Potential rate in m/s, (nper, n), negative values set to 0.
+    """
     label = "model.evapotranspiration.rate"
     own = np.maximum(own_rates(options.rate, time, record, cells, folder, policy, label), 0.0)
     return _spread(steady_rows(own, time.steady, lengths(time), options.steady_rate), n)
@@ -191,7 +333,21 @@ def etp_rates(
 
 
 def evaporation_surface(column: Column, keep: np.ndarray) -> np.ndarray:
-    """Top (m) of the highest active layer where `keep` holds, else the top of the column."""
+    """Top (m) of the highest active layer where `keep` holds, else the top of the column.
+
+    Parameters
+    ----------
+    column : Column
+        Layers of the mesh. Set in `model.model.build`.
+    keep : np.ndarray
+        True on the cells that read the top of their highest active layer, (n,). Set in
+        `model.recharge.etp_evaporation` or `model.recharge.soil_evaporation`.
+
+    Returns
+    -------
+    np.ndarray
+        Elevation of each cell in m, (n,).
+    """
     layer = top_active_layer(column.idomain)
     tops = np.vstack([column.top[None, :], column.botm[:-1]])
     cell_top = np.where(layer < 0, np.nan, tops[np.maximum(layer, 0), np.arange(layer.size)])
@@ -208,6 +364,24 @@ def soil_evaporation(
     """The demand a soil left unmet, taken from the drain level less `surface_offset`.
 
     A drain with a band of depth `d` sits at `top - d / 2`. `skip` marks open water.
+
+    Parameters
+    ----------
+    unmet : np.ndarray
+        Demand the soil left unmet in m/s, (nper, n). Set in `model.model.climate_on_the_aquifer`.
+    column : Column
+        Layers of the mesh. Set in `model.model.build`.
+    skip : np.ndarray
+        True on open water cells, (n,). Set in `model.model.climate_on_the_aquifer`.
+    options : EtpOptions
+        `[model.evapotranspiration]`, or its defaults. Set in `model.model.climate_on_the_aquifer`.
+    band_depth : float, optional
+        Depth of the drain band in m, from `band_depth` of the drain.
+
+    Returns
+    -------
+    Evaporation
+        Uptake from the level of the drains less `surface_offset`.
     """
     skip = np.asarray(skip, dtype=bool)
     offset, depth = options.extraction("soil")
@@ -228,6 +402,25 @@ def etp_evaporation(
 
     Without a potential rate the deficit alone leaves from the top of each cell. `options` is
     None without `[model.evapotranspiration]`, which reads as a table that writes nothing.
+
+    Parameters
+    ----------
+    etp : np.ndarray | None
+        Potential rate in m/s, (nper, n), None without one. Set in
+        `model.model.climate_on_the_aquifer`.
+    deficit : np.ndarray | None
+        Recharge deficit in m/s, (nper, n), None without one. From `Rates.deficit`.
+    column : Column
+        Layers of the mesh. Set in `model.model.build`.
+    options : EtpOptions | None
+        `[model.evapotranspiration]`, None when the table is not written. From `Given.options`.
+    skip : np.ndarray
+        True on open water cells, (n,). Set in `model.model.climate_on_the_aquifer`.
+
+    Returns
+    -------
+    Evaporation | None
+        One uptake from both rates, None when there is none.
     """
     options = options or EtpOptions()
     skip = np.asarray(skip, dtype=bool)
@@ -250,7 +443,21 @@ def etp_evaporation(
 
 
 def native_rates(record, time: TimeAxis) -> Native | None:
-    """Clip a station record to the run window on its native timestamps, returning SI m/s."""
+    """Clip a station record to the run window on its native timestamps, returning SI m/s.
+
+    Parameters
+    ----------
+    record : object
+        Station record or records of `[data.recharge]`, None without any. From
+        `model.model._records_or_cells`.
+    time : TimeAxis
+        Periods of the run, whose window clips the record. From `Given.time`.
+
+    Returns
+    -------
+    Native | None
+        Chronicle on the native steps in m/s, None without a record in the window.
+    """
     stations = _records(record)
     if not stations:
         return None
@@ -272,7 +479,28 @@ def native_rates(record, time: TimeAxis) -> Native | None:
 def native_pieces(
     edges, values, period_lengths, start
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Split native steps at stress-period boundaries, returning ``(rates, durations_s, period_idx)``."""
+    """Split native steps at stress-period boundaries.
+
+    Parameters
+    ----------
+    edges : np.ndarray
+        Bounds of the native steps as dates, n + 1 values, from `Native.edges`.
+    values : np.ndarray
+        Rate of each step in m/s, from `Native.rates`.
+    period_lengths : np.ndarray
+        Length of each stress period in s, empty to keep the steps uncut. From `time.lengths`.
+    start : np.datetime64
+        Date where the first period starts. From `TimeAxis.start`.
+
+    Returns
+    -------
+    rates : np.ndarray
+        Rate of each piece in m/s.
+    durations_s : np.ndarray
+        Length of each piece in s.
+    period_idx : np.ndarray
+        Stress period of each piece, int64.
+    """
     edges = np.asarray(edges, dtype="datetime64[s]")
     values = np.asarray(values, dtype=float)
     if not len(period_lengths):
@@ -293,10 +521,36 @@ def native_pieces(
 
 
 def _records(record) -> tuple:
+    """Return the station records as a tuple.
+
+    Parameters
+    ----------
+    record : object
+        One record, a sequence of records or None. From `model.model._records_or_cells`.
+
+    Returns
+    -------
+    tuple
+        Records, empty for None.
+    """
     return () if record is None else (record,) if hasattr(record, "stamps") else tuple(record)
 
 
 def _spread(rows: np.ndarray, n: int) -> np.ndarray:
+    """Repeat a rate over the cells.
+
+    Parameters
+    ----------
+    rows : np.ndarray
+        Rates of each period, (nper,) or (nper, n). From `model.recharge.steady_rows`.
+    n : int
+        Number of cells of the mesh. From `Grid.n_cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Rates, (nper, n), unchanged when already 2D.
+    """
     return np.repeat(rows[:, None], n, axis=1) if rows.ndim == 1 else rows
 
 

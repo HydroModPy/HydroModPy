@@ -27,7 +27,18 @@ _SUPERSCRIPT = str.maketrans({"²": "2", "³": "3"})
 
 
 def _spelling(unit: str) -> str:
-    """Return the table key a unit text reads as."""
+    """Return the table key a unit text reads as.
+
+    Parameters
+    ----------
+    unit : str
+        Unit text, such as "m^2/s".
+
+    Returns
+    -------
+    str
+        Lower-case text without spaces, `^`, `*` and `.`.
+    """
     text = unit.strip().lower().translate(_SUPERSCRIPT)
     for dropped in (" ", "\t", "^", "*", "."):
         text = text.replace(dropped, "")
@@ -35,11 +46,39 @@ def _spelling(unit: str) -> str:
 
 
 def _kind_units(kind: str) -> str:
+    """List the accepted unit texts of a kind.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of quantity, such as `length`.
+
+    Returns
+    -------
+    str
+        Sorted units separated by commas.
+    """
     return ", ".join(sorted(text for text, (k, _) in UNITS.items() if k == kind))
 
 
 def kind_of(unit: str) -> str:
-    """Return the kind a unit text measures, or refuse an unknown unit."""
+    """Return the kind a unit text measures, or refuse an unknown unit.
+
+    Parameters
+    ----------
+    unit : str
+        Unit text.
+
+    Returns
+    -------
+    str
+        Kind of quantity it measures.
+
+    Raises
+    ------
+    ValueError
+        When the unit is unknown.
+    """
     row = UNITS.get(_spelling(unit))
     if row is None:
         kinds = ", ".join(sorted({k for k, _ in UNITS.values()}))
@@ -54,6 +93,25 @@ def to_si(
 
     A bare number (``unit`` None or empty) is already SI. A ``kind`` makes the call refuse
     a unit that measures something else, and the error lists the units that kind accepts.
+
+    Parameters
+    ----------
+    value : float | np.ndarray
+        Number or array written in `unit`.
+    unit : str | None
+        Unit text, None or empty when the value is already SI.
+    kind : str | None, optional
+        Kind the unit must measure, None to accept any.
+
+    Returns
+    -------
+    float | np.ndarray
+        The value in the SI unit of its kind.
+
+    Raises
+    ------
+    ValueError
+        When the value is not a quantity, or the unit or the kind is unknown or they do not match.
     """
     if isinstance(value, bool | list | dict):
         raise ValueError(f"{value!r} is not a quantity, write one number or one text with its unit")
@@ -75,7 +133,25 @@ def to_si(
 
 
 def parse(text: str) -> tuple[float, str]:
-    """Split ``"0.8 mm/day"`` into ``(0.8, "mm/day")``. A bare number gives an empty unit."""
+    """Split ``"0.8 mm/day"`` into ``(0.8, "mm/day")``. A bare number gives an empty unit.
+
+    Parameters
+    ----------
+    text : str
+        Number with an optional unit, such as "0.8 mm/day".
+
+    Returns
+    -------
+    number : float
+        The number.
+    unit : str
+        The unit text, empty for a bare number.
+
+    Raises
+    ------
+    ValueError
+        When the text is not of this form.
+    """
     match = _NUMBER.match(text) if isinstance(text, str) else None
     if match is None:
         raise ValueError(f"{text!r} is not a number with an optional unit, like '0.8 mm/day'")
@@ -83,7 +159,20 @@ def parse(text: str) -> tuple[float, str]:
 
 
 def read_si(value: float | str, kind: str) -> float:
-    """Return a number or a ``"<number> <unit>"`` text as SI of ``kind``."""
+    """Return a number or a ``"<number> <unit>"`` text as SI of ``kind``.
+
+    Parameters
+    ----------
+    value : float | str
+        Number in SI, or text with its unit.
+    kind : str
+        Kind of quantity expected, such as `length`.
+
+    Returns
+    -------
+    float
+        Value in the SI unit of the kind.
+    """
     if isinstance(value, str):
         number, unit = parse(value)
         return float(to_si(number, unit, kind))
@@ -91,7 +180,18 @@ def read_si(value: float | str, kind: str) -> float:
 
 
 def as_length(value: float | str) -> float:
-    """A length in metres from a number or a text such as "50 m" or "0.05 km"."""
+    """A length in metres from a number or a text such as "50 m" or "0.05 km".
+
+    Parameters
+    ----------
+    value : float | str
+        Number in m, or text with a length unit.
+
+    Returns
+    -------
+    float
+        Length in m.
+    """
     return read_si(value, "length")
 
 
@@ -103,6 +203,21 @@ def as_rate(value: float | str) -> float:
     """A rate of water per area in m/s from a text such as "0.8 mm/day". A bare number is refused.
 
     Nobody thinks of rain or recharge in m/s, so a bare 0.8 is always meant in another unit.
+
+    Parameters
+    ----------
+    value : float | str
+        Text with its unit, such as "0.8 mm/day", or 0.
+
+    Returns
+    -------
+    float
+        Rate in m/s.
+
+    Raises
+    ------
+    ValueError
+        When a number other than 0 has no unit.
     """
     number, unit = parse(value) if isinstance(value, str) else (value, "")
     if number != 0 and not unit:
@@ -115,7 +230,18 @@ Rate = Annotated[float, BeforeValidator(as_rate, json_schema_input_type=float | 
 
 
 def as_days(value: float | str) -> float:
-    """A duration in days from a number of days or a text such as "6 months" or "100 years"."""
+    """A duration in days from a number of days or a text such as "6 months" or "100 years".
+
+    Parameters
+    ----------
+    value : float | str
+        Number of days, or text with a time unit.
+
+    Returns
+    -------
+    float
+        Duration in days.
+    """
     number, unit = parse(value) if isinstance(value, str) else (float(value), "")
     return float(to_si(number, unit, "time")) / _DAY if unit.strip() else number
 

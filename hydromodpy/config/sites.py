@@ -19,7 +19,23 @@ from hydromodpy.scoring import METRICS
 
 
 def as_bytes(value: Any) -> Any:
-    """A memory in bytes, from a number or a text with its unit."""
+    """A memory in bytes, from a number or a text with its unit.
+
+    Parameters
+    ----------
+    value : Any
+        Memory as a number of bytes, or a text with its unit such as "8 GB".
+
+    Returns
+    -------
+    Any
+        Bytes as a float for a text, with 1 KB = 1024 B. Any other value is returned unchanged.
+
+    Raises
+    ------
+    ValueError
+        When the text is no memory.
+    """
     if not isinstance(value, str):
         return value
     match = re.fullmatch(r"\s*([0-9.]+)\s*([KMGT]?)B\s*", value, re.IGNORECASE)

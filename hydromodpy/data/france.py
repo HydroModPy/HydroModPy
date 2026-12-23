@@ -41,14 +41,42 @@ _REGION_ALIASES = {"reunion": "04"}
 
 
 def region_key(value: str) -> str:
-    """A region label as a lower case ASCII key, words joined by one dash."""
+    """A region label as a lower case ASCII key, words joined by one dash.
+
+    Parameters
+    ----------
+    value : str
+        Name of a region. Set in `data.france.region_code`.
+
+    Returns
+    -------
+    str
+        The key.
+    """
     ascii_text = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
     text = "".join(c.lower() if c.isalnum() else "-" for c in ascii_text.replace("'", " "))
     return "-".join(part for part in text.split("-") if part)
 
 
 def region_code(region: str) -> str:
-    """The INSEE code of a region label or code."""
+    """The INSEE code of a region label or code.
+
+    Parameters
+    ----------
+    region : str
+        Name or INSEE code of a region. Set in `data.france.departments_in_regions` or
+        `data.france.validate_regions`.
+
+    Returns
+    -------
+    str
+        Two-digit INSEE code.
+
+    Raises
+    ------
+    ConfigError
+        When the region is unknown.
+    """
     text = str(region).strip()
     keys = {region_key(label): code for code, label in REGIONS.items()} | _REGION_ALIASES
     code = text.zfill(2) if text.isdigit() else keys.get(region_key(text))
@@ -61,13 +89,35 @@ def region_code(region: str) -> str:
 
 
 def validate_regions(regions: Iterable[str]) -> list[str]:
-    """The canonical labels of the regions, each once, in the order given."""
+    """The canonical labels of the regions, each once, in the order given.
+
+    Parameters
+    ----------
+    regions : Iterable[str]
+        Names or codes of regions.
+
+    Returns
+    -------
+    list[str]
+        Canonical labels.
+    """
     codes = dict.fromkeys(region_code(r) for r in regions)
     return [REGIONS[code] for code in codes]
 
 
 def department_code(code: str) -> str:
-    """A department code on three characters: `35` gives `035`, `2A` gives `02A`."""
+    """A department code on three characters: `35` gives `035`, `2A` gives `02A`.
+
+    Parameters
+    ----------
+    code : str
+        Code of a department.
+
+    Returns
+    -------
+    str
+        The code on three characters.
+    """
     text = str(code).strip().upper()
     if text in ("2A", "2B"):
         return f"0{text}"
@@ -75,6 +125,13 @@ def department_code(code: str) -> str:
 
 
 def _departments():
+    """Read the departments of the bundled file.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        One row per department, in EPSG:2154.
+    """
     import geopandas as gpd
 
     departments = gpd.read_file(str(BUNDLED_GPKG))
@@ -84,6 +141,23 @@ def _departments():
 
 
 def _code_column(frame) -> str:
+    """Find the column of the department codes.
+
+    Parameters
+    ----------
+    frame : geopandas.GeoDataFrame
+        Department table, from `data.france._departments`.
+
+    Returns
+    -------
+    str
+        Name of the column.
+
+    Raises
+    ------
+    DataError
+        When no known code column is found.
+    """
     for name in ("code_insee", "code", "code_dept", "CODE_DEPT", "INSEE_DEP"):
         if name in frame.columns:
             return name
@@ -94,12 +168,38 @@ def _code_column(frame) -> str:
 
 
 def _hit_codes(frame, mask) -> list[str]:
+    """List the codes of the selected departments.
+
+    Parameters
+    ----------
+    frame : geopandas.GeoDataFrame
+        Department table, from `data.france._departments`.
+    mask : pandas.Series of bool
+        Rows to keep. Set in `data.france.departments_in_bbox` or
+        `data.france.departments_in_regions`.
+
+    Returns
+    -------
+    list[str]
+        Sorted three-character codes, each once.
+    """
     hit = frame.loc[mask]
     return sorted({department_code(str(c).strip()) for c in hit[_code_column(hit)]})
 
 
 def departments_in_bbox(bbox: tuple[float, float, float, float]) -> list[str]:
-    """Sorted three character codes of the departments that touch a box in EPSG:2154."""
+    """Sorted three character codes of the departments that touch a box in EPSG:2154.
+
+    Parameters
+    ----------
+    bbox : tuple[float, float, float, float]
+        Box (xmin, ymin, xmax, ymax) in EPSG:2154, in m.
+
+    Returns
+    -------
+    list[str]
+        Codes of the departments.
+    """
     from shapely.geometry import box
 
     frame = _departments()
@@ -108,7 +208,23 @@ def departments_in_bbox(bbox: tuple[float, float, float, float]) -> list[str]:
 
 
 def departments_in_regions(regions: Sequence[str]) -> list[str]:
-    """Sorted three character codes of the departments of the regions."""
+    """Sorted three character codes of the departments of the regions.
+
+    Parameters
+    ----------
+    regions : Sequence[str]
+        Names or codes of regions. From `DemBdAlti.regions`.
+
+    Returns
+    -------
+    list[str]
+        Codes of the departments.
+
+    Raises
+    ------
+    DataError
+        When the file has no region column or no department matches.
+    """
     codes = {region_code(r) for r in regions}
     frame = _departments()
     if "code_insee_de_la_region" not in frame.columns:
@@ -123,7 +239,23 @@ def departments_in_regions(regions: Sequence[str]) -> list[str]:
 
 
 def department_geometry(departments: Sequence[str]):
-    """The union of the departments, as one shapely geometry in EPSG:2154."""
+    """The union of the departments, as one shapely geometry in EPSG:2154.
+
+    Parameters
+    ----------
+    departments : Sequence[str]
+        Codes of departments. From `data.france.departments_in_bbox`.
+
+    Returns
+    -------
+    shapely geometry
+        Union of the departments.
+
+    Raises
+    ------
+    DataError
+        When no department matches.
+    """
     wanted = {department_code(d) for d in departments}
     frame = _departments()
     codes = frame[_code_column(frame)].astype(str).map(department_code)
@@ -137,7 +269,31 @@ def department_geometry(departments: Sequence[str]):
 
 
 def bbox_2154(bbox: Sequence[float], crs: str | None = None) -> tuple[float, float, float, float]:
-    """A box in `crs` as a box in EPSG:2154 (the envelope of its edges). No `crs` is EPSG:2154."""
+    """A box in `crs` as a box in EPSG:2154 (the envelope of its edges). No `crs` is EPSG:2154.
+
+    Parameters
+    ----------
+    bbox : Sequence[float]
+        Box (xmin, ymin, xmax, ymax) in `crs`.
+    crs : str | None, optional
+        CRS of the box, None for EPSG:2154.
+
+    Returns
+    -------
+    xmin : float
+        West edge in EPSG:2154, in m.
+    ymin : float
+        South edge, in m.
+    xmax : float
+        East edge, in m.
+    ymax : float
+        North edge, in m.
+
+    Raises
+    ------
+    DataError
+        When the box has no image in EPSG:2154.
+    """
     box = tuple(float(v) for v in bbox)
     if crs is None:
         return box

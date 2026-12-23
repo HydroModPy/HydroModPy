@@ -48,7 +48,29 @@ class CmaEsOptions(Options):
 
 
 def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget: int) -> Proposals:
-    """Covariance matrix adaptation: one yield per generation, told the whole generation back."""
+    """Covariance matrix adaptation: one yield per generation, told the whole generation back.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : CmaEsOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator of one generation at a time that returns an `Answer`.
+
+    Raises
+    ------
+    CalibrationError
+        When the cma package is missing or `budget` is below one generation.
+    """
     try:
         import cma
     except ModuleNotFoundError as exc:
@@ -66,6 +88,19 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
     x0 = space.to_unit(space.start())
 
     def make_strategy(start: np.ndarray) -> cma.CMAEvolutionStrategy:
+        """Build a CMA-ES strategy that starts at a point.
+
+        Parameters
+        ----------
+        start : np.ndarray
+            Start point in the unit cube of the bounds, (size,). From `Space.to_unit` or set in
+            `calibration.methods.populations.cma_es`.
+
+        Returns
+        -------
+        cma.CMAEvolutionStrategy
+            The strategy.
+        """
         return cma.CMAEvolutionStrategy(
             list(start),
             options.sigma0,
@@ -179,7 +214,24 @@ class DeOptions(Options):
 
 
 def scipy_de(space: Space, options: DeOptions, rng: np.random.Generator, budget: int) -> Proposals:
-    """Differential evolution: one yield per generation of trial vectors, best1bin."""
+    """Differential evolution: one yield per generation of trial vectors, best1bin.
+
+    Parameters
+    ----------
+    space : Space
+        Parameters of the search.
+    options : DeOptions
+        Options of the method.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    budget : int
+        Number of trials the method may ask for.
+
+    Yields
+    ------
+    Proposals
+        Generator of one generation at a time that returns an `Answer`.
+    """
     from scipy.stats import qmc
 
     size = space.size
@@ -213,7 +265,25 @@ def scipy_de(space: Space, options: DeOptions, rng: np.random.Generator, budget:
 def _mutants(
     unit: np.ndarray, cost: np.ndarray, rng: np.random.Generator, options: DeOptions
 ) -> np.ndarray:
-    """One trial vector per member: the best one, moved by the difference of two others."""
+    """One trial vector per member: the best one, moved by the difference of two others.
+
+    Parameters
+    ----------
+    unit : np.ndarray
+        Members of the population in the unit cube of the bounds, (pop, size). Set in
+        `calibration.methods.populations.scipy_de`.
+    cost : np.ndarray
+        Cost of each member, (pop,). Set in `calibration.methods.populations.scipy_de`.
+    rng : np.random.Generator
+        Random generator, the source of every draw.
+    options : DeOptions
+        Options of the method.
+
+    Returns
+    -------
+    np.ndarray
+        Trial vectors, (pop, size), in the unit cube.
+    """
     pop, size = unit.shape
     best, scale = unit[int(np.argmin(cost))], rng.uniform(*options.mutation)
     crosses = rng.random((pop, size)) < options.recombination

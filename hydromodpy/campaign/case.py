@@ -54,7 +54,19 @@ TWIN_S = 1.0
 
 @dataclass(frozen=True)
 class CaseFunction:
-    """A function `case(site, call)` of a script, by its address: the process of a case loads it."""
+    """A function `case(site, call)` of a script, by its address: the process of a case loads it.
+
+    Parameters
+    ----------
+    file : str
+        Path of the script or module that defines the function.
+    module : str
+        Name of its module, `__main__` for a script.
+    name : str
+        Qualified name of the function.
+    source : str
+        Source text of the function, part of the digest of a case.
+    """
 
     file: str
     module: str
@@ -63,6 +75,23 @@ class CaseFunction:
 
     @classmethod
     def of(cls, function: Callable) -> CaseFunction:
+        """Take the address of a case function.
+
+        Parameters
+        ----------
+        function : Callable
+            Function `case(site, call)` written at the top of a script or a module.
+
+        Returns
+        -------
+        CaseFunction
+            Address of the function.
+
+        Raises
+        ------
+        ConfigError
+            When the function is written inside another one.
+        """
         name = function.__qualname__
         if "<" in name:
             raise ConfigError(
@@ -82,7 +111,13 @@ class CaseFunction:
         return str(Path(self.file).parents[depth])
 
     def load(self) -> Callable:
-        """The function, from its script or its module."""
+        """The function, from its script or its module.
+
+        Returns
+        -------
+        Callable
+            The function `case(site, call)`.
+        """
         if self.module == "__main__":
             return runpy.run_path(self.file, run_name="__campaign__")[self.name]
         return getattr(importlib.import_module(self.module), self.name)
@@ -90,7 +125,17 @@ class CaseFunction:
 
 @dataclass(frozen=True)
 class Case:
-    """What is played on every site: the tables of a project, or a function."""
+    """What is played on every site: the tables of a project, or a function.
+
+    Parameters
+    ----------
+    label : str | None
+        Name of the case, None when it is the only one, so the run is named after the site.
+    project : Document | None, optional
+        Tables of a project, None for a function case.
+    function : CaseFunction | None, optional
+        Case function, None for a project case.
+    """
 
     label: str | None  # None when it is the only case: the run is named after the site
     project: Document | None = None
@@ -99,7 +144,33 @@ class Case:
 
 @dataclass(frozen=True)
 class Job:
-    """One case on one site, which a process takes whole."""
+    """One case on one site, which a process takes whole.
+
+    Parameters
+    ----------
+    name : str
+        Name of the run, `<site>` or `<site>-<case>`.
+    label : str | None
+        Name of the case, None when it is the only one.
+    row : dict[str, Any]
+        Row of the sites table.
+    values : dict[str, Any]
+        Dotted keys the row sets, plus `run.name` and `site.name`.
+    case : Case
+        Case to play.
+    digest : str
+        Digest of what the case depends on, from `campaign.case.digest_of`.
+    record : Path
+        File of the record, `.hmp/campaign/<campaign>/<name>.json`.
+    root : Path
+        Project folder of the call.
+    data_root : Path
+        Folder of the input data.
+    bounds : Bounds, optional
+        Bounds of the call.
+    lock : Path | None, optional
+        Lockfile a frozen campaign reads its data from.
+    """
 
     name: str  # of the run: <site> or <site>-<case>
     label: str | None
@@ -115,7 +186,18 @@ class Job:
 
 
 def plain(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A row of the sites table as JSON values, a geometry as WKB."""
+    """A row of the sites table as JSON values, a geometry as WKB.
+
+    Parameters
+    ----------
+    row : Mapping[str, Any]
+        Row of the sites table, or values it sets. Set in `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    dict[str, Any]
+        The same keys with values JSON can hold.
+    """
     from shapely import to_wkb
 
     return {
@@ -129,7 +211,21 @@ def plain(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def stamps_of(options: Any, root: Path) -> list[list]:
-    """The files the options name, by path, size and date: a changed file is another digest."""
+    """The files the options name, by path, size and date: a changed file is another digest.
+
+    Parameters
+    ----------
+    options : Any
+        Options of a project, or a list of paths, that name files. From `config.load.project_of` or
+        set in `campaign.run._files_of`.
+    root : Path
+        Folder the file names are read from.
+
+    Returns
+    -------
+    list[list]
+        [path, size in bytes, modification time in ns] of each file.
+    """
     rows = []
     for path in files_named(options, root):
         stat = path.stat()
@@ -141,6 +237,23 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
     """The digest of what a case on a site depends on, `stamps` being the files its project names.
 
     A covariate of the table changes nothing for a project. A function may read the whole row.
+
+    Parameters
+    ----------
+    case : Case
+        Case to play. Set in `campaign.run._jobs_of`.
+    stamps : list
+        Stamps of the files the case reads, from `campaign.case.stamps_of`.
+    row : Mapping[str, Any]
+        Row of the sites table, part of the digest for a function case only. Set in
+        `campaign.run._jobs_of`.
+    values : Mapping[str, Any]
+        Dotted keys the row sets, plus `run.name` and `site.name`. Set in `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    str
+        SHA-256 digest.
     """
     return sha256_value(
         {
@@ -160,7 +273,30 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
 def _run_of(
     job: Job, call: Call, undelivered: list[Exception]
 ) -> tuple[Run | None, FiguresOptions]:
-    """Play the project of a job, or call its function. Give the figures that are left to draw."""
+    """Play the project of a job, or call its function. Give the figures that are left to draw.
+
+    Parameters
+    ----------
+    job : Job
+        Job to play, from `campaign.run._jobs_of`.
+    call : Call
+        Call of the case. Set in `campaign.case.play`.
+    undelivered : list[Exception]
+        List the run fills with errors to raise once the figures are drawn. Set in
+        `campaign.case.play`.
+
+    Returns
+    -------
+    run : Run | None
+        Run of the case, None when the function returns None.
+    figures : FiguresOptions
+        Figures that are left to draw.
+
+    Raises
+    ------
+    ConfigError
+        When the case function returns something else than a Run, a Project or None.
+    """
     from hydromodpy.pipeline.run import run
 
     if job.case.function is None:
@@ -192,6 +328,16 @@ def _scores_of(run: Run) -> dict[str, float]:
     """`<variable>_<metric>` -> value, after the station when there are several.
 
     A score on the check period of a calibration ends in `_check`.
+
+    Parameters
+    ----------
+    run : Run
+        Run of the case. From `campaign.case._run_of`.
+
+    Returns
+    -------
+    dict[str, float]
+        Value of each score by its key.
     """
     if "metrics" not in run.tables():
         return {}
@@ -215,6 +361,23 @@ def window_scores(run: Run, windows: Sequence[WindowOptions]) -> dict[str, float
 
     The station comes first when the run has several. A cell stays empty when a record has no
     value in the window. A window with no day in the run is refused.
+
+    Parameters
+    ----------
+    run : Run
+        Sealed run to score. From `runs.run.open`.
+    windows : Sequence[WindowOptions]
+        Windows of days, from `[[sites.windows]]`.
+
+    Returns
+    -------
+    dict[str, float]
+        Score by key, empty when the run has no records.
+
+    Raises
+    ------
+    ConfigError
+        When the run has no dates, or a window has no day in it.
     """
     outputs = outputs_of_run(run)
     if outputs.ends is None:
@@ -270,6 +433,16 @@ def _parameters_of(run: Run) -> dict[str, float]:
     """`model.<name>` -> value, so the result table is the sites table of the next campaign.
 
     A parameter with several zones has no such key, it gives `<name>_<zone>` columns.
+
+    Parameters
+    ----------
+    run : Run
+        Run of the case. From `campaign.case._run_of`.
+
+    Returns
+    -------
+    dict[str, float]
+        Parameter values by column name.
     """
     if "parameters" not in run.tables():
         return {}
@@ -286,7 +459,18 @@ def _parameters_of(run: Run) -> dict[str, float]:
 
 
 def _peak_of(run: Run) -> float | None:
-    """The largest memory the process of the run took, in MB."""
+    """The largest memory the process of the run took, in MB.
+
+    Parameters
+    ----------
+    run : Run
+        Run of the case. From `campaign.case._run_of`.
+
+    Returns
+    -------
+    float | None
+        The `max_rss_mb` of its profile, None for a run without a profile.
+    """
     try:
         return run.profile().attrs.get("max_rss_mb")
     except NotFoundError:  # a run made by a function without a clock
@@ -294,7 +478,19 @@ def _peak_of(run: Run) -> float | None:
 
 
 def _found_in(run: Run) -> dict[str, Any]:
-    """What the result table takes from a completed run."""
+    """What the result table takes from a completed run.
+
+    Parameters
+    ----------
+    run : Run
+        Completed run. From `campaign.case._run_of`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Name, label, peak memory, scores, parameters, and the catchment as WKB with its area and
+        CRS.
+    """
     from shapely import to_wkb
 
     out: dict[str, Any] = {
@@ -313,7 +509,18 @@ def _found_in(run: Run) -> dict[str, Any]:
 
 
 def play(job: Job) -> dict:
-    """Play a job, write its record and return it. An error is a record, not an exception."""
+    """Play a job, write its record and return it. An error is a record, not an exception.
+
+    Parameters
+    ----------
+    job : Job
+        Job to play, from `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    dict
+        Record of the case, with its status, error and time in s.
+    """
     started = time.monotonic()
     job.record.unlink(missing_ok=True)  # a task killed now leaves no answer of a former one
     call = Call(job.root, job.data_root, bounds=job.bounds, lock=job.lock, clock=Clock())
@@ -345,7 +552,18 @@ def play(job: Job) -> dict:
 
 
 def record_of(job: Job) -> dict | None:
-    """The last record of a job, None when it never ended."""
+    """The last record of a job, None when it never ended.
+
+    Parameters
+    ----------
+    job : Job
+        Job whose record is read, from `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    dict | None
+        Record of the job, or None.
+    """
     if not job.record.is_file():
         return None
     record = json.loads(job.record.read_text(encoding="utf-8"))

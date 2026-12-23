@@ -43,7 +43,23 @@ BALANCE_QUANTITIES = ("rain_minus_etr", "gauged_discharge")
 
 
 def estimates_rows(run: Run) -> pd.DataFrame:
-    """The rows of the `recharge_estimates` report of `provenance.json`, as written."""
+    """The rows of the `recharge_estimates` report of `provenance.json`, as written.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `provenance.json` is read.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per method, year or month, with its quantity, value and unit.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no `recharge_estimates` report.
+    """
     reports = run.provenance().get("reports", {})
     if "recharge_estimates" not in reports or not reports["recharge_estimates"]["rows"]:
         raise DisplayError(
@@ -59,6 +75,21 @@ def recharge_estimates_table(run: Run) -> pd.DataFrame:
     Columns `method`, `station` (a piezometer for the water-table fluctuation, one row per
     piezometer), `quantity`, `mean`, `lowest` and `highest` of its yearly values and `years`,
     its count. The run itself is the method "run", last.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `recharge_estimates` report is read.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `method`, `station`, `quantity`, `mean`, `lowest`, `highest` (m/year) and `years`.
+
+    Raises
+    ------
+    DisplayError
+        When the run has no yearly estimate.
     """
     rows = estimates_rows(run)
     yearly = rows[rows["month"].isna() & rows["quantity"].isin(YEARLY_QUANTITIES)]
@@ -72,6 +103,18 @@ def recharge_estimates_table(run: Run) -> pd.DataFrame:
     slots = [s for s in slots if s[0] != RUN] + [s for s in slots if s[0] == RUN]
 
     def summary(group: pd.DataFrame) -> pd.Series:
+        """Summarize the yearly values of one method and station.
+
+        Parameters
+        ----------
+        group : pd.DataFrame
+            Yearly rows of one method and station, in mm/year.
+
+        Returns
+        -------
+        pd.Series
+            Quantity, mean, lowest and highest value in m/year, and number of years.
+        """
         values = group["value"].to_numpy(float) / MM
         return pd.Series(
             {
@@ -99,6 +142,21 @@ def recharge_signals_table(run: Run) -> pd.DataFrame:
     mean of that calendar month over the years, which is the regime the figure draws on top. The
     months are continuous from the first to the last of each method and quantity: a month without
     a row is a gap, with NaN values, for the lines and for the steps.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `recharge_estimates` report is read.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `date`, `method`, `quantity`, `value` and `mean_month` (m/month).
+
+    Raises
+    ------
+    DisplayError
+        When the run has no monthly estimate.
     """
     rows = estimates_rows(run)
     monthly = rows[rows["month"].notna() & rows["quantity"].isin(MONTHLY_QUANTITIES)]
@@ -139,6 +197,21 @@ def water_balance_loop_table(run: Run) -> pd.DataFrame:
 
     One row per month of the `water_balance` rows of the report, with `year`, `month`,
     `rain_minus_etr` and `gauged_discharge`, both over the catchment area.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `recharge_estimates` report is read.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `year`, `month`, `rain_minus_etr` and `gauged_discharge` (m/month).
+
+    Raises
+    ------
+    DisplayError
+        When the run has no month with both quantities of the water balance.
     """
     rows = estimates_rows(run)
     balance = rows[(rows["method"] == "water_balance") & rows["month"].notna()]
@@ -180,6 +253,20 @@ def recharge_estimates(
 
     One slot per method (per piezometer for the water-table fluctuation), the run last. A method
     that gives an effective rainfall rather than a recharge is marked as such.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose estimates are drawn.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Mean and range of the yearly recharge of each method.
     """
     table = recharge_estimates_table(run)
     fig, axes = theme.new_figure(width, 0.62, style=style)
@@ -219,6 +306,20 @@ def recharge_signals(
     their runoff when one value of it is not zero. The thin line of each method is its monthly
     series, the thick one the mean of each calendar month, its regime, and a month without a row
     is a gap in both. The run is dashed.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose estimates are drawn.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Panels of the monthly weather, recharge and runoff.
     """
     table = recharge_signals_table(run)
     methods = [m for m in dict.fromkeys(table["method"]) if m != INPUT and m != RUN] + (
@@ -287,6 +388,20 @@ def water_balance_loop(
     Each dot is one month, coloured by its calendar month, and the line joins the mean of each
     month in calendar order: the storage loop of the catchment, closed by its last month. The
     dotted line is the 1:1 line.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose water balance is drawn.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Storage loop of the catchment.
     """
     table = water_balance_loop_table(run)
     fig, axes = theme.new_figure(width, 0.78, style=style)
@@ -333,7 +448,25 @@ def steps_of(
     thick: bool = False,
     label: str | None = None,
 ) -> None:
-    """A monthly series as steps held to the end of each month, the last one too."""
+    """A monthly series as steps held to the end of each month, the last one too.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes that receive the steps, from `figures.theme.new_figure`.
+    table : pd.DataFrame
+        Monthly rows of one method and quantity, from `figures.recharge.recharge_signals_table`.
+    column : str
+        Column to draw, in m/month, drawn in mm/month.
+    colour : str
+        Colour of the steps. Set in `figures.recharge.recharge_signals`.
+    fill : bool, optional
+        True fills the steps down to zero. Set in `figures.recharge.recharge_signals`.
+    thick : bool, optional
+        True draws a thicker line.
+    label : str | None, optional
+        Name in the legend, None for none. Set in `figures.recharge.recharge_signals`.
+    """
     style = theme.style_of(ax)
     dates = pd.DatetimeIndex(table["date"])
     edges = np.append(dates.to_numpy(), (dates[-1] + pd.offsets.MonthBegin(1)).to_numpy())

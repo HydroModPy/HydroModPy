@@ -17,9 +17,30 @@ LINE_KINDS = ("LineString", "MultiLineString")
 
 
 def rasterize(features, field: str | None, base: Raster) -> Raster:
-    """Burn the features on the grid of `base`: `field` values, or 1..n when None, as
-    float64 with NaN where no feature falls. Other geometry kinds are refused, and so is
-    a mix of lines with points or polygons, which would burn them all-touched.
+    """Burn vector features on the grid of a raster.
+
+    The result is float64 with NaN where no feature falls. Other geometry kinds are refused, and so
+    is a mix of lines with points or polygons, which would burn them all-touched.
+
+    Parameters
+    ----------
+    features : geopandas.GeoDataFrame
+        Points, lines or polygons, in the CRS of `base`. Set in `data.hydrography.rasterize_network`
+        or `terrain.delineate.build_site`.
+    field : str | None
+        Column whose values are burned, None to number the features from 1.
+    base : Raster
+        Raster that gives the grid.
+
+    Returns
+    -------
+    Raster
+        Burned raster.
+
+    Raises
+    ------
+    TerrainError
+        When a geometry kind is not accepted or lines are mixed with other kinds.
     """
     from rasterio.features import rasterize as burn
     from rasterio.transform import Affine
@@ -56,7 +77,22 @@ def rasterize(features, field: str | None, base: Raster) -> Raster:
 
 
 def clip_raster(raster: Raster, polygon, maintain_dimensions: bool) -> Raster:
-    """The raster cut by a shapely polygon: no value outside it."""
+    """The raster cut by a shapely polygon: no value outside it.
+
+    Parameters
+    ----------
+    raster : Raster
+        Raster to cut.
+    polygon : shapely geometry
+        Polygon in the CRS of the raster.
+    maintain_dimensions : bool
+        True to keep the grid, False to crop it to the box of the polygon.
+
+    Returns
+    -------
+    Raster
+        Raster with no-data outside the polygon.
+    """
     from rasterio.features import geometry_mask
     from rasterio.transform import Affine
 
@@ -82,7 +118,20 @@ def clip_raster(raster: Raster, polygon, maintain_dimensions: bool) -> Raster:
 
 
 def clip_lines(lines, polygon):
-    """The lines cut by a shapely polygon, empties dropped, CRS kept."""
+    """The lines cut by a shapely polygon, empties dropped, CRS kept.
+
+    Parameters
+    ----------
+    lines : geopandas.GeoDataFrame
+        Lines to cut. Set in `terrain.stream_tree.streams_to_lines`.
+    polygon : shapely geometry
+        Polygon in the CRS of the lines. Set in `terrain.streams.network`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Cut lines.
+    """
     import geopandas as gpd
 
     cut = lines.geometry.intersection(polygon)
@@ -91,7 +140,20 @@ def clip_lines(lines, polygon):
 
 
 def polygon_to_lines(polygon, crs):
-    """The outline of a shapely polygon as lines, one row per ring, in `crs`."""
+    """The outline of a shapely polygon as lines, one row per ring, in `crs`.
+
+    Parameters
+    ----------
+    polygon : shapely geometry
+        Polygon or MultiPolygon. Set in `terrain.delineate.build_site`.
+    crs : str or pyproj.CRS
+        CRS of the polygon. Set in `terrain.delineate.build_site`.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Boundary lines.
+    """
     import geopandas as gpd
 
     if polygon.geom_type == "Polygon":

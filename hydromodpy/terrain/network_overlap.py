@@ -21,6 +21,37 @@ class NetworkOverlap:
     """The lengths (m) and shares of two networks, and the lines they come from.
 
     A share is None when the network it divides by is empty.
+
+    Parameters
+    ----------
+    reference_length : float
+        Length of the reference network, in m.
+    candidate_length : float
+        Length of the candidate network, in m.
+    matched_reference_length : float
+        Length of the reference inside the widened candidate, in m.
+    matched_candidate_length : float
+        Length of the candidate inside the widened reference, in m.
+    missing_length : float
+        Length of the reference outside the widened candidate, in m.
+    extra_length : float
+        Length of the candidate outside the widened reference, in m.
+    reference_coverage : float | None
+        Matched share of the reference length.
+    candidate_match : float | None
+        Matched share of the candidate length.
+    length_ratio : float | None
+        Candidate length over reference length.
+    f1 : float | None
+        Harmonic mean of `reference_coverage` and `candidate_match`, None when one is None.
+    hausdorff : float | None
+        Hausdorff distance between the two networks, None when one is empty.
+    matched : Any
+        Reference lines inside the widened candidate (GeoDataFrame).
+    missing : Any
+        Reference lines outside the widened candidate (GeoDataFrame).
+    extra : Any
+        Candidate lines outside the widened reference (GeoDataFrame).
     """
 
     reference_length: float
@@ -40,7 +71,27 @@ class NetworkOverlap:
 
 
 def network_overlap(reference, candidate, tolerance: float) -> NetworkOverlap:
-    """Compare two GeoDataFrames of lines, in the projected system of the reference."""
+    """Compare two GeoDataFrames of lines, in the projected system of the reference.
+
+    Parameters
+    ----------
+    reference : geopandas.GeoDataFrame
+        Reference lines, in a projected CRS.
+    candidate : geopandas.GeoDataFrame
+        Candidate lines, reprojected to the CRS of the reference.
+    tolerance : float
+        Half width each network is widened by, in m, 0 or more.
+
+    Returns
+    -------
+    NetworkOverlap
+        Lengths, shares and lines of the comparison.
+
+    Raises
+    ------
+    TerrainError
+        When the tolerance is negative or the reference CRS is not projected.
+    """
     import geopandas as gpd
     import shapely
 
@@ -87,4 +138,18 @@ def network_overlap(reference, candidate, tolerance: float) -> NetworkOverlap:
 
 
 def _share(part: float, whole: float) -> float | None:
+    """Divide a length by a whole.
+
+    Parameters
+    ----------
+    part : float
+        Numerator. Set in `terrain.network_overlap.network_overlap`.
+    whole : float
+        Denominator. Set in `terrain.network_overlap.network_overlap`.
+
+    Returns
+    -------
+    float | None
+        The ratio, None when `whole` is not positive.
+    """
     return part / whole if whole > 0.0 else None

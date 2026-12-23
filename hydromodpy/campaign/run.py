@@ -62,7 +62,29 @@ STOP_S = 20.0
 
 @dataclass(frozen=True)
 class Campaign:
-    """Every job of a campaign, in the order of the table."""
+    """Every job of a campaign, in the order of the table.
+
+    Parameters
+    ----------
+    name : str
+        Name of the campaign.
+    root : Path
+        Project folder.
+    sites : Any
+        Sites table, one row per catchment.
+    jobs : list[Job]
+        One job per site and case, from `campaign.run._jobs_of`.
+    study : Any
+        The [study] section of the project, None for none.
+    parallel : int | None, optional
+        Largest number of processes, None for the number of CPUs.
+    memory_per_case : float | None, optional
+        Memory of one case, in bytes, None to take the largest peak of the ended cases.
+    figures : FiguresOptions, optional
+        The [figures] section of the project.
+    windows : tuple[WindowOptions, ...], optional
+        Windows of days the runs are scored on again, from `[[sites.windows]]`.
+    """
 
     name: str
     root: Path
@@ -79,18 +101,56 @@ class Campaign:
 
 
 def _project_alone(document: Document) -> Document:
-    """The tables a run reads: `[sites]` is the campaign."""
+    """The tables a run reads: `[sites]` is the campaign.
+
+    Parameters
+    ----------
+    document : Document
+        Tables of a project. From `config.load.read` or set in `campaign.run.document_of`.
+
+    Returns
+    -------
+    Document
+        The same tables without `sites`.
+    """
     values = {key: value for key, value in document.values.items() if key != "sites"}
     return Document(document.root, values, document.origins)
 
 
 def document_of(project: ProjectBase) -> Document:
-    """The tables of a project, without its `[sites]`."""
+    """The tables of a project, without its `[sites]`.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to turn into its tables.
+
+    Returns
+    -------
+    Document
+        Tables of the project.
+    """
     return _project_alone(Document(project.root, tables_of(project), {}))
 
 
 def _case_of(case: Any) -> Case:
-    """The `case` argument of `run`."""
+    """The `case` argument of `run`.
+
+    Parameters
+    ----------
+    case : Any
+        A project file, a Project or a function `case(site, call)`.
+
+    Returns
+    -------
+    Case
+        Case of the campaign.
+
+    Raises
+    ------
+    ConfigError
+        When `case` is none of these.
+    """
     if isinstance(case, str | Path):
         return Case(None, project=_project_alone(read_project(Path(case).expanduser())))
     if isinstance(case, ProjectBase):
@@ -105,7 +165,20 @@ def _case_of(case: Any) -> Case:
 
 
 def _cases_of(project: ProjectBase, options: SitesOptions) -> list[Case]:
-    """The cases of `[sites]`: the project, with the files and the values of each case over it."""
+    """The cases of `[sites]`: the project, with the files and the values of each case over it.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites]. From `api.verbs.project_of`.
+    options : SitesOptions
+        The [sites] section of the project. From `api.verbs.project_of`.
+
+    Returns
+    -------
+    list[Case]
+        Cases of [sites], of its design, or the project alone.
+    """
     document = document_of(project)
     if options.cases:
         return [
@@ -124,7 +197,25 @@ def _cases_of(project: ProjectBase, options: SitesOptions) -> list[Case]:
 
 
 def _chosen(sites, options: SitesOptions):
-    """The rows of the table that `include` and `exclude` keep."""
+    """The rows of the table that `include` and `exclude` keep.
+
+    Parameters
+    ----------
+    sites : geopandas.GeoDataFrame | pandas.DataFrame
+        Sites table, from `campaign.sites.read`.
+    options : SitesOptions
+        The [sites] section of the project.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        Kept rows, with a new index.
+
+    Raises
+    ------
+    ConfigError
+        When `include` or `exclude` names an unknown site.
+    """
     names = sites[SITE].astype(str)
     unknown = sorted({*options.include, *options.exclude} - set(names))
     if unknown:
@@ -140,7 +231,23 @@ def _chosen(sites, options: SitesOptions):
 
 
 def chosen_sites(project: ProjectBase):
-    """The rows of the table of `[sites]` that are played, its columns checked."""
+    """The rows of the table of `[sites]` that are played, its columns checked.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites].
+
+    Returns
+    -------
+    geopandas.GeoDataFrame | pandas.DataFrame
+        Rows of the table that are played.
+
+    Raises
+    ------
+    ConfigError
+        When [sites.bind] names a column the table does not have.
+    """
     options = project.sites
     sites = _chosen(read(project.root / options.table, project_crs=project.site.crs), options)
     unknown = sorted(set(options.bind) - set(map(str, sites.columns)))
@@ -154,7 +261,32 @@ def chosen_sites(project: ProjectBase):
 
 
 def _jobs_of(sites, cases: list[Case], *, call: Call, name: str, bind) -> list[Job]:
-    """One job per site and case, with the digest of what it depends on."""
+    """One job per site and case, with the digest of what it depends on.
+
+    Parameters
+    ----------
+    sites : geopandas.GeoDataFrame | pandas.DataFrame
+        Sites table. From `campaign.run.chosen_sites` or set in `campaign.run.run`.
+    cases : list[Case]
+        Cases to play on every site. From `campaign.run._cases_of` or set in `campaign.run.run`.
+    call : Call
+        Call of the campaign.
+    name : str
+        Name of the campaign, which names the folder of the records.
+    bind : Mapping or None
+        Column names mapped to dotted keys, from `[sites.bind]`, None for none.
+
+    Returns
+    -------
+    list[Job]
+        Jobs in the order of the sites, then of the cases.
+
+    Raises
+    ------
+    ConfigError
+        When every job is refused, two jobs have the same name, or a case and a column write the
+        same key.
+    """
     root = Path(call.root)
     jobs, refused = [], []
     for _, row in sites.iterrows():
@@ -197,7 +329,20 @@ def _jobs_of(sites, cases: list[Case], *, call: Call, name: str, bind) -> list[J
 
 
 def _refuse_two_values(case: Case, bound: dict[str, Any]) -> None:
-    """Refuse a key that both a case, or a point of the design, and a column of the sites write."""
+    """Refuse a key that both a case, or a point of the design, and a column of the sites write.
+
+    Parameters
+    ----------
+    case : Case
+        Case to check. Set in `campaign.run._jobs_of`.
+    bound : dict[str, Any]
+        Dotted keys the row sets, from `campaign.sites.values_of`.
+
+    Raises
+    ------
+    ConfigError
+        When the case and a column write the same key.
+    """
     if case.label is None:  # the project itself, which the columns are there to change
         return
     for key in bound:
@@ -210,7 +355,22 @@ def _refuse_two_values(case: Case, bound: dict[str, Any]) -> None:
 
 
 def _files_of(case: Case, row, values: dict[str, Any]) -> list:
-    """The stamps of the files one job reads: the ones of its project, or of its row."""
+    """The stamps of the files one job reads: the ones of its project, or of its row.
+
+    Parameters
+    ----------
+    case : Case
+        Case of the job. Set in `campaign.run._jobs_of`.
+    row : pandas.Series
+        Row of the sites table. Set in `campaign.run._jobs_of`.
+    values : dict[str, Any]
+        Dotted keys the row sets, plus `run.name` and `site.name`. Set in `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    list
+        Stamps of the files, from `campaign.case.stamps_of`.
+    """
     if case.project is None:
         paths = [Path(v) for v in row if isinstance(v, str) and Path(v).is_absolute()]
         return stamps_of(paths, Path("/"))
@@ -219,7 +379,25 @@ def _files_of(case: Case, row, values: dict[str, Any]) -> list:
 
 
 def campaign_of(project: ProjectBase, call: Call) -> Campaign:
-    """The campaign a `[sites]` section writes."""
+    """The campaign a `[sites]` section writes.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites]. From `api.verbs.project_of`.
+    call : Call
+        Call of the run.
+
+    Returns
+    -------
+    Campaign
+        Campaign with its jobs.
+
+    Raises
+    ------
+    ConfigError
+        When the project has no [sites].
+    """
     options = project.sites
     if options is None:
         raise ConfigError(
@@ -245,7 +423,13 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
 
 
 def _available_bytes() -> float:
-    """The memory the machine has free, unbounded when the system does not say."""
+    """The memory the machine has free, unbounded when the system does not say.
+
+    Returns
+    -------
+    float
+        Free memory in bytes, infinite when the system does not say.
+    """
     try:
         for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
             if line.startswith("MemAvailable:"):
@@ -256,7 +440,18 @@ def _available_bytes() -> float:
 
 
 def _start(job: Job) -> subprocess.Popen:
-    """Start the process of a job, which leads a group of its own and gets one thread."""
+    """Start the process of a job, which leads a group of its own and gets one thread.
+
+    Parameters
+    ----------
+    job : Job
+        Job to start, from `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    subprocess.Popen
+        Process of the case.
+    """
     folders = [job.case.function.folder] if job.case.function is not None else []
     path = os.pathsep.join([*folders, *(p or str(Path.cwd()) for p in sys.path)])
     job.record.unlink(missing_ok=True)
@@ -280,12 +475,34 @@ def _start(job: Job) -> subprocess.Popen:
 
 
 def words_of(job: Job) -> Path:
-    """The file of all a case prints: its steps, and the last words of a process that dies."""
+    """The file of all a case prints: its steps, and the last words of a process that dies.
+
+    Parameters
+    ----------
+    job : Job
+        Job of the case, from `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    Path
+        Path of the log beside the record.
+    """
     return job.record.with_suffix(".log")
 
 
 def last_word(job: Job) -> str:
-    """The last line a case printed, without the date that a line of its steps starts with."""
+    """The last line a case printed, without the date that a line of its steps starts with.
+
+    Parameters
+    ----------
+    job : Job
+        Job of the case, from `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    str
+        Last line without its date, empty when the log cannot be read.
+    """
     try:
         last = words_of(job).read_text(errors="replace").strip().rpartition("\n")[2]
     except OSError:
@@ -294,7 +511,13 @@ def last_word(job: Job) -> str:
 
 
 def _stop(processes: list[subprocess.Popen]) -> None:
-    """Ask the cases to close their runs, and kill the ones that do not."""
+    """Ask the cases to close their runs, and kill the ones that do not.
+
+    Parameters
+    ----------
+    processes : list[subprocess.Popen]
+        Processes of the running cases, from `campaign.run._start`.
+    """
     for process in processes:
         process.terminate()
     end = time.monotonic() + STOP_S
@@ -306,7 +529,21 @@ def _stop(processes: list[subprocess.Popen]) -> None:
 
 
 def _play_all(campaign: Campaign, pending: list[Job], call: Call, ended: Callable) -> None:
-    """Play the jobs within the CPUs and the memory, `ended(job, record)` after each one."""
+    """Play the jobs within the CPUs and the memory, `ended(job, record)` after each one.
+
+    Parameters
+    ----------
+    campaign : Campaign
+        Campaign, whose `parallel` and `memory_per_case` bound the processes. From
+        `campaign.run.campaign_of` or set in `campaign.run.run`.
+    pending : list[Job]
+        Jobs to play. Set in `campaign.run._play`.
+    call : Call
+        Call of the campaign, whose stop flag is read. Set in `campaign.run.run` or
+        `campaign.run.run_project`.
+    ended : Callable
+        Function called with each job and its record.
+    """
     waiting = list(pending)
     workers = campaign.parallel or os.cpu_count() or 1
     room = _available_bytes()
@@ -351,7 +588,20 @@ def _play_all(campaign: Campaign, pending: list[Job], call: Call, ended: Callabl
 
 
 def frame_of(campaign: Campaign, records: dict[str, dict]):
-    """The result table: the columns of the sites, then what each case gave."""
+    """The result table: the columns of the sites, then what each case gave.
+
+    Parameters
+    ----------
+    campaign : Campaign
+        Campaign with its sites and jobs.
+    records : dict[str, dict]
+        Record of each ended case, by job name.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Columns of the sites, then what each case gave.
+    """
     import geopandas as gpd
     from shapely import from_wkb
 
@@ -386,7 +636,22 @@ def frame_of(campaign: Campaign, records: dict[str, dict]):
 
 
 def _brought(shape, given: str | None, wanted):
-    """The catchment of a run in the CRS of the result table."""
+    """The catchment of a run in the CRS of the result table.
+
+    Parameters
+    ----------
+    shape : shapely geometry
+        Polygon of the catchment of a run. Set in `campaign.run.frame_of`.
+    given : str | None
+        CRS of the polygon, None when unknown. Set in `campaign.run.frame_of`.
+    wanted : CRS or None
+        CRS of the result table. Set in `campaign.run.frame_of`.
+
+    Returns
+    -------
+    shapely geometry
+        Polygon in the wanted CRS, unchanged when a CRS is None.
+    """
     import geopandas as gpd
 
     if given is None or wanted is None:
@@ -395,7 +660,20 @@ def _brought(shape, given: str | None, wanted):
 
 
 def scored(campaign: Campaign, record: dict) -> dict:
-    """The record of a case with the scores of its run on the windows of the campaign."""
+    """The record of a case with the scores of its run on the windows of the campaign.
+
+    Parameters
+    ----------
+    campaign : Campaign
+        Campaign with its windows.
+    record : dict
+        Record of a case.
+
+    Returns
+    -------
+    dict
+        Record with the window scores added for a completed and sealed run.
+    """
     if not campaign.windows or record["status"] != "completed":
         return record
     folder = campaign.root / "runs" / record["run"]
@@ -406,7 +684,20 @@ def scored(campaign: Campaign, record: dict) -> dict:
 
 
 def written(campaign: Campaign, records: dict[str, dict]):
-    """The result table, once written in `campaigns/` of the project."""
+    """The result table, once written in `campaigns/` of the project.
+
+    Parameters
+    ----------
+    campaign : Campaign
+        Campaign to write.
+    records : dict[str, dict]
+        Record of each ended case, by job name.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Result table written as `.parquet` and `.gpkg`.
+    """
     frame = frame_of(campaign, records)
     for suffix in ("parquet", "gpkg"):
         path = campaign.root / "campaigns" / f"{campaign.name}.{suffix}"
@@ -418,6 +709,20 @@ def written(campaign: Campaign, records: dict[str, dict]):
 
 
 def _is_done(job: Job, record: dict | None) -> bool:
+    """Tell whether a job needs no new play.
+
+    Parameters
+    ----------
+    job : Job
+        Job of the case. Set in `campaign.run._play`.
+    record : dict | None
+        Last record of the job, from `campaign.case.record_of`.
+
+    Returns
+    -------
+    bool
+        True when the record matches the digest, has no error and its run is sealed or skipped.
+    """
     return (
         record is not None
         and record["status"] in ("completed", "skipped")
@@ -428,7 +733,29 @@ def _is_done(job: Job, record: dict | None) -> bool:
 
 
 def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None = None):
-    """Play the jobs that are not done, and give the result table."""
+    """Play the jobs that are not done, and give the result table.
+
+    Parameters
+    ----------
+    campaign : Campaign
+        Campaign to play. From `campaign.run.campaign_of` or set in `campaign.run.run`.
+    call : Call
+        Call of the campaign. Set in `campaign.run.run` or `campaign.run.run_project`.
+    on_case : Callable[[dict], None] | None, optional
+        Function called with the record of each case as it ends, None for none.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Result table of the campaign.
+
+    Raises
+    ------
+    DisplayError
+        When the campaign is complete and a figure of a case is not drawn.
+    UsageError
+        When a case starts a campaign while it loads its script.
+    """
     if INSIDE in os.environ:
         raise UsageError(
             f"the case {os.environ[INSIDE]} starts a campaign while it loads its script, put the "
@@ -439,6 +766,18 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
     refused: list[ConfigError] = []  # windows, raised once every case is played
 
     def on_windows(record: dict) -> dict:
+        """Add the window scores to a record and keep a refusal for the end.
+
+        Parameters
+        ----------
+        record : dict
+            Record of a case.
+
+        Returns
+        -------
+        dict
+            Record, unchanged when a window is refused.
+        """
         try:
             return scored(campaign, record)
         except ConfigError as error:
@@ -452,6 +791,15 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
     }
 
     def ended(job: Job, record: dict) -> None:
+        """Keep the record of an ended case and write the result table.
+
+        Parameters
+        ----------
+        job : Job
+            Job that ended.
+        record : dict
+            Its record.
+        """
         done[job.name] = on_windows(record)
         written(campaign, done)
         if record["status"] in ("failed", "stopped"):
@@ -495,6 +843,27 @@ def run(
     function `case(site, call)` that returns a Run, a Project or None. The run of a site is
     named after it, in `runs/` of the project of the case, or of the current folder for a
     function. `on_case` sees the record of each case as it ends.
+
+    Parameters
+    ----------
+    sites : geopandas.GeoDataFrame | pandas.DataFrame | str | Path
+        Sites table or its file.
+    case : ProjectBase | str | Path | Callable
+        Project, project file or function `case(site, call)`.
+    call : Call | None, optional
+        Call of the campaign, None for a local one in the folder of the project of the case, else
+        the current folder.
+    parallel : int | None, optional
+        Largest number of processes, None for the number of CPUs.
+    name : str, optional
+        Name of the campaign.
+    on_case : Callable[[dict], None] | None, optional
+        Function called with the record of each case as it ends.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Result table of the campaign.
     """
     one = _case_of(case)
     written = one.project.values if one.project is not None else {}
@@ -521,6 +890,20 @@ def run_project(
     """Play the `[sites]` of a project, and give the result table as a GeoDataFrame.
 
     The run of a site is named `<site>`, or `<site>-<case>` when the section has cases or a design.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites]. From `api.verbs.project_of`.
+    call : Call | None, optional
+        Call of the run, None to let `config.schema.ProjectBase.call` build one.
+    on_case : Callable[[dict], None] | None, optional
+        Function called with the record of each case as it ends.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Result table of the campaign.
     """
     call = project.call(call)
     return _play(campaign_of(project, call), call, on_case)

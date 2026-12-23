@@ -48,7 +48,13 @@ NUMERIC_PACKAGES = (*PACKAGES, "numpy", "pandas", "rasterio", "shapely", "triang
 
 @cache
 def source_digest() -> str:
-    """The digest of the Python and TOML files of the installed HydroModPy."""
+    """The digest of the Python and TOML files of the installed HydroModPy.
+
+    Returns
+    -------
+    str
+        SHA-256 in hexadecimal.
+    """
     package = Path(__file__).resolve().parents[1]
     h = hashlib.sha256()
     for path in sorted(p for p in package.rglob("*") if p.suffix in (".py", ".toml")):
@@ -58,7 +64,13 @@ def source_digest() -> str:
 
 @cache
 def packages() -> dict[str, str]:
-    """Version of each numeric package that is installed."""
+    """Version of each numeric package that is installed.
+
+    Returns
+    -------
+    dict[str, str]
+        Version by package name.
+    """
     out = {}
     for name in NUMERIC_PACKAGES:
         try:
@@ -69,7 +81,13 @@ def packages() -> dict[str, str]:
 
 
 def plugins_installed() -> list[str]:
-    """`group:name distribution version` of every plugin of HydroModPy."""
+    """`group:name distribution version` of every plugin of HydroModPy.
+
+    Returns
+    -------
+    list[str]
+        Sorted lines, one per plugin.
+    """
     return sorted(
         f"{group}:{point.name} {point.dist.name} {point.dist.version}"
         for group in GROUPS
@@ -82,6 +100,18 @@ def files_named(options: Any, root: Path) -> list[Path]:
     """The files the options name, wherever they sit. A relative path is read from `root`.
 
     A shapefile is several files: its attributes and its projection are read too.
+
+    Parameters
+    ----------
+    options : Any
+        Options, or a part of them: a path, a model, a mapping, a list or a plain value.
+    root : Path
+        Folder a relative path is read from.
+
+    Returns
+    -------
+    list[Path]
+        Files that exist, with the sidecar files of a shapefile.
     """
     if isinstance(options, Path):
         path = root / options.expanduser()
@@ -104,7 +134,20 @@ def files_named(options: Any, root: Path) -> list[Path]:
 
 
 def input_rows(files: Iterable[Path], root: Path) -> list[dict]:
-    """Path, size and SHA-256 of each input file, once, relative to the project when inside it."""
+    """Path, size and SHA-256 of each input file, once, relative to the project when inside it.
+
+    Parameters
+    ----------
+    files : Iterable[Path]
+        Input files, a repeated one counted once. Set in `pipeline.run.Identity.of`.
+    root : Path
+        Folder of the project. From `Call.root`.
+
+    Returns
+    -------
+    list[dict]
+        One dict per file with `path`, `bytes` and `sha256`, sorted by path.
+    """
     rows = {}
     for path in files:
         path = Path(path).resolve()
@@ -120,7 +163,27 @@ def solution_key(
     parents: Iterable[Mapping[str, Any]] = (),
     edits: str | None = None,
 ) -> str:
-    """The key of a solution, see the head of this file. `options` holds one dump per section."""
+    """The key of a solution, see the head of this file. `options` holds one dump per section.
+
+    Parameters
+    ----------
+    options : Mapping[str, Any]
+        One dump per section that moves a number.
+    inputs : list[dict]
+        Rows of the input files, from `runs.identity.input_rows`.
+    binaries : Iterable[Path], optional
+        Solver binaries and libraries. A missing one is skipped.
+    parents : Iterable[Mapping[str, Any]], optional
+        Rows of the runs it starts from, each with its `seal`.
+    edits : str | None, optional
+        Digest of the arrays a script changed, None when there are none. Set in
+        `pipeline.run.Identity.key`.
+
+    Returns
+    -------
+    str
+        SHA-256 key in hexadecimal.
+    """
     return sha256_value(
         {
             "options": options,
@@ -144,6 +207,19 @@ def leaves_of(value: Any, path: str = "") -> dict[str, Any]:
 
     A part that holds others has a leaf too, `wells/`, which says how many and of what class: a
     field emptied by a script is not a field left alone.
+
+    Parameters
+    ----------
+    value : Any
+        Model, or a part of it. From `runs.identity._with_arrays` or set in
+        `runs.identity.edits_between`.
+    path : str, optional
+        Path of `value` inside the Model, empty at the root. Set in `runs.identity.edits_between`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Leaf by path, with a `<path>/` entry for each part that holds others.
     """
     kind = ""
     if dataclasses.is_dataclass(value):
@@ -163,9 +239,37 @@ def leaves_of(value: Any, path: str = "") -> dict[str, Any]:
 
 
 def _with_arrays(value: Any, arrays: Mapping[str, np.ndarray], path: str = "") -> Any:
-    """The same value with the arrays of `arrays` in the place of its own."""
+    """The same value with the arrays of `arrays` in the place of its own.
+
+    Parameters
+    ----------
+    value : Any
+        Model, or a part of it.
+    arrays : Mapping[str, np.ndarray]
+        Replacement arrays by path inside the Model. Set in `runs.identity.edited` or
+        `runs.identity.edits_between`.
+    path : str, optional
+        Path of `value` inside the Model, empty at the root. Set in `runs.identity.edits_between`.
+
+    Returns
+    -------
+    Any
+        Copy with these arrays, or `value` itself when none lies under it.
+    """
 
     def at(key: str) -> str:
+        """Give the path of a child of the present part.
+
+        Parameters
+        ----------
+        key : str
+            Name or index of the child. Set in `runs.identity._with_arrays`.
+
+        Returns
+        -------
+        str
+            Path inside the Model, joined with `/`.
+        """
         return f"{path}/{key}" if path else key
 
     if isinstance(value, np.ndarray) or value is None:
@@ -188,7 +292,17 @@ def _with_arrays(value: Any, arrays: Mapping[str, np.ndarray], path: str = "") -
 
 @dataclasses.dataclass(frozen=True)
 class Edits:
-    """What a script changed in the Model the project gives."""
+    """What a script changed in the Model the project gives.
+
+    Parameters
+    ----------
+    arrays : dict[str, np.ndarray]
+        Changed arrays by path inside the Model.
+    digest : str
+        Digest of every value of the changed fields, part of the solution key.
+    lost : tuple[str, ...], optional
+        Fields that changed in another way than by the values of an array.
+    """
 
     arrays: dict[str, np.ndarray]
     digest: str  # of every value of the changed fields, part of the solution key
@@ -200,6 +314,20 @@ def edits_between(built: Any, given: Any, changed: Iterable[str]) -> Edits:
 
     A field whose change is not only in the values of its arrays (a well more, another law) cannot
     be laid back over the Model: its name goes in `lost`, and the run says it cannot be replayed.
+
+    Parameters
+    ----------
+    built : Any
+        Model the project gives. From `Prepared.model`.
+    given : Any
+        Model of the script. From `Asked.model`.
+    changed : Iterable[str]
+        Names of the fields of the Model that changed. From `model.model.changed`.
+
+    Returns
+    -------
+    Edits
+        Arrays to keep, digest and lost fields.
     """
     arrays, lost, h = {}, [], hashlib.sha256()
     for name in sorted(changed):
@@ -225,7 +353,21 @@ def edits_between(built: Any, given: Any, changed: Iterable[str]) -> Edits:
 
 
 def _same(a: Any, b: Any) -> bool:
-    """Whether two leaves of a Model are equal, NaN being equal to NaN."""
+    """Whether two leaves of a Model are equal, NaN being equal to NaN.
+
+    Parameters
+    ----------
+    a : Any
+        Leaf of a Model. From `runs.identity.leaves_of` or set in `runs.identity.edits_between`.
+    b : Any
+        Leaf it is compared with. From `runs.identity.leaves_of` or set in
+        `runs.identity.edits_between`.
+
+    Returns
+    -------
+    bool
+        True when both are equal.
+    """
     if not isinstance(a, np.ndarray) or not isinstance(b, np.ndarray):
         return type(a) is type(b) and repr(a) == repr(b)
     floats = a.dtype.kind == "f" and b.dtype.kind == "f"
@@ -233,7 +375,15 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def write_edits(folder: Path, edits: Edits) -> None:
-    """Write the changed arrays in `edits.zarr/`, in the dtype of the Model."""
+    """Write the changed arrays in `edits.zarr/`, in the dtype of the Model.
+
+    Parameters
+    ----------
+    folder : Path
+        Run folder. From `RunFolder.path`.
+    edits : Edits
+        Changes of the script, from `runs.identity.edits_between`.
+    """
     import zarr
 
     group = zarr.open_group(str(folder / "edits.zarr"), mode="w", zarr_format=3)
@@ -247,7 +397,20 @@ def write_edits(folder: Path, edits: Edits) -> None:
 
 
 def edited(model: Any, folder: Path) -> Any:
-    """The Model with the arrays of `edits.zarr/` laid over it, itself when there are none."""
+    """The Model with the arrays of `edits.zarr/` laid over it, itself when there are none.
+
+    Parameters
+    ----------
+    model : Any
+        Model the project gives.
+    folder : Path
+        Run folder that may hold `edits.zarr/`. From `Run.path`.
+
+    Returns
+    -------
+    Any
+        Model with the edits, or `model` itself.
+    """
     import zarr
 
     store = Path(folder) / "edits.zarr"
@@ -266,7 +429,16 @@ def edited(model: Any, folder: Path) -> Any:
 
 
 def write_provenance(folder: Path, document: Mapping[str, Any]) -> None:
-    """Write provenance.json: who made the run, from what, and whether it can be played again."""
+    """Write provenance.json: who made the run, from what, and whether it can be played again.
+
+    Parameters
+    ----------
+    folder : Path
+        Run folder. From `RunFolder.path`.
+    document : Mapping[str, Any]
+        Fields of the run, added to the versions and plugins. They win over them. Set in
+        `pipeline.run.Identity.write`.
+    """
     own = {
         "hydromodpy": {"version": metadata.version("hydromodpy"), "sources": source_digest()},
         "packages": packages(),
@@ -278,7 +450,23 @@ def write_provenance(folder: Path, document: Mapping[str, Any]) -> None:
 
 
 def provenance_of(folder: Path) -> dict:
-    """The provenance document of a run."""
+    """The provenance document of a run.
+
+    Parameters
+    ----------
+    folder : Path
+        Run folder.
+
+    Returns
+    -------
+    dict
+        Content of `provenance.json`.
+
+    Raises
+    ------
+    StoreError
+        When the folder has no `provenance.json`.
+    """
     try:
         return read_document(Path(folder) / "provenance.json", PROVENANCE)
     except FileNotFoundError:

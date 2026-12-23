@@ -99,7 +99,24 @@ class PetscSolve(Numbers):
 
 
 def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
-    """regularized_partition: SNES Newton with a backtracking line search on F(h) = 0."""
+    """regularized_partition: SNES Newton with a backtracking line search on F(h) = 0.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the step.
+    """
     numbers = rt.options.newton_solve
     guess = head0
     if step.dt is None:
@@ -107,6 +124,18 @@ def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Solve
     initial = max(float(np.abs(residual(mesh, step, guess)).max()), np.finfo(float).tiny)
 
     def jacobian_of(head):
+        """Give the Jacobian and its diagonal shift at a head.
+
+        Parameters
+        ----------
+        head : np.ndarray
+            Head of each cell, (n,), in m.
+
+        Returns
+        -------
+        tuple
+            Jacobian as (data, rows, cols), and the shift, zero unless a diagonal entry is zero.
+        """
         data, rows, cols = jacobian(mesh, step, head)
         diagonal = np.bincount(rows[rows == cols], weights=data[rows == cols], minlength=mesh.n)
         # A dry cell among dry cells has an empty row. Shift only then: on a regular Jacobian
@@ -127,15 +156,56 @@ def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Solve
 
 
 def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
-    """complementarity: SNES Newton on 3n unknowns (h, q_ex / q_scale, q_dry / q_scale)."""
+    """complementarity: SNES Newton on 3n unknowns (h, q_ex / q_scale, q_dry / q_scale).
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the step.
+    """
     n = mesh.n
     head_scale, rate_scale = _complementarity_scales(mesh, step, rt.options.petsc)
     fixed = fixed_cells(step)
 
     def split(state):
+        """Split the unknowns into the head and the two reactions.
+
+        Parameters
+        ----------
+        state : np.ndarray
+            Unknowns (h, q_ex / q_scale, q_dry / q_scale), (3n,).
+
+        Returns
+        -------
+        tuple
+            Head in m, q_ex and q_dry in m/s.
+        """
         return state[:n], state[n : 2 * n] * rate_scale, state[2 * n :] * rate_scale
 
     def evaluate(state):
+        """Evaluate the balance and the complementarity rows at a state.
+
+        Parameters
+        ----------
+        state : np.ndarray
+            Unknowns (h, q_ex / q_scale, q_dry / q_scale), (3n,).
+
+        Returns
+        -------
+        tuple
+            Balance and fluxes, and the residual rows, (3n,).
+        """
         head, q_ex, q_dry = split(state)
         asm = _with_reactions(mesh, assemble(mesh, step, head, seepage=False), fixed, q_ex, q_dry)
         top = _fischer_burmeister(q_ex / rate_scale, (mesh.z_top - head) / head_scale)[0]
@@ -151,6 +221,18 @@ def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) ->
         return asm, rows
 
     def jacobian_of(state):
+        """Give the Jacobian of the complementarity rows at a state.
+
+        Parameters
+        ----------
+        state : np.ndarray
+            Unknowns (h, q_ex / q_scale, q_dry / q_scale), (3n,).
+
+        Returns
+        -------
+        tuple
+            Jacobian as (data, rows, cols), and a zero shift.
+        """
         head, q_ex, q_dry = split(state)
         _, top_by_q, top_by_gap = _fischer_burmeister(
             q_ex / rate_scale, (mesh.z_top - head) / head_scale
@@ -187,19 +269,69 @@ def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) ->
 
 
 def _fischer_burmeister(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """phi(a, b) = sqrt(a^2 + b^2) - a - b, zero when a, b >= 0 and a b = 0; with d/da, d/db."""
+    """phi(a, b) = sqrt(a^2 + b^2) - a - b, zero when a, b >= 0 and a b = 0; with d/da, d/db.
+
+    Parameters
+    ----------
+    a : np.ndarray
+        First argument of phi. Set in `solvers.boussinesq.petsc.solve_complementarity_step.evaluate`
+        or `solvers.boussinesq.petsc.solve_complementarity_step.jacobian_of`.
+    b : np.ndarray
+        Second argument of phi. Set in
+        `solvers.boussinesq.petsc.solve_complementarity_step.evaluate` or
+        `solvers.boussinesq.petsc.solve_complementarity_step.jacobian_of`.
+
+    Returns
+    -------
+    phi : np.ndarray
+        sqrt(a^2 + b^2) - a - b, zero when a, b >= 0 and a b = 0.
+    by_a : np.ndarray
+        Derivative of phi with `a`.
+    by_b : np.ndarray
+        Derivative of phi with `b`.
+    """
     radius = np.hypot(a, b)
     safe = np.maximum(radius, FB_MIN_RADIUS)
     return radius - a - b, a / safe - 1.0, b / safe - 1.0
 
 
 def _head_scale(mesh: Mesh, least: float) -> float:
-    """The thickest column (m), the head scale of the complementarity rows."""
+    """The thickest column (m), the head scale of the complementarity rows.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    least : float
+        Least value of the scale, in m, from `[solver.petsc]`.
+
+    Returns
+    -------
+    float
+        Thickest column, at least `least`, in m.
+    """
     return max(float(np.max(mesh.z_top - mesh.z_bot)), least)
 
 
 def _complementarity_scales(mesh: Mesh, step: Step, numbers: PetscSolve) -> tuple[float, float]:
-    """Head (m) and rate (m/s) that make both arguments of phi of order one."""
+    """Head (m) and rate (m/s) that make both arguments of phi of order one.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    numbers : PetscSolve
+        Scales and margins of the PETSc engine, from `[solver.petsc]`.
+
+    Returns
+    -------
+    head_scale : float
+        Head scale, in m.
+    rate_scale : float
+        Rate scale, in m/s.
+    """
     head_scale = _head_scale(mesh, numbers.least_head_scale)
     rates = [
         np.max(np.abs(step.recharge)),
@@ -214,7 +346,27 @@ def _complementarity_scales(mesh: Mesh, step: Step, numbers: PetscSolve) -> tupl
 def _complementarity_guess(
     mesh: Mesh, step: Step, head0: np.ndarray, rate_scale: float, numbers: PetscSolve
 ) -> np.ndarray:
-    """First guess: heads within the bounds, seepage of a wide release depth, dry cells on z_bot."""
+    """First guess: heads within the bounds, seepage of a wide release depth, dry cells on z_bot.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        Head to start from, (n,), in m.
+    rate_scale : float
+        Rate the reactions are divided by, in m/s. From
+        `solvers.boussinesq.petsc._complementarity_scales`.
+    numbers : PetscSolve
+        Scales and margins of the PETSc engine, from `[solver.petsc]`.
+
+    Returns
+    -------
+    np.ndarray
+        Unknowns (h, q_ex / q_scale, q_dry / q_scale), (3n,).
+    """
     fixed = fixed_cells(step)
     fed = np.any(step.recharge > 0.0) or np.any(step.wells > 0.0)
     q_ex = np.zeros(mesh.n)
@@ -229,6 +381,18 @@ def _complementarity_guess(
     )
 
     def shortfall(trial):
+        """Give the balance of every cell at a trial head, with the guessed seepage.
+
+        Parameters
+        ----------
+        trial : np.ndarray
+            Head of each cell, (n,), in m. Set in `solvers.boussinesq.petsc._complementarity_guess`.
+
+        Returns
+        -------
+        np.ndarray
+            Balance, (n,), in m3/s.
+        """
         return assemble(mesh, step, trial, seepage=False).flow_residual + mesh.area * q_ex
 
     # A free cell that would still lose water when dry starts on its bottom.
@@ -243,6 +407,22 @@ def solve_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Sol
     """vi_obstacle: one bounded solve, or equal sub-steps of a transient step.
 
     With `vi_retry` the number of sub-steps doubles until the step converges.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the step, the fluxes averaged over the sub-steps.
     """
     if step.dt is None:
         fixed = fixed_cells(step)
@@ -280,7 +460,24 @@ def solve_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Sol
 
 
 def _solve_bounded(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
-    """One SNESVI solve of the balance under z_bot <= h <= upper bound."""
+    """One SNESVI solve of the balance under z_bot <= h <= upper bound.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the bounded solve.
+    """
     lower, upper, _ = _bounds(mesh, step)
     head, code, label, iterations = _snes(
         "vinewtonrsls",
@@ -299,7 +496,24 @@ def _solve_bounded(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult
 
 
 def _bounds(mesh: Mesh, step: Step) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Lower and upper bound of each head (m), both equal to h_D on fixed cells, and those."""
+    """Lower and upper bound of each head (m), both equal to h_D on fixed cells, and those.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+
+    Returns
+    -------
+    lower : np.ndarray
+        Lower bound of each head, (n,), in m, the fixed head on fixed cells.
+    upper : np.ndarray
+        Upper bound of each head, (n,), in m, the fixed head on fixed cells.
+    fixed : np.ndarray
+        True on the fixed-head cells, (n,).
+    """
     fixed = fixed_cells(step)
     top = np.maximum(mesh.z_top, mesh.z_bot)
     if step.open_top:
@@ -312,7 +526,18 @@ def _bounds(mesh: Mesh, step: Step) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 def _bound_margin(rt) -> float:
-    """Head margin (m) under which a cell counts as on its bound."""
+    """Head margin (m) under which a cell counts as on its bound.
+
+    Parameters
+    ----------
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    float
+        Margin under which a head is on its bound, in m.
+    """
     numbers = rt.options.petsc
     return max(numbers.bound_gap, numbers.bound_margin * rt.tol_state)
 
@@ -320,7 +545,32 @@ def _bound_margin(rt) -> float:
 def _with_reactions(
     mesh: Mesh, asm: Assembly, fixed: np.ndarray, q_ex: np.ndarray, q_dry: np.ndarray
 ) -> Assembly:
-    """Add the reactions of the bounds: q_ex leaves at the ground, q_dry is missing water."""
+    """Add the reactions of the bounds: q_ex leaves at the ground, q_dry is missing water.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    asm : Assembly
+        Balance and fluxes without the reactions of the bounds. From
+        `solvers.boussinesq.balance.assemble` or
+        `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step.balance`.
+    fixed : np.ndarray
+        True on the fixed-head cells, (n,).
+    q_ex : np.ndarray
+        Water that leaves at the ground, (n,), in m/s. From
+        `solvers.boussinesq.petsc.solve_complementarity_step.split` or set in
+        `solvers.boussinesq.petsc._close_bounds`.
+    q_dry : np.ndarray
+        Water a dry cell lacks, (n,), in m/s. From
+        `solvers.boussinesq.petsc.solve_complementarity_step.split` or set in
+        `solvers.boussinesq.petsc._close_bounds`.
+
+    Returns
+    -------
+    Assembly
+        Balance and fluxes with the reactions added.
+    """
     extra = np.where(fixed, 0.0, mesh.area * (q_ex - q_dry))
     return dataclasses.replace(
         asm,
@@ -338,6 +588,27 @@ def _close_bounds(
 
     On the lower bound the balance may only be positive (water is missing), on the upper
     bound only negative (water seeps out). What remains is the residual of the problem.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    raw : Assembly
+        Balance and fluxes at this head, without seepage. From `solvers.boussinesq.balance.assemble`
+        or `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step.balance`.
+    head : np.ndarray
+        Head of each cell, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    assembly : Assembly
+        Balance and fluxes with the reactions of the active bounds.
+    norm : float
+        Largest residual the obstacle conditions do not allow, in m3/s.
     """
     lower, upper, fixed = _bounds(mesh, step)
     margin = _bound_margin(rt)
@@ -362,7 +633,31 @@ def _bounded_result(
     iterations: int,
     text: str,
 ) -> SolveResult:
-    """The result of a bounded head, converged when the solver and the conditions agree."""
+    """The result of a bounded head, converged when the solver and the conditions agree.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head : np.ndarray
+        Head of each cell, (n,), in m. From `solvers.boussinesq.petsc._snes` or set in
+        `solvers.boussinesq.petsc.solve_vi_obstacle_step`.
+    rt : Runtime
+        Settings of the run.
+    solved : bool
+        True when the PETSc solver reports success or the bounds are met.
+    iterations : int
+        Number of iterations.
+    text : str
+        Reason the solver stopped, completed with the projected residual.
+
+    Returns
+    -------
+    SolveResult
+        Result, converged when `solved` and the residual is within the tolerance.
+    """
     raw = assemble(mesh, step, head, seepage=False)
     asm, norm = _close_bounds(mesh, step, raw, head, rt)
     text = f"{text}, projected residual {norm:.3e} m3/s"
@@ -374,6 +669,22 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
 
     A steady step has no time to integrate and is solved by `vi_obstacle`. The adaptive TS
     step is not available through petsc4py, `ts_vi_adapt` is refused at build.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the step, the fluxes averaged over the TS steps.
     """
     if step.dt is None:
         return solve_vi_obstacle_step(mesh, step, head0, rt)
@@ -384,6 +695,22 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
     steady = dataclasses.replace(step, dt=None)
 
     def balance(head, head_rate):
+        """Evaluate the balance with the storage as a rate of the head.
+
+        Parameters
+        ----------
+        head : np.ndarray
+            Head of each cell, (n,), in m.
+        head_rate : np.ndarray
+            Time derivative of the head, (n,), in m/s. Set in
+            `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step.ifunction` or
+            `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step.record`.
+
+        Returns
+        -------
+        Assembly
+            Balance and fluxes of every cell.
+        """
         asm = assemble(mesh, steady, head, seepage=False)
         total = asm.flow_residual + mesh.area * mesh.Sy * head_rate
         return dataclasses.replace(
@@ -394,11 +721,45 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
         )
 
     def ifunction(_ts, _time, state, rate, out):
+        """Write the implicit residual of the PETSc TS.
+
+        Parameters
+        ----------
+        _ts : PETSc.TS
+            Not read.
+        _time : float
+            Not read.
+        state : PETSc.Vec
+            Head of each cell, in m.
+        rate : PETSc.Vec
+            Time derivative of the head, in m/s.
+        out : PETSc.Vec
+            Vector that receives the residual.
+        """
         out.getArray()[:] = balance(
             state.getArray(readonly=True), rate.getArray(readonly=True)
         ).solver_residual
 
     def ijacobian(_ts, _time, state, _rate, shift, matrix, _preconditioner):
+        """Write the implicit Jacobian of the PETSc TS.
+
+        Parameters
+        ----------
+        _ts : PETSc.TS
+            Not read.
+        _time : float
+            Not read.
+        state : PETSc.Vec
+            Head of each cell, in m.
+        _rate : PETSc.Vec
+            Not read.
+        shift : float
+            Derivative of the rate with the head, given by PETSc.
+        matrix : PETSc.Mat
+            Matrix that receives the Jacobian.
+        _preconditioner : PETSc.Mat
+            Not read.
+        """
         data, rows, cols = jacobian(mesh, steady, state.getArray(readonly=True), seepage=False)
         free = np.flatnonzero(~fixed)
         storage = (shift * mesh.area * mesh.Sy)[free]
@@ -412,7 +773,17 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
     times, heads, taken = [0.0], [start], []
 
     def record(time, head):
-        """Keep the fluxes of the TS step that ends at `time`."""
+        """Keep the fluxes of the TS step that ends at `time`.
+
+        Parameters
+        ----------
+        time : float
+            End of the TS step, in s from the start of the step.
+        head : np.ndarray
+            Head at this time, (n,), in m. Set in
+            `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step` or
+            `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step.monitor`.
+        """
         length = time - times[-1]
         raw = balance(head, (head - heads[-1]) / length)
         asm, norm = _close_bounds(mesh, step, raw, head, rt)
@@ -423,6 +794,19 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
     iterations = []
 
     def monitor(ts, number, time, state):
+        """Record each new TS step and its number of nonlinear iterations.
+
+        Parameters
+        ----------
+        ts : PETSc.TS
+            Time stepper that calls the monitor.
+        number : int
+            Number of the TS step, 0 at the start.
+        time : float
+            Time of the TS step, in s.
+        state : PETSc.Vec
+            Head at this time, in m.
+        """
         if number > 0 and time > times[-1]:
             record(float(time), state.getArray(readonly=True).copy())
             iterations.append(ts.getSNES().getIterationNumber())
@@ -467,7 +851,18 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
 
 
 def _petsc():
-    """The PETSc namespace of petsc4py; `build` refuses the backend when it is missing."""
+    """The PETSc namespace of petsc4py; `build` refuses the backend when it is missing.
+
+    Returns
+    -------
+    module
+        `PETSc` of petsc4py.
+
+    Raises
+    ------
+    SolverError
+        When petsc4py is not installed (E407).
+    """
     try:
         from petsc4py import PETSc
     except ImportError as error:
@@ -478,14 +873,40 @@ def _petsc():
 
 
 def _vector(PETSc, values: np.ndarray):
-    """A sequential PETSc Vec that holds a copy of `values`."""
+    """A sequential PETSc Vec that holds a copy of `values`.
+
+    Parameters
+    ----------
+    PETSc : module
+        `PETSc` of petsc4py, from `solvers.boussinesq.petsc._petsc`.
+    values : np.ndarray
+        Values to copy, one dimension.
+
+    Returns
+    -------
+    PETSc.Vec
+        Sequential vector that holds the copy.
+    """
     vector = PETSc.Vec().createSeq(values.size, comm=PETSc.COMM_SELF)
     vector.getArray()[:] = values
     return vector
 
 
 def _matrix(PETSc, n: int):
-    """An empty sparse n x n matrix that accepts new entries."""
+    """An empty sparse n x n matrix that accepts new entries.
+
+    Parameters
+    ----------
+    PETSc : module
+        `PETSc` of petsc4py, from `solvers.boussinesq.petsc._petsc`.
+    n : int
+        Number of rows and of columns.
+
+    Returns
+    -------
+    PETSc.Mat
+        Empty sparse matrix that accepts new entries.
+    """
     matrix = PETSc.Mat().createAIJ([n, n], nnz=16, comm=PETSc.COMM_SELF)
     matrix.setUp()
     matrix.setOption(PETSc.Mat.Option.NEW_NONZERO_ALLOCATION_ERR, False)
@@ -493,7 +914,22 @@ def _matrix(PETSc, n: int):
 
 
 def _fill(matrix, triplets, n: int, shift: float = 0.0) -> None:
-    """Write COO triplets into a PETSc matrix, duplicates summed, then shift its diagonal."""
+    """Write COO triplets into a PETSc matrix, duplicates summed, then shift its diagonal.
+
+    Parameters
+    ----------
+    matrix : PETSc.Mat
+        Matrix to write.
+    triplets : tuple
+        Values as (data, rows, cols), duplicates summed. Set in
+        `solvers.boussinesq.petsc._snes.evaluate_jacobian` or
+        `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step.ijacobian`.
+    n : int
+        Number of rows and of columns.
+    shift : float, optional
+        Number added to the diagonal, ignored when not positive. Set in
+        `solvers.boussinesq.petsc._snes.evaluate_jacobian`.
+    """
     from scipy import sparse
 
     data, rows, cols = triplets
@@ -511,6 +947,18 @@ def _configure(PETSc, snes, snes_type: str, rt) -> None:
     """Stop on the absolute residual, with a direct LU.
 
     `setFromOptions` is never called, so PETSC_OPTIONS cannot change a run.
+
+    Parameters
+    ----------
+    PETSc : module
+        `PETSc` of petsc4py, from `solvers.boussinesq.petsc._petsc`.
+    snes : PETSc.SNES
+        Nonlinear solver to set. Set in `solvers.boussinesq.petsc._snes` or
+        `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step`.
+    snes_type : str
+        PETSc name of the SNES type.
+    rt : Runtime
+        Settings of the run.
     """
     numbers = rt.options.petsc
     snes.setType(snes_type)
@@ -528,7 +976,21 @@ def _configure(PETSc, snes, snes_type: str, rt) -> None:
 
 
 def _reason_name(reasons, code: int) -> str:
-    """The PETSc name of a converged-reason code."""
+    """The PETSc name of a converged-reason code.
+
+    Parameters
+    ----------
+    reasons : type
+        PETSc class of the converged reasons. From `solvers.boussinesq.petsc._petsc`.
+    code : int
+        Converged-reason code. Set in `solvers.boussinesq.petsc._snes` or
+        `solvers.boussinesq.petsc.solve_ts_vi_obstacle_step`.
+
+    Returns
+    -------
+    str
+        PETSc name of the code, else `reason <code>`.
+    """
     names = {
         value: name
         for name, value in vars(reasons).items()
@@ -543,6 +1005,33 @@ def _snes(
     """Solve function(x) = 0 by PETSc SNES from `x0`: (x, reason code, its name, iterations).
 
     `jacobian_of(x)` returns the COO triplets and the diagonal shift of the matrix.
+
+    Parameters
+    ----------
+    snes_type : str
+        PETSc name of the SNES type.
+    x0 : np.ndarray
+        First guess.
+    function : Callable
+        Residual of an unknown vector.
+    jacobian_of : Callable
+        Function of x that returns the COO triplets and the diagonal shift.
+    rt : Runtime
+        Settings of the run.
+    bounds : tuple | None, optional
+        Lower and upper bound of x, None without bounds. Set in
+        `solvers.boussinesq.petsc._solve_bounded`.
+
+    Returns
+    -------
+    x : np.ndarray
+        Solution.
+    code : int
+        Converged-reason code of PETSc.
+    label : str
+        PETSc name of the reason.
+    iterations : int
+        Number of iterations.
     """
     PETSc = _petsc()
     n = x0.size
@@ -553,9 +1042,33 @@ def _snes(
     objects.append(snes)
 
     def evaluate(_snes, state, out):
+        """Write the residual into the PETSc vector.
+
+        Parameters
+        ----------
+        _snes : PETSc.SNES
+            Not read.
+        state : PETSc.Vec
+            Unknowns.
+        out : PETSc.Vec
+            Vector that receives the residual.
+        """
         out.getArray()[:] = function(state.getArray(readonly=True))
 
     def evaluate_jacobian(_snes, state, jac, _preconditioner):
+        """Write the Jacobian into the PETSc matrix.
+
+        Parameters
+        ----------
+        _snes : PETSc.SNES
+            Not read.
+        state : PETSc.Vec
+            Unknowns.
+        jac : PETSc.Mat
+            Matrix that receives the Jacobian.
+        _preconditioner : PETSc.Mat
+            Not read.
+        """
         triplets, shift = jacobian_of(state.getArray(readonly=True))
         _fill(jac, triplets, n, shift)
 
@@ -587,6 +1100,23 @@ _PETSC_LOCK = threading.Lock()
 
 
 def solve_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
-    """The `petsc` engine: the closure named by `rt.surface`."""
+    """The `petsc` engine: the closure named by `rt.surface`.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        Cells and edges of the aquifer.
+    step : Step
+        Forcing of the step.
+    head0 : np.ndarray
+        First guess of the head, (n,), in m.
+    rt : Runtime
+        Settings of the run.
+
+    Returns
+    -------
+    SolveResult
+        Result of the closure.
+    """
     with _PETSC_LOCK:
         return PETSC_SURFACES[rt.surface](mesh, step, head0, rt)

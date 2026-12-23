@@ -54,8 +54,31 @@ def find(
     key: str | None = None,
     label: str | None = None,
 ) -> list[Run]:
-    """The runs of a project, the newest first. `name` takes every version of a name, or a pattern
-    (`nancon_*`). A folder that cannot be read is said in a warning and left out."""
+    """Give the runs of a project, the newest first.
+
+    `name` takes every version of a name, or a pattern (`nancon_*`). A folder that cannot be read is
+    said in a warning and left out.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder, which holds `runs/`.
+    name : str | None, optional
+        Name of the runs, with all its versions, or a pattern, None for every name.
+    status : str | None, optional
+        Status of the runs, None for every status.
+    site : str | None, optional
+        Name of the site, None for every site.
+    key : str | None, optional
+        Solution key, None for every key.
+    label : str | None, optional
+        Name of the trust label, None for every label.
+
+    Returns
+    -------
+    list[Run]
+        Runs that match.
+    """
     found = []
     for path in (Path(root) / "runs").glob("*/outcome.json"):
         folder = path.parent
@@ -79,12 +102,34 @@ def find(
 
 
 def site_of(run: Run) -> str | None:
-    """The name of the site of a run."""
+    """The name of the site of a run.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read. Set in `runs.catalog.find` or `runs.catalog.table`.
+
+    Returns
+    -------
+    str | None
+        Name of the site in the project of the run, None without one.
+    """
     return run.config().get("site", {}).get("name")
 
 
 def table(runs: Iterable[Run]) -> pd.DataFrame:
-    """One row per run: what it is, how far to trust it, what it weighs, its scores."""
+    """One row per run: what it is, how far to trust it, what it weighs, its scores.
+
+    Parameters
+    ----------
+    runs : Iterable[Run]
+        Runs to list. From `runs.catalog.find`.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per run, with its scores as columns.
+    """
     rows = []
     for run in runs:
         outcome, done = run.outcome(), sealed(run.path)
@@ -111,7 +156,19 @@ def table(runs: Iterable[Run]) -> pd.DataFrame:
 
 
 def _scores(run: Run) -> dict[str, float]:
-    """The scores of a run, `nse discharge catchment` for its columns."""
+    """The scores of a run, `nse discharge catchment` for its columns.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read. Set in `runs.catalog.compare` or `runs.catalog.table`.
+
+    Returns
+    -------
+    dict[str, float]
+        Value of each score by `metric variable station_id window_name`, empty without the table
+        `metrics`.
+    """
     if "metrics" not in run.tables():
         return {}
     rows = run.table("metrics")
@@ -124,8 +181,28 @@ def _scores(run: Run) -> dict[str, float]:
 
 
 def query(root: Path | str, sql: str) -> pd.DataFrame:
-    """A SELECT over the completed runs of a project: one view per table of `TABLES`, whose rows
-    carry their `run_id`, and the view `runs`. A table no run holds is there, and empty."""
+    """Run a SELECT over the completed runs of a project.
+
+    There is one view per table of `TABLES`, whose rows carry their `run_id`, and the view `runs`. A
+    table no run holds is there, and empty.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder, which holds `runs/`.
+    sql : str
+        SELECT in the dialect of DuckDB.
+
+    Returns
+    -------
+    pd.DataFrame
+        Result of the query.
+
+    Raises
+    ------
+    UsageError
+        When the query fails.
+    """
     import duckdb
 
     runs = find(root, status="completed")
@@ -152,6 +229,20 @@ def query(root: Path | str, sql: str) -> pd.DataFrame:
 
 
 def _holds(run: Run, name: str) -> bool:
+    """Tell whether a run holds a table.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read. Set in `runs.catalog.query`.
+    name : str
+        Name of the table as this version writes it. Set in `runs.catalog.query`.
+
+    Returns
+    -------
+    bool
+        True when the file of the table is there.
+    """
     on_disk = run.changes.stored("table", name, run.format).name
     return (run.path / "tables" / f"{on_disk}.parquet").is_file()
 
@@ -160,9 +251,30 @@ def _holds(run: Run, name: str) -> bool:
 
 
 def compare(runs: list[Run], values_of: Callable[[Run], Mapping] | None = None) -> pd.DataFrame:
-    """What differs between runs, one row per option, version, input, score or budget term and one
-    column per run. What is the same everywhere is not shown. `values_of` gives the values the
-    options of a run were read as: an option written two ways with one value is not shown."""
+    """Give what differs between runs.
+
+    There is one row per option, version, input, score or budget term and one column per run. What
+    is the same everywhere is not shown. An option written two ways with one value, as `values_of`
+    reads it, is not shown.
+
+    Parameters
+    ----------
+    runs : list[Run]
+        Runs to compare, two at least. Set in `api.verbs.compare`.
+    values_of : Callable[[Run], Mapping] | None, optional
+        Function that gives the values the options of a run were read as, None to compare the
+        written ones.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table indexed by (what, name).
+
+    Raises
+    ------
+    UsageError
+        When fewer than two runs are given.
+    """
     if len(runs) < 2:
         raise UsageError(f"a comparison takes two runs or more, got {len(runs)}", code="E001")
     seen = {run.name: _facts_of(run) for run in runs}
@@ -180,6 +292,19 @@ def compare(runs: list[Run], values_of: Callable[[Run], Mapping] | None = None) 
 
 
 def _facts_of(run: Run) -> dict[tuple[str, str], Any]:
+    """Gather the facts of a run that a comparison shows.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read. Set in `runs.catalog.compare`.
+
+    Returns
+    -------
+    dict[tuple[str, str], Any]
+        Value of each option, version, input, score and mean net budget term (in m3/s) by (what,
+        name).
+    """
     made = run.provenance()
     facts = {("option", k): v for k, v in _flat(run.config()) if k != "run.name"}
     facts["version", "hydromodpy"] = made["hydromodpy"]["version"]
@@ -195,7 +320,20 @@ def _facts_of(run: Run) -> dict[tuple[str, str], Any]:
 
 
 def _one_value(values: list[Mapping], name: str) -> bool:
-    """Whether the option `name`, a dotted path, has one value in every run."""
+    """Whether the option `name`, a dotted path, has one value in every run.
+
+    Parameters
+    ----------
+    values : list[Mapping]
+        Values of the options of each run. Set in `runs.catalog.compare`.
+    name : str
+        Dotted path of the option. Set in `runs.catalog.compare`.
+
+    Returns
+    -------
+    bool
+        True when every run has the option with one value.
+    """
     found = set()
     for node in values:
         for key in name.split("."):
@@ -207,7 +345,20 @@ def _one_value(values: list[Mapping], name: str) -> bool:
 
 
 def _flat(tables: Mapping[str, Any], path: str = "") -> list[tuple[str, Any]]:
-    """The keys of a project file under their dotted names."""
+    """The keys of a project file under their dotted names.
+
+    Parameters
+    ----------
+    tables : Mapping[str, Any]
+        Tables of a project file. From `Run.config`.
+    path : str, optional
+        Dotted prefix of the keys, empty at the top.
+
+    Returns
+    -------
+    list[tuple[str, Any]]
+        (dotted name, value) pairs.
+    """
     out = []
     for key, value in tables.items():
         name = f"{path}{key}"
@@ -216,7 +367,29 @@ def _flat(tables: Mapping[str, Any], path: str = "") -> list[tuple[str, Any]]:
 
 
 def difference(a: Run, b: Run, field: str):
-    """`field` of a minus the one of b, at the dates they share."""
+    """`field` of a minus the one of b, at the dates they share.
+
+    Parameters
+    ----------
+    a : Run
+        First run.
+    b : Run
+        Run subtracted from the first.
+    field : str
+        Name of the field.
+
+    Returns
+    -------
+    xarray.DataArray
+        `field` of `a` minus the one of `b` at the dates they share, with the units of `a`.
+
+    Raises
+    ------
+    MeshError
+        When the two runs have different meshes.
+    NotFoundError
+        When the two runs share no date.
+    """
     one, two = a.grid(), b.grid()
     same = np.array_equal(one.cells, two.cells) and np.allclose(one.vertices, two.vertices)
     if not same:
@@ -236,9 +409,29 @@ def difference(a: Run, b: Run, field: str):
 
 
 def purge(run: Run, names: Iterable[str]) -> int:
-    """Delete fields of a completed run, by name or pattern (`budget_*`), or `solver` for the files
-    of the solver. Give the bytes freed. Only what changes in time goes: the mesh, the properties,
-    the tables and the last state stay, so the run still reads, starts another one and replays."""
+    """Delete fields of a completed run and give the bytes freed.
+
+    A name is a field or a pattern (`budget_*`), or `solver` for the files of the solver. Only what
+    changes in time goes: the mesh, the properties, the tables and the last state stay, so the run
+    still reads, starts another one and replays.
+
+    Parameters
+    ----------
+    run : Run
+        Completed run. From `api.verbs.run_of` or `runs.run.open`.
+    names : Iterable[str]
+        Names or patterns of what to delete.
+
+    Returns
+    -------
+    int
+        Bytes freed.
+
+    Raises
+    ------
+    NotFoundError
+        When a name matches nothing to purge.
+    """
     content = refuse_unfinished(run).manifest()["content"]
     done = run.purged()
     chosen: set[str] = set()
@@ -263,7 +456,18 @@ def purge(run: Run, names: Iterable[str]) -> int:
 
 
 def _purgeable(unit: str) -> bool:
-    """Whether an entry of the manifest is a field over time, or a file of the solver."""
+    """Whether an entry of the manifest is a field over time, or a file of the solver.
+
+    Parameters
+    ----------
+    unit : str
+        Entry of the manifest. Set in `runs.catalog.purge`.
+
+    Returns
+    -------
+    bool
+        True for a field over time or a file of the solver.
+    """
     top, _, rest = unit.partition("/")
     if top == "solver":
         return True
@@ -272,12 +476,32 @@ def _purgeable(unit: str) -> bool:
 
 
 def _matches(unit: str, name: str) -> bool:
+    """Tell whether a name of `purge` selects an entry of the manifest.
+
+    Parameters
+    ----------
+    unit : str
+        Entry of the manifest. Set in `runs.catalog.purge`.
+    name : str
+        Name or pattern, or `solver`. Set in `runs.catalog.purge`.
+
+    Returns
+    -------
+    bool
+        True when the name selects the entry.
+    """
     top, _, rest = unit.partition("/")
     return top == "solver" if name == "solver" else top != "solver" and fnmatch(rest, name)
 
 
 def delete(path: Path) -> None:
-    """Delete a file or a folder that may already be gone."""
+    """Delete a file or a folder that may already be gone.
+
+    Parameters
+    ----------
+    path : Path
+        File or folder to delete.
+    """
     if path.is_dir():
         shutil.rmtree(path)
     else:
@@ -286,7 +510,17 @@ def delete(path: Path) -> None:
 
 @dataclass(frozen=True)
 class Trashed:
-    """A run in the trash."""
+    """A run in the trash.
+
+    Parameters
+    ----------
+    path : Path
+        Folder of the run in the trash.
+    name : str
+        Name of the run.
+    at : datetime
+        Time it was trashed, in UTC.
+    """
 
     path: Path
     name: str
@@ -294,7 +528,25 @@ class Trashed:
 
 
 def trash(run: Run, *, force: bool = False) -> Path:
-    """Move a run to the trash of its project, and give its new folder."""
+    """Move a run to the trash of its project, and give its new folder.
+
+    Parameters
+    ----------
+    run : Run
+        Run to move. From `api.verbs.run_of`.
+    force : bool, optional
+        True to trash a run that other runs start from.
+
+    Returns
+    -------
+    Path
+        New folder of the run.
+
+    Raises
+    ------
+    StoreError
+        When the run is running, or other runs start from it and `force` is False.
+    """
     if run.status == "running":
         raise StoreError(
             f"{run.name} is running, stop it first: `hmp stop {run.path}`", code="E800"
@@ -312,7 +564,18 @@ def trash(run: Run, *, force: bool = False) -> Path:
 
 
 def started_from(run: Run) -> list[Run]:
-    """The other runs of the project that start from the last state of this one."""
+    """The other runs of the project that start from the last state of this one.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose last state others may start from. From `api.verbs.run_of`.
+
+    Returns
+    -------
+    list[Run]
+        Runs that start from it.
+    """
     children = []
     for path in sorted(run.path.parent.glob("*/provenance.json")):
         if run.run_id in [parent["run_id"] for parent in provenance_of(path.parent)["parents"]]:
@@ -321,12 +584,35 @@ def started_from(run: Run) -> list[Run]:
 
 
 def trashed(root: Path | str) -> pd.DataFrame:
-    """The runs in the trash, the last one first."""
+    """The runs in the trash, the last one first.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table with the columns `run`, `trashed` and `folder`.
+    """
     rows = [(t.name, t.at, str(t.path)) for t in _in_trash(root)]
     return pd.DataFrame(rows, columns=["run", "trashed", "folder"])
 
 
 def _in_trash(root: Path | str) -> list[Trashed]:
+    """List the runs in the trash, the last one first.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder.
+
+    Returns
+    -------
+    list[Trashed]
+        Trashed runs.
+    """
     found = []
     for path in (Path(root) / TRASH).glob("*@*"):
         name, _, stamp = path.name.rpartition("@")
@@ -335,7 +621,27 @@ def _in_trash(root: Path | str) -> list[Trashed]:
 
 
 def restore(root: Path | str, name: str) -> Path:
-    """Take back the last trashed run of this name."""
+    """Take back the last trashed run of this name.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder.
+    name : str
+        Name of the run, or of its folder in the trash.
+
+    Returns
+    -------
+    Path
+        Folder of the run under `runs/`.
+
+    Raises
+    ------
+    NotFoundError
+        When the trash holds no run of this name.
+    StoreError
+        When a run folder of this name exists.
+    """
     found = [t for t in _in_trash(root) if name in (t.name, t.path.name)]
     if not found:
         raise NotFoundError(f"no run {name!r} in {Path(root) / TRASH}", code="E002")
@@ -347,7 +653,20 @@ def restore(root: Path | str, name: str) -> Path:
 
 
 def empty_trash(root: Path | str, older_than_days: float = 0.0) -> list[str]:
-    """Delete for good the runs that were trashed at least so many days ago. Give their names."""
+    """Delete for good the runs that were trashed at least so many days ago. Give their names.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder.
+    older_than_days : float, optional
+        Least time in the trash, in days.
+
+    Returns
+    -------
+    list[str]
+        Names of the deleted runs.
+    """
     limit = datetime.now(UTC) - timedelta(days=older_than_days)
     gone = [t for t in _in_trash(root) if t.at <= limit]
     for entry in gone:
@@ -366,6 +685,22 @@ def collect(
 
     The solver files of the completed runs that are old enough, the old trash, the former attempts of a
     run that ended well, and the work folders that a killed process left behind.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder.
+    solver_files_days : float, optional
+        Age in days from which the solver files of a completed run go.
+    trash_days : float, optional
+        Age in days from which a trashed run goes.
+    dry_run : bool, optional
+        True to list without deleting.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table with the columns `what`, `path` and `bytes`.
     """
     root, today = Path(root), datetime.now(UTC)
     rows: list[tuple[str, Path, int]] = []
@@ -393,10 +728,33 @@ def collect(
 
 
 def cited(root: Path | str) -> set[str]:
-    """The digests of every file a run of the project was made from."""
+    """The digests of every file a run of the project was made from.
+
+    Parameters
+    ----------
+    root : Path | str
+        Project folder.
+
+    Returns
+    -------
+    set[str]
+        SHA-256 of each input file.
+    """
     made = [run for run in find(root) if (run.path / "provenance.json").is_file()]
     return {row["sha256"] for run in made for row in run.provenance()["inputs"]}
 
 
 def _bytes(path: Path) -> int:
+    """Sum the sizes of the files under a folder.
+
+    Parameters
+    ----------
+    path : Path
+        Folder to measure. Set in `runs.catalog.collect`.
+
+    Returns
+    -------
+    int
+        Size in bytes.
+    """
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())

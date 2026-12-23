@@ -61,6 +61,24 @@ def band_runoff(bed, areas, stage: float, rate: float) -> float:
     `bed` [m] and `areas` [m2] are the bed elevation and the plan area of the lake in each of
     its cells. A cell is emerged when its bed stands at or above the lake `stage` [m]. The
     emerged area sheds `rate * area`, with `rate` the overland runoff of the catchment [m/s].
+
+    Parameters
+    ----------
+    bed : list[float]
+        Bed elevation of the lake in each of its cells, in m. Set in
+        `solvers.modflow6.libmf6_process.steps`.
+    areas : list[float]
+        Plan area of the lake in each of these cells, in m2. Set in
+        `solvers.modflow6.libmf6_process.steps`.
+    stage : float
+        Stage of the lake, in m. Set in `solvers.modflow6.libmf6_process.steps`.
+    rate : float
+        Overland runoff of the catchment, in m/s. Set in `solvers.modflow6.libmf6_process.steps`.
+
+    Returns
+    -------
+    float
+        Runoff of the emerged bed to the pool, in m3/s.
     """
     return float(rate) * float(np.sum(np.asarray(areas)[np.asarray(bed) >= stage]))
 
@@ -75,16 +93,81 @@ def steps(
     runoff rate `rate` [m/s] and the other lake runoff `base` [m3/s]. `ask`, when given, is
     called before each step with `("ask", time, dt, period, head, stages)` and returns the
     values to write into the library, see the module docstring.
+
+    Parameters
+    ----------
+    mf6 : XmiWrapper
+        Initialized libmf6. Set in `solvers.modflow6.libmf6_process.main`.
+    model : str
+        Name of the flow model in the library, in capitals. Set in
+        `solvers.modflow6.libmf6_process.main`.
+    labels : list[str] | None
+        Names of the flows to read, None to read every flow.
+    with_head : bool
+        True to yield the head of each step, else None.
+    bands : list[dict], optional
+        One entry per lake with exposed-band runoff, from `solvers.modflow6.lakes.lake_bands`.
+    ask : Callable | None, optional
+        Function called before each step with `("ask", time, dt, period, head, stages)`, which
+        returns the values to write.
+
+    Yields
+    ------
+    tuple
+        One `(kstp, kper, dt, time, head, flows)` per time step, dt and time in s, head in m.
+
+    Raises
+    ------
+    RuntimeError
+        When the library gives no flow of a package or no convergence flag.
+    SystemExit
+        When a time step does not converge.
     """
     known = set(mf6.get_output_var_names())
 
     def value(name: str) -> np.ndarray:
+        """Read one variable of the flow model.
+
+        Parameters
+        ----------
+        name : str
+            Address of the variable inside the model.
+
+        Returns
+        -------
+        np.ndarray
+            Copy of the values.
+        """
         return mf6.get_value(f"{model}/{name}")
 
     def scalar(address: str) -> float:
+        """Read the first value of one variable.
+
+        Parameters
+        ----------
+        address : str
+            Full address of the variable in the library.
+
+        Returns
+        -------
+        float
+            The value.
+        """
         return mf6.get_value(address)[0]
 
     def wanted(label: str) -> bool:
+        """Tell whether a flow is to be read.
+
+        Parameters
+        ----------
+        label : str
+            Name of the flow in the budget file of MODFLOW 6.
+
+        Returns
+        -------
+        bool
+            True when `labels` is None or holds it.
+        """
         return labels is None or label in labels
 
     # NODEUSER is empty when every cell is active: the nodes are then the cells of the grid.
@@ -96,13 +179,38 @@ def steps(
         """Values per active node, placed on the cells of the grid.
 
         `X` holds one more row per lake with the IMPLICIT option, after the ones of the nodes.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Values per active node, the last axis over the nodes.
+        empty : float, optional
+            Value of the cells without a node.
+
+        Returns
+        -------
+        np.ndarray
+            Values on the cells of the grid.
         """
         grid = np.full((*values.shape[:-1], n_cells), empty)
         grid[..., cell_of] = values
         return grid
 
     def summed(package: str, name: str) -> np.ndarray:
-        """The rows of a boundary package, summed per cell."""
+        """The rows of a boundary package, summed per cell.
+
+        Parameters
+        ----------
+        package : str
+            Name of the boundary package. Set in `solvers.modflow6.libmf6_process.steps.flows`.
+        name : str
+            Variable of the package with one value per row, such as `SIMVALS`.
+
+        Returns
+        -------
+        np.ndarray
+            Sum of the rows in each cell of the grid.
+        """
         count = int(value(f"{package}/NBOUND")[0])
         nodes = value(f"{package}/NODELIST")[:count]
         rows = value(f"{package}/{name}")[:count]
@@ -124,7 +232,13 @@ def steps(
     stages_address = f"{model}/LAK/XNEWPAK" if f"{model}/LAK/XNEWPAK" in known else None
 
     def write_answer(answer: dict) -> None:
-        """Write the forcings of one step into the memory of MODFLOW 6."""
+        """Write the forcings of one step into the memory of MODFLOW 6.
+
+        Parameters
+        ----------
+        answer : dict
+            Values to write, by forcing name. Set in `solvers.modflow6.libmf6_process.steps`.
+        """
         for name, values in answer.items():
             mf6.get_value_ptr(f"{model}/{address[name]}")[:] = values
 
@@ -140,6 +254,14 @@ def steps(
             address["wells"] = f"{package}/Q"
 
     def flows() -> dict[str, np.ndarray]:
+        """Read the wanted flows of the step just solved.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Flows by their name in the budget file, in m3/s per cell or connection, `DATA-SAT` a
+            fraction and `DATA-SPDIS` in m/s.
+        """
         out: dict[str, np.ndarray] = {}
         for package, kind in packages.items():
             if wanted(kind):
@@ -201,7 +323,20 @@ def steps(
 
 
 def main(job: dict) -> None:
-    """Run the simulation of `job` and write its steps on the standard output."""
+    """Run the simulation of `job` and write its steps on the standard output.
+
+    Parameters
+    ----------
+    job : dict
+        Description of the run: library, folder, model, version, labels, `with_head`, `bands` file
+        and `forcing` flag.
+
+    Raises
+    ------
+    SystemExit
+        When the library version is not the expected one, a step does not converge or the caller
+        closed the pipe.
+    """
     from xmipy import XmiWrapper
 
     # Only the pickles go to the caller: any other print of this process goes to stderr.
@@ -221,7 +356,18 @@ def main(job: dict) -> None:
         stdin = sys.stdin.buffer
 
         def ask(message: tuple):
-            """Send one step request to the caller and wait for the values to write."""
+            """Send one step request to the caller and wait for the values to write.
+
+            Parameters
+            ----------
+            message : tuple
+                Request `("ask", time, dt, period, head, stages)` of one step.
+
+            Returns
+            -------
+            dict
+                Values to write into the library, read from the caller.
+            """
             pickle.dump(message, results, protocol=pickle.HIGHEST_PROTOCOL)
             results.flush()
             return pickle.load(stdin)  # EOF when the caller is gone: end this process

@@ -31,27 +31,96 @@ FILES = {
 
 
 def store_dir(root: Path) -> Path:
+    """Return the folder of the product store of a project.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+
+    Returns
+    -------
+    Path
+        Path `.hmp/products` under the root.
+    """
     return Path(root) / ".hmp" / "products"
 
 
 def product_key(kind: str, parts: dict) -> str:
-    """SHA-256 of the kind and of a JSON dict of what the product depends on."""
+    """SHA-256 of the kind and of a JSON dict of what the product depends on.
+
+    Parameters
+    ----------
+    kind : str
+        Kind of product, such as `terrain`.
+    parts : dict
+        JSON dict of everything the product depends on. Set in `terrain.delineate._flow`.
+
+    Returns
+    -------
+    str
+        Hexadecimal SHA-256 key.
+    """
     text = json.dumps({"kind": kind, **parts}, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def folder_of(root: Path, key: str) -> Path:
+    """Return the folder of the product of a key.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+    key : str
+        Key of the product, from `terrain.products.product_key`.
+
+    Returns
+    -------
+    Path
+        Folder in the store, which may not exist.
+    """
     return store_dir(root) / key[:2] / key
 
 
 def find(root: Path, key: str) -> Path | None:
-    """The folder of a product, or None when the store does not hold it."""
+    """The folder of a product, or None when the store does not hold it.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+    key : str
+        Key of the product, from `terrain.products.product_key`.
+
+    Returns
+    -------
+    Path | None
+        Folder of the product, or None.
+    """
     folder = folder_of(root, key)
     return folder if (folder / "meta.json").exists() else None
 
 
 def put(root: Path, key: str, kind: str, write: Callable[[Path], None]) -> Path:
-    """Write a product with `write(folder)` and move it in place. Return its folder."""
+    """Write a product with `write(folder)` and move it in place. Return its folder.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+    key : str
+        Key of the product, from `terrain.products.product_key`.
+    kind : str
+        Kind of product, written in its `meta.json`.
+    write : Callable[[Path], None]
+        Function that writes the files of the product in the folder it receives.
+
+    Returns
+    -------
+    Path
+        Final folder of the product.
+    """
     final = folder_of(root, key)
     if (final / "meta.json").exists():
         return final
@@ -74,7 +143,17 @@ def put(root: Path, key: str, kind: str, write: Callable[[Path], None]) -> Path:
 
 
 def write_raster(path: Path, raster: Raster, nodata: float | None = None) -> None:
-    """A lossless GeoTIFF (tiled, deflate) of one band, NaN written as `nodata`."""
+    """A lossless GeoTIFF (tiled, deflate) of one band, NaN written as `nodata`.
+
+    Parameters
+    ----------
+    path : Path
+        GeoTIFF file to write. Set in `terrain.products.put_terrain.write`.
+    raster : Raster
+        Band to write.
+    nodata : float | None, optional
+        No-data value of the file, that of the raster when None.
+    """
     import rasterio
     from rasterio.transform import Affine
 
@@ -105,7 +184,20 @@ def write_raster(path: Path, raster: Raster, nodata: float | None = None) -> Non
 
 
 def read_raster(path: Path, nan_nodata: bool = False) -> Raster:
-    """One band of a GeoTIFF as a Raster; no-data turned to NaN when asked (floats only)."""
+    """One band of a GeoTIFF as a Raster; no-data turned to NaN when asked (floats only).
+
+    Parameters
+    ----------
+    path : Path
+        GeoTIFF file. Set in `terrain.products.get_terrain`.
+    nan_nodata : bool, optional
+        True to read the values as float64 with NaN on no-data.
+
+    Returns
+    -------
+    Raster
+        Band 1 with its transform, CRS and no-data value.
+    """
     import rasterio
 
     with rasterio.open(path) as src:
@@ -128,9 +220,40 @@ def put_terrain(
     accumulation: Raster,
     record: dict[str, str] | None = None,
 ) -> Path:
-    """Store the three rasters of the terrain engine with their `terrain.json`."""
+    """Store the three rasters of the terrain engine with their `terrain.json`.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+    key : str
+        Key of the product, from `terrain.products.product_key`.
+    method : str
+        Conditioning method, `provided` for a DEM given conditioned. Set in
+        `terrain.delineate._flow`.
+    conditioned : Raster
+        Conditioned DEM. From `terrain.delineate._flow_of`.
+    pointer : Raster
+        D8 pointer of the conditioned DEM. From `terrain.delineate._flow_of`.
+    accumulation : Raster
+        Flow accumulation in cells, in natural logarithm. From `terrain.delineate._flow_of`.
+    record : dict[str, str] | None, optional
+        Report of the conditioning, None for an empty one. From `terrain.delineate._flow_of`.
+
+    Returns
+    -------
+    Path
+        Folder of the product.
+    """
 
     def write(folder: Path) -> None:
+        """Write the three rasters and `terrain.json` in a folder.
+
+        Parameters
+        ----------
+        folder : Path
+            Temporary folder of the product, from `terrain.products.put`.
+        """
         names = {k: v.format(method=method) for k, v in FILES.items()}
         write_raster(folder / names["conditioned"], conditioned)
         write_raster(folder / names["pointer"], pointer, NODATA)
@@ -155,7 +278,25 @@ def put_terrain(
 
 
 def get_terrain(root: Path, key: str) -> tuple[Raster, Raster, Raster] | None:
-    """(conditioned DEM with NaN on no-data, pointer, accumulation), or None on a miss."""
+    """(conditioned DEM with NaN on no-data, pointer, accumulation), or None on a miss.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+    key : str
+        Key of the product, from `terrain.products.product_key`.
+
+    Returns
+    -------
+    tuple[Raster, Raster, Raster] | None
+        Conditioned DEM, pointer and accumulation, or None.
+
+    Raises
+    ------
+    StoreError
+        When the files do not match `terrain.json`.
+    """
     folder = find(root, key)
     if folder is None:
         return None
@@ -179,7 +320,20 @@ def get_terrain(root: Path, key: str) -> tuple[Raster, Raster, Raster] | None:
 
 
 def get_record(root: Path, key: str) -> dict[str, str]:
-    """What the conditioning of a stored terrain product reported."""
+    """What the conditioning of a stored terrain product reported.
+
+    Parameters
+    ----------
+    root : Path
+        Root folder of the project. From `Call.root`.
+    key : str
+        Key of a stored terrain product. From `terrain.products.product_key`.
+
+    Returns
+    -------
+    dict[str, str]
+        Record of the conditioning, empty when there is none.
+    """
     folder = find(root, key)
     doc = json.loads((folder / "terrain.json").read_text(encoding="utf-8"))
     return doc.get("record", {})

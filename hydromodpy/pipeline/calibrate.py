@@ -79,7 +79,15 @@ from hydromodpy.scoring import source_of_metric
 
 @dataclass(frozen=True)
 class SiteProject:
-    """One site of a calibration: its project, and its row in the table of the sites."""
+    """One site of a calibration: its project, and its row in the table of the sites.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of the site.
+    columns : Mapping[str, Any], optional
+        Row of the site in the table of the sites.
+    """
 
     project: ProjectBase
     columns: Mapping[str, Any] = field(default_factory=dict)
@@ -107,6 +115,45 @@ def calibrate(
     `keep` replace the ones of [calibration], and of each of its phases. `on_trial` sees the line
     of each trial as it ends, and `show` draws them on the terminal. `sites` are the projects of
     several sites, see `campaign`.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with its `[calibration]`.
+    call : Call | None, optional
+        What the run may touch, the one of the project when None.
+    sites : Mapping[str, SiteProject] | None, optional
+        Projects of several sites by name, None for one site.
+    until : str | None, optional
+        Name of the last phase to play, None for all of them.
+    method : str | dict | None, optional
+        Method that replaces the one of `[calibration]` and of each phase, None to keep them.
+    max_trials : int | None, optional
+        Number of trials that replaces the one of `[calibration]` and of each phase, None to keep
+        it.
+    seed : int | None, optional
+        Seed that replaces the one of `[calibration]`, None to keep it.
+    parallel : int | None, optional
+        Number that replaces `parallel` of `[calibration]`, None to keep it.
+    keep : str | int | None, optional
+        Value that replaces `keep` of `[calibration]` and of the phases that keep runs, None to keep
+        it.
+    force : bool, optional
+        True to play again a question already answered.
+    show : bool, optional
+        True to draw the trials on the terminal.
+    on_trial : Callable[[dict], None] | None, optional
+        Function that receives the line of each trial as it ends.
+
+    Returns
+    -------
+    Session
+        Session of the calibration, under `sessions/` of `call.root`.
+
+    Raises
+    ------
+    ConfigError
+        When the project has a `[sites]` table and `sites` is None, or a phase cannot be played.
     """
     call = project.call(call, show=show)
     options = options_of(project)
@@ -165,7 +212,18 @@ def calibrate(
 def _check_every_phase(
     options: CalibrationOptions, steps: list[PhaseOptions], cases: Mapping[str, SiteProject]
 ) -> None:
-    """Refuse a phase that cannot mean anything before the first one is played."""
+    """Refuse a phase that cannot mean anything before the first one is played.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    steps : list[PhaseOptions]
+        Phases to play, in order. From `pipeline.calibrate.asked_of`.
+    cases : Mapping[str, SiteProject]
+        Project of each site by name. Set in `pipeline.calibrate.calibrate` or
+        `pipeline.calibrate.plan`.
+    """
     _check_the_check_periods(options, steps)
     for phase in steps:
         targets = {name: options.targets[name] for name in phase.targets}
@@ -183,10 +241,35 @@ def _check_every_phase(
 
 
 def _check_the_check_periods(options: CalibrationOptions, steps: list[PhaseOptions]) -> None:
-    """Refuse a `check_period` that no target of a session or a phase would read."""
+    """Refuse a `check_period` that no target of a session or a phase would read.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    steps : list[PhaseOptions]
+        Phases to play, in order. From `pipeline.calibrate.asked_of`.
+
+    Raises
+    ------
+    ConfigError
+        When a `check_period` has no series target to read it.
+    """
     unread = {"network", "balance"}
 
     def kinds_of(phase: PhaseOptions) -> set[str]:
+        """Give the kinds of the targets of a phase.
+
+        Parameters
+        ----------
+        phase : PhaseOptions
+            Phase of the calibration. Set in `pipeline.calibrate._check_the_check_periods`.
+
+        Returns
+        -------
+        set[str]
+            Set of target kinds.
+        """
         return {options.targets[name].kind for name in phase.targets}
 
     # the key of the session is for every phase written, also when a call plays only the first ones
@@ -207,7 +290,27 @@ def _check_the_check_periods(options: CalibrationOptions, steps: list[PhaseOptio
 def _search_parts(
     options: CalibrationOptions, phase: PhaseOptions, cases: Mapping[str, SiteProject]
 ) -> list[list[str]]:
-    """The sites of each search of a phase: all together when they share a parameter."""
+    """The sites of each search of a phase: all together when they share a parameter.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    phase : PhaseOptions
+        Phase to search.
+    cases : Mapping[str, SiteProject]
+        Project of each site by name.
+
+    Returns
+    -------
+    list[list[str]]
+        Site names of each search.
+
+    Raises
+    ------
+    ConfigError
+        When a phase mixes shared parameters and parameters of one site.
+    """
     pooled = [is_shared(options.parameters[name]) for name in phase.parameters]
     if len(cases) > 1 and any(pooled) and not all(pooled):
         alone = [n for n, one in zip(phase.parameters, pooled, strict=True) if not one]
@@ -225,14 +328,42 @@ def _unknowns(
     parameters: Mapping[str, Mapping[str, Parameter]],
     cases: Mapping[str, SiteProject],
 ) -> Shared:
-    """What the search of some sites looks for."""
+    """What the search of some sites looks for.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    phase : PhaseOptions
+        Phase to search.
+    parameters : Mapping[str, Mapping[str, Parameter]]
+        Parameters of each site of the search, by site then by name.
+    cases : Mapping[str, SiteProject]
+        Project of each site by name.
+
+    Returns
+    -------
+    Shared
+        What the search of these sites looks for.
+    """
     chosen = {name: options.parameters[name] for name in phase.parameters}
     columns = {site: cases[site].columns for site in parameters}
     return shared(chosen, parameters, columns)
 
 
 def _draw(project: ProjectBase, session: Session, call: Call) -> None:
-    """The figures of the runs a session kept, then the ones of the session."""
+    """The figures of the runs a session kept, then the ones of the session.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project, read for `[figures]`.
+    session : Session
+        Session of the calibration. From `calibration.journal.open_session` or set in
+        `pipeline.calibrate.calibrate`.
+    call : Call
+        What the run may touch. Set in `pipeline.calibrate.calibrate`.
+    """
     if not (project.figures.draw or project.figures.report):
         return
     kept = [session.path.parent.parent / "runs" / name for name in session.runs()]
@@ -245,7 +376,23 @@ def _draw(project: ProjectBase, session: Session, call: Call) -> None:
 
 
 def options_of(project: ProjectBase) -> CalibrationOptions:
-    """The [calibration] of a project, refused when there is none."""
+    """The [calibration] of a project, refused when there is none.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to read.
+
+    Returns
+    -------
+    CalibrationOptions
+        The `[calibration]` section.
+
+    Raises
+    ------
+    ConfigError
+        When the project has no `[calibration]`.
+    """
     if project.calibration is None:
         raise ConfigError(
             "the project has no [calibration], write its parameters and its targets", code="E102"
@@ -256,7 +403,25 @@ def options_of(project: ProjectBase) -> CalibrationOptions:
 def asked_of(
     project: ProjectBase, until: str | None, given: Mapping[str, Any]
 ) -> tuple[CalibrationOptions, list[PhaseOptions]]:
-    """The [calibration] of a project and the phases to play, with what the caller replaces."""
+    """The [calibration] of a project and the phases to play, with what the caller replaces.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with its `[calibration]`.
+    until : str | None
+        Name of the last phase to play, None for all of them.
+    given : Mapping[str, Any]
+        Keys of `[calibration]` that the caller replaces, with their values. Set in
+        `pipeline.calibrate.calibrate` or `pipeline.calibrate.plan`.
+
+    Returns
+    -------
+    options : CalibrationOptions
+        Calibration options with the replaced keys.
+    steps : list[PhaseOptions]
+        Phases to play.
+    """
     written = options_of(project)
     # only what is replaced is read again: a duration once read is no longer a text with its unit
     about = {"parameters": written.parameters, "targets": written.targets}
@@ -268,7 +433,28 @@ def asked_of(
 def _steps_until(
     options: CalibrationOptions, until: str | None, given: Mapping[str, Any]
 ) -> list[PhaseOptions]:
-    """The phases to play, with what the caller replaces."""
+    """The phases to play, with what the caller replaces.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options with what the caller replaces. Set in `pipeline.calibrate.asked_of`.
+    until : str | None
+        Name of the last phase to play, None for all of them.
+    given : Mapping[str, Any]
+        Keys of `[calibration]` that the caller replaces, with their values. Set in
+        `pipeline.calibrate.calibrate` or `pipeline.calibrate.plan`.
+
+    Returns
+    -------
+    list[PhaseOptions]
+        Phases to play, in order.
+
+    Raises
+    ------
+    ConfigError
+        When `until` names no phase.
+    """
     over = {k: v for k, v in given.items() if k in ("method", "max_trials")}
     steps = [phase.model_copy(update=over) for phase in options.steps()]
     if "keep" in given:  # of the last phase, and of the others that keep some
@@ -290,7 +476,24 @@ def _asked(
     cases: Mapping[str, SiteProject],
     root: Path,
 ) -> str:
-    """The digest of what is asked: how it is played changes nothing, unless a method streams."""
+    """The digest of what is asked: how it is played changes nothing, unless a method streams.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    steps : list[PhaseOptions]
+        Phases to play, in order. From `pipeline.calibrate.asked_of`.
+    cases : Mapping[str, SiteProject]
+        Project of each site by name. Set in `pipeline.calibrate.calibrate`.
+    root : Path
+        Folder where the parent runs are found. From `Call.root`.
+
+    Returns
+    -------
+    str
+        SHA-256 digest of the question.
+    """
     streams = any(_method_streams(options, phase) for phase in steps)
     how = {"parallel", "trial_limit", "memory"} - ({"parallel"} if streams else set())
     return sha256_value(
@@ -310,17 +513,54 @@ def _asked(
 
 
 def _method_streams(options: CalibrationOptions, phase: PhaseOptions) -> bool:
+    """Tell whether the method of a phase streams.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    phase : PhaseOptions
+        Phase of the calibration. Set in `pipeline.calibrate._asked`.
+
+    Returns
+    -------
+    bool
+        True when the method of the phase streams.
+    """
     name, _ = method_of(phase.method or options.method)
     return name is not None and method_named(name)[1].streams
 
 
 def _alone(project: ProjectBase) -> dict:
+    """Give the tables of a project without `[calibration]`, `[figures]` and `[sites]`.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to read. Set in `pipeline.calibrate._asked`.
+
+    Returns
+    -------
+    dict
+        Tables of the project.
+    """
     tables = tables_of(project)
     return {k: v for k, v in tables.items() if k not in ("calibration", "figures", "sites")}
 
 
 def _same_files(document: Mapping[str, Any]) -> bool:
-    """Whether the data files a completed session read are still the same."""
+    """Whether the data files a completed session read are still the same.
+
+    Parameters
+    ----------
+    document : Mapping[str, Any]
+        Content of the `session.json` of a session. Set in `pipeline.calibrate.calibrate`.
+
+    Returns
+    -------
+    bool
+        False when a data file that still exists has changed.
+    """
     for row in document.get("sources", []):
         file = Path(row["file"])
         if file.is_file() and sha256_file(file) != row["sha256"]:
@@ -333,7 +573,25 @@ def _same_files(document: Mapping[str, Any]) -> bool:
 
 @dataclass
 class _Play:
-    """A session being played."""
+    """A session being played.
+
+    Parameters
+    ----------
+    stage : Stage
+        Journal, call, options and workers of the session.
+    cases : dict[str, SiteProject]
+        Project of each site by name.
+    found : dict[str, dict[str, float]], optional
+        Values the next phases read, by site then by key, in SI.
+    answer : dict[str, dict[str, float]], optional
+        The same, with the values that the next phases do not read.
+    written : dict[str, dict], optional
+        `answer` as the project writes it.
+    runs : dict[str, str], optional
+        Run of the last answer of each site.
+    doubts : list[str], optional
+        Doubts about the measurements.
+    """
 
     stage: Stage
     cases: dict[str, SiteProject]
@@ -355,7 +613,13 @@ class _Play:
         return self.stage.journal
 
     def phases(self, steps: list[PhaseOptions]) -> None:
-        """Play the phases in their order, and write what each one found."""
+        """Play the phases in their order, and write what each one found.
+
+        Parameters
+        ----------
+        steps : list[PhaseOptions]
+            Phases to play, in order.
+        """
         self.found = {site: {} for site in self.cases}
         self.answer = {site: {} for site in self.cases}
         self.written = {site: {} for site in self.cases}
@@ -403,7 +667,18 @@ class _Play:
         _write_report(self.journal)
 
     def _best(self, rows: list[dict]) -> dict:
-        """The answer of the session so far: every value found, by site."""
+        """The answer of the session so far: every value found, by site.
+
+        Parameters
+        ----------
+        rows : list[dict]
+            Rows of the phases played. Set in `pipeline.calibrate._Play.phases`.
+
+        Returns
+        -------
+        dict
+            Every value found by site, with the cost and trial of the last phase played.
+        """
         names = {key: name for name, key in self.keys.items()}
         cases = {
             site: {
@@ -429,7 +704,20 @@ class _Play:
         return {name: _key_of(self.options, name) for name in self.options.parameters}
 
     def _phase(self, phase: PhaseOptions, last: bool) -> dict:
-        """Play one phase, on all the sites together or on each one."""
+        """Play one phase, on all the sites together or on each one.
+
+        Parameters
+        ----------
+        phase : PhaseOptions
+            Phase to play. Set in `pipeline.calibrate._Play.phases`.
+        last : bool
+            True for the last phase to play. Set in `pipeline.calibrate._Play.phases`.
+
+        Returns
+        -------
+        dict
+            Row of the phase for the journal.
+        """
         parts = _search_parts(self.options, phase, self.cases)
         note(f"phase {phase.name}: {', '.join(phase.parameters)} on {', '.join(phase.targets)}")
         with doing(self.stage.call, "prepare"):
@@ -489,6 +777,20 @@ class _Play:
         """Write the project of the phase with the values found, a file `hmp run` plays.
 
         Give the values as it writes them, in the unit of their keys.
+
+        Parameters
+        ----------
+        phase : PhaseOptions
+            Phase that found the values. Set in `pipeline.calibrate._Play.phases`.
+        site : str
+            Name of the site. Set in `pipeline.calibrate._Play._phase`.
+        values : Mapping[str, float]
+            Values found, by key of the project, in SI. Set in `pipeline.calibrate._Play._phase`.
+
+        Returns
+        -------
+        dict
+            Values as the project writes them, in the unit of their keys.
         """
         document = phase_document(self.cases[site].project, phase, self.found[site])
         name = phase.name if len(self.cases) == 1 else f"{phase.name}-{site}"
@@ -498,11 +800,42 @@ class _Play:
         return {key: written_value(document, key, value) for key, value in values.items()}
 
     def _ready(self, phase: PhaseOptions) -> tuple[dict, dict, dict, dict]:
-        """Prepare every site for a phase, and read the bounds of the parameters in SI."""
+        """Prepare every site for a phase, and read the bounds of the parameters in SI.
+
+        Parameters
+        ----------
+        phase : PhaseOptions
+            Phase to prepare. Set in `pipeline.calibrate._Play.phases`.
+
+        Returns
+        -------
+        briefs : dict
+            Brief of each site.
+        places : dict
+            File of the prepared case of each site.
+        parameters : dict
+            Parameters of each site.
+        ranges : dict
+            Bounds in SI of the fixed ranges, by key.
+        """
         folder = self.journal.path / ".hmp" / "phases" / phase.name
         keys = {name: self.keys[name] for name in phase.parameters}
 
         def one(site: str) -> tuple[Brief, dict[str, Parameter]]:
+            """Prepare one site for the phase.
+
+            Parameters
+            ----------
+            site : str
+                Name of the site.
+
+            Returns
+            -------
+            brief : Brief
+                Brief of the prepared case.
+            parameters : dict[str, Parameter]
+                Parameters of the site.
+            """
             document = phase_document(self.cases[site].project, phase, self.found[site])
             parameters = parameters_of(site, self.cases[site].project, phase, document, keys)
             brief = self.stage.workers.call(
@@ -548,7 +881,32 @@ def parameters_of(
     document: Document,
     keys: Mapping[str, str],
 ) -> dict[str, Parameter]:
-    """The parameters of a phase on a site, in SI. `document` is the project of the phase."""
+    """The parameters of a phase on a site, in SI. `document` is the project of the phase.
+
+    Parameters
+    ----------
+    site : str
+        Name of the site, read by the refusal.
+    project : ProjectBase
+        Project of the site.
+    phase : PhaseOptions
+        Phase of the calibration.
+    document : Document
+        Project of the phase, as tables. From `pipeline.trial.phase_document` or set in
+        `pipeline.calibrate._check_every_phase`.
+    keys : Mapping[str, str]
+        Key of the project each parameter of the phase writes, by parameter name.
+
+    Returns
+    -------
+    dict[str, Parameter]
+        Parameters by name, bounds and start in SI.
+
+    Raises
+    ------
+    ConfigError
+        When a parameter has no bounds, or a phase widens them.
+    """
     own = options_of(project).parameters
     out = {}
     for name, key in keys.items():
@@ -583,14 +941,38 @@ def parameters_of(
 
 
 def _unrecorded(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:
-    """The runs that could not be made, with the reason."""
+    """The runs that could not be made, with the reason.
+
+    Parameters
+    ----------
+    rows : Iterable[Mapping[str, Any]]
+        Rows of the phases played. Set in `pipeline.calibrate._Play.phases`.
+
+    Returns
+    -------
+    dict[str, str]
+        Reason of each run that could not be made, by run name.
+    """
     played = [row for row in rows if row["status"] != "skipped"]
     each = [one for row in played for one in (row.get("sites") or {None: row}).values()]
     return {name: why for one in each for name, why in one["unrecorded"].items()}
 
 
 def _key_of(options: CalibrationOptions, name: str) -> str:
-    """The key of the project a parameter writes."""
+    """The key of the project a parameter writes.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, from `[calibration]`.
+    name : str
+        Name of the parameter.
+
+    Returns
+    -------
+    str
+        Key of the project.
+    """
     return options.parameters[name].key or f"model.{name}"
 
 
@@ -610,6 +992,26 @@ def plan(
     With `prepare`, the site, the data, the mesh and the targets of every phase are made, so a
     missing record or a wrong bound is refused now. The values of a phase that is not played yet
     are the ones of the project.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with its `[calibration]`.
+    call : Call | None, optional
+        What the run may touch, the one of the project when None.
+    sites : Mapping[str, SiteProject] | None, optional
+        Projects of several sites by name, None for one site.
+    until : str | None, optional
+        Name of the last phase to plan, None for all of them.
+    prepare : bool, optional
+        True to make the site, the data, the mesh and the targets of every phase.
+    **given : Any
+        Keys of `[calibration]` that replace the written ones, None values ignored.
+
+    Returns
+    -------
+    list[dict]
+        One row per phase and search.
     """
     call = project.call(call)
     options, steps = asked_of(project, until, {k: v for k, v in given.items() if v is not None})
@@ -677,6 +1079,31 @@ def promote(
     """Make a run of any trial of a session. It is solved, unless a run has the same solution.
 
     `phase` is the last one by default, and `site` has to be named when there are several.
+
+    Parameters
+    ----------
+    session : Session
+        Session that holds the trial.
+    trial : int
+        Number of the trial within its phase.
+    phase : str | None, optional
+        Name of the phase, the last one when None.
+    site : str | None, optional
+        Name of the site, needed when the session has several.
+    call : Call | None, optional
+        What the run may touch.
+
+    Returns
+    -------
+    Run
+        Run of the trial.
+
+    Raises
+    ------
+    NotFoundError
+        When the session has no such trial.
+    UsageError
+        When a site has to be named, or the phase did not end.
     """
     played = [row["name"] for row in session.document["phases"]]
     phase = phase or (played[-1] if played else None)
@@ -726,6 +1153,18 @@ def double_uses(options: CalibrationOptions, sources: list[Mapping[str, Any]]) -
 
     The score is then no proof: the model was given a part of the answer. Two uses are one when the
     files have the same content, whatever their names.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options, read for its targets.
+    sources : list[Mapping[str, Any]]
+        Files the session read, each with `file`, `sha256` and `use`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per measurement used twice.
     """
     out = []
     for name, target in options.targets.items():
@@ -750,6 +1189,19 @@ def moved_recharge(
 
     Where the streams start depends on K / R alone, so the K of such a phase holds for the recharge
     of its trial and for no other.
+
+    Parameters
+    ----------
+    lines : Iterable[Mapping[str, Any]]
+        Lines of the trials in the journal, from `calibration.journal.lines_of`.
+    tolerance : float, optional
+        Relative change of the mean recharge under which two trials count as the same, from
+        `[calibration.report]`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per phase and site with several recharges.
     """
     seen: dict[tuple[str, str], list[float]] = {}
     for line in lines:
@@ -769,7 +1221,22 @@ def moved_recharge(
 def lines_of_the_answers(
     rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]
 ) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
-    """What each search found, with the line its best trial has in the journal."""
+    """What each search found, with the line its best trial has in the journal.
+
+    Parameters
+    ----------
+    rows : Iterable[Mapping[str, Any]]
+        Rows of the phases played. Set in `pipeline.calibrate._Play.phases`.
+    lines : Iterable[Mapping[str, Any]]
+        Lines of the trials in the journal, from `calibration.journal.lines_of`.
+
+    Yields
+    ------
+    searched : Mapping[str, Any]
+        Row of the search.
+    line : Mapping[str, Any]
+        Line of its best trial.
+    """
     searches = {
         (row["name"], site): one
         for row in rows
@@ -787,6 +1254,18 @@ def far_streams(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, 
 
     The rule is the Eq. 4 of Abherve et al. (2023), read at the answer alone: a trial on the way
     there may be anywhere.
+
+    Parameters
+    ----------
+    rows : Iterable[Mapping[str, Any]]
+        Rows of the phases played. Set in `pipeline.calibrate._Play.phases`.
+    lines : Iterable[Mapping[str, Any]]
+        Lines of the trials in the journal, from `calibration.journal.lines_of`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per answer, phase, site and network too far from the map.
     """
     out = {}
     for _, line in lines_of_the_answers(rows, lines):
@@ -804,7 +1283,20 @@ def far_streams(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, 
 
 
 def lost_dates(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]) -> list[str]:
-    """A sentence for each answer whose cost leaves observations out, for want of a model value."""
+    """A sentence for each answer whose cost leaves observations out, for want of a model value.
+
+    Parameters
+    ----------
+    rows : Iterable[Mapping[str, Any]]
+        Rows of the phases played. Set in `pipeline.calibrate._Play.phases`.
+    lines : Iterable[Mapping[str, Any]]
+        Lines of the trials in the journal, from `calibration.journal.lines_of`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per answer and target with observations left out.
+    """
     out = []
     for searched, line in lines_of_the_answers(rows, lines):
         for site, case in line["cases"].items():
@@ -821,5 +1313,11 @@ def lost_dates(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, A
 
 
 def _write_report(journal: Journal) -> None:
-    """report.md, from what session.json says."""
+    """report.md, from what session.json says.
+
+    Parameters
+    ----------
+    journal : Journal
+        Journal of the session.
+    """
     atomic_write_text(journal.path / "report.md", report_of(journal.document))

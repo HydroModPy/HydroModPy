@@ -28,10 +28,40 @@ def downstream(
     """The discharge (m3/s), and with a solute its mass flow (kg/s) and concentration (kg/m3).
 
     `time` is a date or the rank of a saved period, the last one when unset.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+    solute : str | None, optional
+        Name of the solute, None for the discharge alone.
+    time : str | int, optional
+        Date or rank of a saved period, the last one when unset.
+    engine : str, optional
+        Name of the terrain engine in `TERRAIN_ENGINES`.
+
+    Returns
+    -------
+    xr.Dataset
+        Fields on the pixels of the DEM with the coordinates `x` and `y`.
     """
     period = run.period(time)
 
     def at(name: str, of: str | None = None) -> np.ndarray:
+        """Read a field of the run at the chosen period, with 0 in place of NaN.
+
+        Parameters
+        ----------
+        name : str
+            Name of the field.
+        of : str | None, optional
+            Solute of a concentration field, None for the others.
+
+        Returns
+        -------
+        np.ndarray
+            float64 values of the field.
+        """
         chosen = run.field(name, of).isel(time=period)
         return np.nan_to_num(np.asarray(chosen.values, dtype=float))
 

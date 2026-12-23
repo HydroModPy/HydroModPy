@@ -63,6 +63,28 @@ BOUNDS = {
 
 
 def _bounded(pid: str, value: float, where: str | None = None) -> float:
+    """Return a property value, refused outside its physical range.
+
+    Parameters
+    ----------
+    pid : str
+        Property name, a key of `BOUNDS` to be checked.
+    value : float
+        Value in SI, angles in degrees. From `units.to_si`.
+    where : str | None, optional
+        Place of the value named in the refusal, None for none. Set in
+        `model.properties.zone_values`.
+
+    Returns
+    -------
+    float
+        `value` unchanged.
+
+    Raises
+    ------
+    ValueError
+        When the value is outside the bounds of the property.
+    """
     if pid in BOUNDS:
         label, low, high, unit = BOUNDS[pid]
         if not low <= value <= high:
@@ -72,6 +94,26 @@ def _bounded(pid: str, value: float, where: str | None = None) -> float:
 
 
 def _bounded_cells(pid: str, values: np.ndarray, covered: np.ndarray | None, layer: int) -> None:
+    """Refuse cells whose property is outside its physical range.
+
+    Parameters
+    ----------
+    pid : str
+        Property name, a property without bounds is not checked. Set in
+        `model.properties.map_properties`.
+    values : np.ndarray
+        Value of each cell, in SI. Set in `model.properties._map_one`.
+    covered : np.ndarray | None
+        Cells that hold a value and are checked, None to check all cells. Set in
+        `model.properties._map_one`.
+    layer : int
+        Index of the layer, 0 at the top, named in the refusal. Set in `model.properties._map_one`.
+
+    Raises
+    ------
+    ConfigError
+        When a checked cell is outside the bounds or not finite (E101).
+    """
     if pid not in BOUNDS:
         return
     label, low, high, unit = BOUNDS[pid]
@@ -90,7 +132,31 @@ def _bounded_cells(pid: str, values: np.ndarray, covered: np.ndarray | None, lay
 def si_value(
     pid: str, raw: float | str, unit: str | None = None, where: str | None = None
 ) -> float:
-    """A value of a property in SI, a number or a text such as `'1e-5 m/s'`, within its bounds."""
+    """A value of a property in SI, a number or a text such as `'1e-5 m/s'`, within its bounds.
+
+    Parameters
+    ----------
+    pid : str
+        Property name, a key of `KINDS`.
+    raw : float | str
+        Value as written, a number or a text with its unit.
+    unit : str | None, optional
+        Unit of a value written as a number or a text without unit, None for SI. From
+        `PropertyValue.unit`.
+    where : str | None, optional
+        Place of the value named in the refusal, None for none. Set in
+        `model.properties.zone_values`.
+
+    Returns
+    -------
+    float
+        Value in SI, angles in degrees.
+
+    Raises
+    ------
+    ValueError
+        When the unit is given twice or the value is outside the bounds.
+    """
     kind = KINDS[pid]
     number, inline = parse(raw) if isinstance(raw, str) else (float(raw), "")
     if inline and unit:
@@ -99,7 +165,27 @@ def si_value(
 
 
 def zone_values(pid: str, field: PropertyValue, folder: Path = Path(".")) -> dict[str, float]:
-    """The SI value of each zone, from `values` or from the table `path` of the project `folder`."""
+    """The SI value of each zone, from `values` or from the table `path` of the project `folder`.
+
+    Parameters
+    ----------
+    pid : str
+        Property name.
+    field : PropertyValue
+        Table of the property in `[model]`, with `values` or `path`.
+    folder : Path, optional
+        Project folder where a relative `path` starts. From `Given.folder`.
+
+    Returns
+    -------
+    dict[str, float]
+        Value in SI of each zone, by zone name.
+
+    Raises
+    ------
+    ConfigError
+        When the table file is missing or has no `key_column` or `value_column` (E101).
+    """
     raw = field.values
     if raw is None:
         table = folder / field.path
@@ -125,6 +211,19 @@ def declared_values(
     It is the value before the vertical profile, so a decay with depth does not change it. A
     uniform property has one zone, the catchment. A property read from a map has no single
     value, so its value is NaN.
+
+    Parameters
+    ----------
+    properties : Mapping[str, PropertyValue]
+        Declared properties by name, from `model.properties.properties_of`.
+    folder : Path, optional
+        Project folder where the relative path of a zone table starts. From `Given.folder`.
+
+    Returns
+    -------
+    dict[str, dict[str, float]]
+        Value of each zone of each property in SI, multiplied by `factor`, NaN for a property read
+        from a map.
     """
     declared = {}
     for pid, field in properties.items():
@@ -138,12 +237,43 @@ def declared_values(
 
 
 def k33_of(K: np.ndarray, K33: np.ndarray | None, K_over_Kv: float) -> np.ndarray:
-    """Vertical conductivity (m/s): the declared field, else `K / K_over_Kv`."""
+    """Vertical conductivity (m/s): the declared field, else `K / K_over_Kv`.
+
+    Parameters
+    ----------
+    K : np.ndarray
+        Horizontal hydraulic conductivity, in m/s. From `Model.K` or `Sim.model`.
+    K33 : np.ndarray | None
+        Declared vertical hydraulic conductivity, in m/s, None when not declared. From `Model.K33`
+        or `Sim.model`.
+    K_over_Kv : float
+        Ratio of horizontal to vertical conductivity, used when `K33` is None. From
+        `Model.K_over_Kv` or `Sim.model`.
+
+    Returns
+    -------
+    np.ndarray
+        Vertical hydraulic conductivity in m/s.
+    """
     return K / K_over_Kv if K33 is None else K33
 
 
 def _coverage_hint(label: str, field: PropertyValue | None) -> str:
-    """One sentence on where to find the value a cell is missing: its map, zones or key."""
+    """One sentence on where to find the value a cell is missing: its map, zones or key.
+
+    Parameters
+    ----------
+    label : str
+        Property name shown in the sentence.
+    field : PropertyValue | None
+        Table of the property in `[model]`, None when it is not declared. From
+        `model.properties.properties_of` or set in `model.properties.require_positive_storage`.
+
+    Returns
+    -------
+    str
+        Sentence with a leading space, on the map, the zones or the key to fix.
+    """
     if field is not None and field.map is not None:
         return f" Extend map {field.map!r} to the model extent, or fill its nodata pixels."
     if field is not None and field.zones is not None:
@@ -157,7 +287,25 @@ def _coverage_hint(label: str, field: PropertyValue | None) -> str:
 def require_positive(
     values: np.ndarray, active: np.ndarray, label: str, field: PropertyValue | None
 ) -> None:
-    """Refuse zero, negative, or non-finite values on any active cell."""
+    """Refuse zero, negative, or non-finite values on any active cell.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Property on the cells, (nlay, n). Set in `model.properties.map_properties`.
+    active : np.ndarray
+        Cells that are active, (nlay, n). Set in `model.properties.map_properties`.
+    label : str
+        Property name shown in the refusal.
+    field : PropertyValue | None
+        Table of the property in `[model]`, None when it is not declared. From
+        `model.properties.properties_of`.
+
+    Raises
+    ------
+    SolverError
+        When an active cell is zero, negative or not finite (E405).
+    """
     invalid = active & ~(np.isfinite(values) & (values > 0.0))
     if not invalid.any():
         return
@@ -185,6 +333,31 @@ def require_positive_storage(
     cells; Ss = 0 on a convertible cell stays allowed (the Dupuit approximation). Nothing
     is checked when every period is steady. `active` and `convertible` broadcast against
     the `(nlay, n)` arrays. Arrays are `(nlay, n)`; `steady` holds one flag per period.
+
+    Parameters
+    ----------
+    sy : np.ndarray | None
+        Specific yield, (nlay, n), None when the model has none. From `Model.Sy` or set in
+        `model.model.hydraulic_properties`.
+    ss : np.ndarray | None
+        Specific storage in 1/m, (nlay, n), None when the model has none. From `Model.Ss` or set in
+        `model.model.hydraulic_properties`.
+    active : np.ndarray
+        Active cells, broadcast against (nlay, n). Set in `model.model.hydraulic_properties` or
+        `solvers.check_storage`.
+    convertible : np.ndarray
+        True on the cells whose storage is the specific yield, broadcast against (nlay, n). Set in
+        `model.model.hydraulic_properties` or `solvers.check_storage`.
+    steady : np.ndarray
+        One flag per period, True for a steady period. From `TimeAxis.steady`.
+    properties : Mapping[str, PropertyValue] | None, optional
+        Declared properties by name, used to word the hint, None for none. From
+        `model.properties.properties_of`.
+
+    Raises
+    ------
+    SolverError
+        When a transient model reads a storage that is zero, negative or not finite (E405).
     """
     if np.all(np.asarray(steady, dtype=bool)):
         return
@@ -218,6 +391,36 @@ def _zonal(
     fractions: dict[tuple[str, CellSampling], ZoneFractions],
     folder: Path,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Map a property given per zone onto the cells.
+
+    Parameters
+    ----------
+    pid : str
+        Property name. Set in `model.properties.map_properties`.
+    field : PropertyValue
+        Table of the property in `[model]`, with `zones`. Set in `model.properties.map_properties`.
+    grid : Grid
+        Mesh that receives the values, from `pipeline.mesh.mesh_of`.
+    supports : Mapping[str, Support]
+        Zone supports by name, from `[model.zones]` and the geology.
+    fractions : dict[tuple[str, CellSampling], ZoneFractions]
+        Cache of zone shares by support name and sampling, filled here. Set in
+        `model.properties.map_properties`.
+    folder : Path
+        Project folder where a relative `path` starts. From `Given.folder`.
+
+    Returns
+    -------
+    values : np.ndarray
+        Area-weighted sum of the zone values on each cell, in SI.
+    covered : np.ndarray
+        True on the cells that a zone reaches.
+
+    Raises
+    ------
+    ConfigError
+        When the zones are not declared or a zone has no value (E101).
+    """
     sid = field.zones
     if sid not in supports:
         raise ConfigError(
@@ -248,6 +451,45 @@ def _map_one(
     read: dict[tuple[str, str, CellSampling], np.ndarray],
     folder: Path,
 ) -> np.ndarray:
+    """Map one property onto the layers and cells.
+
+    The value is uniform, read from a map or given per zone, then scaled by `factor` and the depth
+    profile.
+
+    Parameters
+    ----------
+    pid : str
+        Property name. Set in `model.properties.map_properties`.
+    field : PropertyValue
+        Table of the property in `[model]`. Set in `model.properties.map_properties`.
+    grid : Grid
+        Mesh that receives the values, from `pipeline.mesh.mesh_of`.
+    interfaces : np.ndarray
+        Elevations in m of the ground, then of the base of each layer, (nlay + 1, n). Set in
+        `model.properties.map_properties`.
+    supports : Mapping[str, Support]
+        Zone supports by name, from `[model.zones]` and the geology.
+    maps : Mapping[str, Raster]
+        Rasters by map name, from `[data.maps]`.
+    fractions : dict[tuple[str, CellSampling], ZoneFractions]
+        Cache of zone shares by support name and sampling, filled here. Set in
+        `model.properties.map_properties`.
+    read : dict[tuple[str, str, CellSampling], np.ndarray]
+        Cache of cell averages by map name, mean and sampling, filled here. Set in
+        `model.properties.map_properties`.
+    folder : Path
+        Project folder where a relative `path` starts. From `Given.folder`.
+
+    Returns
+    -------
+    np.ndarray
+        Property in SI, (nlay, n).
+
+    Raises
+    ------
+    ConfigError
+        When a map is not declared or a cell is outside the bounds (E101).
+    """
     n, nlay = len(grid.cells), interfaces.shape[0] - 1
     covered, scale = None, 1.0
     if field.map is not None:
@@ -290,7 +532,30 @@ def map_properties(
     maps: Mapping[str, Raster] | None = None,
     folder: Path = Path("."),
 ) -> dict[str, np.ndarray]:
-    """Map the declared properties to `(nlay, n)` float64 SI arrays on `column` interfaces."""
+    """Map the declared properties to `(nlay, n)` float64 SI arrays on `column` interfaces.
+
+    Parameters
+    ----------
+    properties : Mapping[str, PropertyValue]
+        Declared properties by name, from `model.properties.properties_of`.
+    grid : Grid
+        Mesh that receives the values, from `pipeline.mesh.mesh_of`.
+    column : Column
+        Layers of the mesh, with ground elevation, layer bottoms and active cells. Set in
+        `model.model.build`.
+    supports : Mapping[str, Support] | None, optional
+        Zone supports by name, from `[model.zones]` and the geology, None for none.
+    maps : Mapping[str, Raster] | None, optional
+        Rasters by map name, from `[data.maps]`, None for none.
+    folder : Path, optional
+        Project folder where the relative path of a zone table starts. From `Given.folder`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Arrays `K`, `K33` (None without Kv), `Sy`, `Ss` (zeros when absent) and the declared tensor
+        properties, each (nlay, n) in SI.
+    """
     interfaces = np.vstack([np.asarray(column.ground)[None, :], np.asarray(column.botm)])
     fractions: dict[tuple[str, CellSampling], ZoneFractions] = {}
     read: dict[tuple[str, str, CellSampling], np.ndarray] = {}
@@ -313,7 +578,20 @@ def map_properties(
 
 
 def properties_of(options: PropertyOptions, *, transient: bool) -> dict[str, PropertyValue]:
-    """The properties the user declared, with the assumed storage of a transient model."""
+    """The properties the user declared, with the assumed storage of a transient model.
+
+    Parameters
+    ----------
+    options : PropertyOptions
+        Keys of the `[model]` table.
+    transient : bool
+        True for a transient model, which gets the assumed `Sy` and `Ss` when they are not declared.
+
+    Returns
+    -------
+    dict[str, PropertyValue]
+        Declared properties by name, empty when the model declares none.
+    """
     found = {pid: getattr(options, pid) for pid in PROPERTY_IDS}
     found = {pid: field for pid, field in found.items() if field is not None}
     if found and transient:
@@ -523,7 +801,20 @@ class PropertyOptions(Options):
 
 
 def maps_exist(model, data) -> str | None:
-    """Every map a property or the column reads is declared in [data.maps]."""
+    """Every map a property or the column reads is declared in [data.maps].
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when all maps are declared.
+    """
     read = {name: "the column" for name in model.map_names}
     for pid, field in properties_of(model, transient=False).items():
         if field.map is not None:
@@ -545,6 +836,21 @@ def _profile_transmissivity_error_pct(
     f(z) = max(exp(-z / zc), m) over the column of depth D = `depth_m`, that is
     zc (1 - exp(-zf / zc)) + m (D - zf), where zf = min(D, -zc ln m) is the depth at which
     the floor m takes over (zf = D without a floor).
+
+    Parameters
+    ----------
+    profile : VerticalProfile
+        Depth profile of K, exponential and not graded. Set in
+        `model.properties.warn_a_k_profile_on_few_layers`.
+    layers : Layers
+        Layering of the column, from `[model.layers]`.
+    depth_m : float
+        Thickness of the column in m. Set in `model.properties.warn_a_k_profile_on_few_layers`.
+
+    Returns
+    -------
+    float
+        Relative error in per cent of the layered transmissivity against the exact integral.
     """
     depth = float(depth_m)
     shares = np.concatenate(([0.0], layer_proportions(layers)))
@@ -567,6 +873,11 @@ def warn_a_k_profile_on_few_layers(model) -> None:
     shares of it. Otherwise the column of each cell or the law is not known here, and the
     warning carries no number. A one-layer solver gets the same warning, since it reads one
     K per column.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
     """
     layers = model.layers
     profile = None if model.K is None else model.K.profile

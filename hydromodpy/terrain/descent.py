@@ -39,10 +39,34 @@ BasinRule = Literal["near_point", "within_polygon", "largest_basin"]
 
 
 def _bad_input(message: str) -> TerrainError:
+    """Build the refusal of an invalid input of the descent (E1003).
+
+    Parameters
+    ----------
+    message : str
+        Sentence of the refusal.
+
+    Returns
+    -------
+    TerrainError
+        Error to raise.
+    """
     return TerrainError(message, code="E1003")
 
 
 def _cannot_drain(message: str) -> TerrainError:
+    """Build the refusal of a cell that cannot drain (E1002).
+
+    Parameters
+    ----------
+    message : str
+        Sentence of the refusal.
+
+    Returns
+    -------
+    TerrainError
+        Error to raise.
+    """
     return TerrainError(message, code="E1002")
 
 
@@ -59,13 +83,41 @@ def priority_flood(
     tolerance: float = 0.0,
     every_cell: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Flood `values` from the seeds, always through the lowest rim (Barnes et al. 2014),
-    over a neighbour list, so it serves a mesh of any cell arity. A non-finite value marks an
-    inactive cell, never raised and never crossed. `step` is the slope added above the rim,
-    one number or one value per raised cell. `pin` gives one receiver per cell (-1 for
-    none): a pinned cell is entered from its pin only. A cell within `tolerance` above the
-    level is raised like a cell below it. With `every_cell`, a finite cell never reached
-    from a seed is refused. Returns the flooded copy and the raised mask."""
+    """Flood `values` from the seeds, always through the lowest rim (Barnes et al. 2014).
+
+    It walks a neighbour list, so it serves a mesh of any cell arity. A non-finite value marks an
+    inactive cell, never raised and never crossed. `step` is the slope added above the rim, one
+    number or one value per raised cell. `pin` gives one receiver per cell (-1 for none): a pinned
+    cell is entered from its pin only. A cell within `tolerance` above the level is raised like a
+    cell below it. With `every_cell`, a finite cell never reached from a seed is refused.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Elevation of each cell, non-finite on inactive cells. Set in `terrain.descent.build_descent`
+        or `terrain.descent.fill_depressions_on_graph`.
+    adjacency : list[set[int]]
+        Neighbour set of each cell.
+    seeds : np.ndarray
+        Boolean mask of the cells the flood starts from. Set in `terrain.descent.build_descent` or
+        `terrain.descent.fill_depressions_on_graph`.
+    step : float | np.ndarray
+        Rise added above the flood level on a raised cell, one number or one value per cell.
+    pin : np.ndarray | None, optional
+        Receiver imposed on each cell, -1 for none. From `terrain.descent._resolve_pins`.
+    tolerance : float, optional
+        Height above the flood level under which a cell is still raised. From
+        `terrain.descent._flood_tolerance`.
+    every_cell : bool, optional
+        Refuse a finite cell the flood never reaches.
+
+    Returns
+    -------
+    surface : np.ndarray
+        Flooded copy of `values`, one-dimensional.
+    raised : np.ndarray
+        Boolean mask of the raised cells.
+    """
     surface = np.array(values, dtype="float64").reshape(-1)
     visited = ~np.isfinite(surface)
     raised = np.zeros(surface.size, dtype=bool)
@@ -108,7 +160,17 @@ def priority_flood(
 
 @dataclass(frozen=True, slots=True)
 class DepressionFillReport:
-    """The filled surface and what the flood had to raise."""
+    """The filled surface and what the flood had to raise.
+
+    Parameters
+    ----------
+    surface : np.ndarray
+        Filled elevation of each cell.
+    n_filled : int
+        Number of cells raised by more than half the rise of one step.
+    max_fill : float
+        Largest raise of these cells.
+    """
 
     surface: np.ndarray
     n_filled: int
@@ -122,9 +184,29 @@ def fill_depressions_on_graph(
     *,
     epsilon: float = DescentNumbers().fill_rise,
 ) -> DepressionFillReport:
-    """`values` with every closed depression raised to its spill level. `outlets` is the
-    mask of the cells water may leave through; an empty mask would raise every cell to
-    the highest rim, so it is refused."""
+    """Raise every closed depression of `values` to its spill level.
+
+    `outlets` is the mask of the cells water may leave through. An empty mask would raise every cell
+    to the highest rim, so it is refused.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Elevation of each cell, non-finite on inactive cells. Set in
+        `model.descent.closed_depressions` or `terrain.network._conditioned_receiver_graph`.
+    adjacency : list[set[int]]
+        Neighbour set of each cell. From `terrain.routing.cell_adjacency_from_face_connectivity` or
+        set in `terrain.network._conditioned_receiver_graph`.
+    outlets : np.ndarray
+        Boolean mask of the cells water may leave through. From `terrain.routing.domain_edge_cells`.
+    epsilon : float, optional
+        Rise added per step above the spill level.
+
+    Returns
+    -------
+    DepressionFillReport
+        Filled surface and what was raised.
+    """
     surface = np.array(values, dtype="float64").reshape(-1)
     finite = np.isfinite(surface)
     seeds = np.asarray(outlets, dtype=bool).reshape(-1)
@@ -153,6 +235,22 @@ def fill_depressions_on_graph(
 
 
 def _mask_of(values: np.ndarray, n_cells: int, name: str) -> np.ndarray:
+    """Flatten a mask and check that it has one value per cell.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Mask over the cells.
+    n_cells : int
+        Number of cells of the top. Set in `terrain.descent.build_descent`.
+    name : str
+        Name of the mask in the refusal.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of length `n_cells`.
+    """
     mask = np.asarray(values, dtype=bool).reshape(-1)
     if mask.size != n_cells:
         raise _bad_input(f"{name} holds {mask.size} cells, the top {n_cells}")
@@ -160,7 +258,14 @@ def _mask_of(values: np.ndarray, n_cells: int, name: str) -> np.ndarray:
 
 
 def _refuse_pin_cycle(pin: np.ndarray) -> None:
-    """Refuse pins that close a loop, naming a cell of it."""
+    """Refuse pins that close a loop, naming a cell of it.
+
+    Parameters
+    ----------
+    pin : np.ndarray
+        Pinned receiver of each cell, -1 where free. Set in `terrain.descent._resolve_pins` or
+        `terrain.descent.pin_channel`.
+    """
     state = np.zeros(pin.size, dtype=np.int8)  # 0 new, 1 on the current path, 2 done
     for start in np.flatnonzero(pin >= 0).tolist():
         path: list[int] = []
@@ -185,7 +290,30 @@ def _resolve_pins(
     lakes: np.ndarray,
     n_cells: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Validate the channel and its pins; return `(channel mask, pins)` on the graph."""
+    """Validate the channel and its pins; return `(channel mask, pins)` on the graph.
+
+    Parameters
+    ----------
+    pinned_receiver : np.ndarray | None
+        Receiver imposed on each cell, -1 where free, None for none.
+    channel : np.ndarray | None
+        Boolean mask of the channel cells, None without a channel.
+    routable : np.ndarray
+        Boolean mask of the cells of the graph. From `terrain.descent._mask_of`.
+    on_graph : np.ndarray
+        Routable cells with a finite top. Set in `terrain.descent.build_descent`.
+    lakes : np.ndarray
+        Lake number of each cell, -1 off the lakes. From `terrain.descent._lake_ids`.
+    n_cells : int
+        Number of cells. Set in `terrain.descent.build_descent`.
+
+    Returns
+    -------
+    channel : np.ndarray
+        Boolean mask of the channel cells on the graph.
+    pin : np.ndarray
+        Pinned receiver of each cell, -1 where free.
+    """
     pin = np.full(n_cells, -1, dtype=int)
     if pinned_receiver is not None:
         values = np.asarray(pinned_receiver).reshape(-1)
@@ -236,9 +364,25 @@ def _resolve_pins(
 
 @dataclass(frozen=True, slots=True)
 class DescentBasin:
-    """The cells that drain through the outlet: `mask` holds the outlet, `rule` says how the
-    outlet was found (near a point, within the watershed polygon, or the largest basin of
-    the domain), `seeded_at_outlet` says D was flooded from it."""
+    """The cells that drain through the outlet.
+
+    `mask` holds the outlet, `rule` says how the outlet was found (near a point, within the
+    watershed polygon, or the largest basin of the domain), `seeded_at_outlet` says D was flooded
+    from it.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask of the cells of the basin.
+    outlet : int
+        Index of the outlet cell.
+    rule : BasinRule
+        Rule that found the outlet.
+    area_m2 : float
+        Area of the basin, in m2.
+    seeded_at_outlet : bool
+        True when the flood was seeded at the outlet.
+    """
 
     mask: np.ndarray
     outlet: int
@@ -254,14 +398,53 @@ class DescentBasin:
 
 @dataclass(frozen=True, slots=True)
 class Descent:
-    """A filled copy of the model top and the receiver graph it defines. `base_level` holds
-    the flood seeds (the rim of the routable domain plus the declared constant-head cells,
-    which `constant_head` flags apart); every routable cell outside it has a receiver and
-    the chains never cycle. `raised` flags the cells the flood raised, `pinned` the channel
-    cells whose receiver is their pin, and the report counts them apart from the lakes
+    """A filled copy of the model top and the receiver graph it defines.
+
+    `base_level` holds the flood seeds (the rim of the routable domain plus the declared
+    constant-head cells, which `constant_head` flags apart). Every routable cell outside it has a
+    receiver and the chains never cycle. `raised` flags the cells the flood raised, `pinned` the
+    channel cells whose receiver is their pin, and the report counts them apart from the lakes
     (`n_raised`/`n_lake_flooded`/`n_pinned_raised` with their maxima). `adjacency` holds the
-    neighbour sets the flood walked, `dam_foot` the cells below the dams, `basin` the basin
-    at the outlet."""
+    neighbour sets the flood walked, `dam_foot` the cells below the dams, `basin` the basin at the
+    outlet.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Downslope metric, which holds the receiver graph.
+    surface : np.ndarray
+        Filled copy of the top, one value per cell.
+    adjacency : list[set[int]] | None
+        Neighbour set of each cell, None once dropped.
+    base_level : np.ndarray
+        Boolean mask of the flood seeds.
+    constant_head : np.ndarray
+        Boolean mask of the constant-head cells among the seeds.
+    raised : np.ndarray
+        Boolean mask of the cells the flood raised.
+    lake_of : np.ndarray
+        Lake number of each cell, -1 off the lakes.
+    channel : np.ndarray
+        Boolean mask of the channel cells.
+    pinned : np.ndarray
+        Boolean mask of the cells whose receiver is their pin.
+    n_raised : int
+        Number of raised cells outside the lakes.
+    max_raise_m : float
+        Largest raise outside the lakes, in m.
+    n_lake_flooded : int
+        Number of raised lake cells.
+    max_lake_flood_m : float
+        Largest raise of a lake cell, in m.
+    n_pinned_raised : int
+        Number of raised pinned cells.
+    max_pinned_raise_m : float
+        Largest raise of a pinned cell, in m.
+    dam_foot : np.ndarray, optional
+        Indices of the cells below the dams.
+    basin : DescentBasin | None, optional
+        Basin at the outlet, None when not computed.
+    """
 
     metric: DownslopeMetric
     surface: np.ndarray
@@ -288,12 +471,36 @@ class Descent:
 
 
 def stopping_receiver(descent: Descent) -> np.ndarray:
-    """Receiver of a walk that ends where water leaves the model: -1 on constant head."""
+    """Receiver of a walk that ends where water leaves the model: -1 on constant head.
+
+    Parameters
+    ----------
+    descent : Descent
+        Filled top and its receivers, from `terrain.descent.build_descent`.
+
+    Returns
+    -------
+    np.ndarray
+        Receiver of each cell, -1 on constant head.
+    """
     return np.where(descent.constant_head, -1, descent.receiver)
 
 
 def drains_to(descent: Descent, outlet: int) -> np.ndarray:
-    """Cells whose receiver chain passes through `outlet`, outlet included."""
+    """Cells whose receiver chain passes through `outlet`, outlet included.
+
+    Parameters
+    ----------
+    descent : Descent
+        Filled top and its receivers, from `terrain.descent.build_descent`.
+    outlet : int
+        Index of the outlet cell. From `terrain.routing.resolve_outlet`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask over the cells.
+    """
     receiver = descent.receiver
     outlet = int(outlet)
     if not descent.metric.graph.active[outlet]:
@@ -310,12 +517,41 @@ def drains_to(descent: Descent, outlet: int) -> np.ndarray:
 
 
 def active_surface_mask(topography: np.ndarray, *, nodata_floor: float = -9000.0) -> np.ndarray:
-    """True for the cells with a finite surface above the no-data floor."""
+    """True for the cells with a finite surface above the no-data floor.
+
+    Parameters
+    ----------
+    topography : np.ndarray
+        Elevation of each cell. Set in `terrain.network.build_network_geometry`.
+    nodata_floor : float, optional
+        Value at or below which a cell holds no data.
+
+    Returns
+    -------
+    np.ndarray
+        One-dimensional boolean mask.
+    """
     surface = np.asarray(topography, dtype=float).reshape(-1)
     return np.isfinite(surface) & (surface > float(nodata_floor))
 
 
 def _lake_ids(lake_of: np.ndarray | None, n_cells: int, on_graph: np.ndarray) -> np.ndarray:
+    """Check the lake numbers of the cells.
+
+    Parameters
+    ----------
+    lake_of : np.ndarray | None
+        Lake number of each cell, -1 off the lakes, None without lakes.
+    n_cells : int
+        Number of cells. Set in `terrain.descent.build_descent`.
+    on_graph : np.ndarray
+        Routable cells with a finite top. Set in `terrain.descent.build_descent`.
+
+    Returns
+    -------
+    np.ndarray
+        Integer lake number of each cell.
+    """
     lakes = (
         np.full(n_cells, -1, dtype=int)
         if lake_of is None
@@ -338,8 +574,26 @@ def _rim_seeds(
     face_node_connectivity: np.ndarray,
     on_graph: np.ndarray,
 ) -> np.ndarray:
-    """The domain rim, or for a domain that is its catchment the outlet alone. A part
-    detached from the outlet keeps its rim, or no flood would reach it."""
+    """Seed the flood at the domain rim, or at the outlet alone for a domain that is its catchment.
+
+    A part detached from the outlet keeps its rim, or no flood would reach it.
+
+    Parameters
+    ----------
+    outlet : int | None
+        Index of the outlet cell, None to seed the whole rim. From `terrain.routing.resolve_outlet`.
+    adjacency : list[set[int]]
+        Neighbour set of each cell. Set in `terrain.descent.build_descent`.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, padded.
+    on_graph : np.ndarray
+        Routable cells with a finite top. Set in `terrain.descent.build_descent`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the seeds.
+    """
     if outlet is None:
         return domain_edge_cells(face_node_connectivity, on_graph)
     outlet = int(outlet)
@@ -362,9 +616,21 @@ def _rim_seeds(
 
 
 def _flood_tolerance(values: np.ndarray) -> float:
-    """Twice the descent tolerance of the receiver graph (see `routing.descent_tolerance`),
-    measured on the filled range, a little wider than the range of the top: a cell within
-    it above the flood level is raised like a cell below it."""
+    """Compute twice the descent tolerance of the receiver graph, measured on the filled range.
+
+    See `routing.descent_tolerance`. The result is a little wider than the range of the top: a cell
+    within it above the flood level is raised like a cell below it.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Finite elevations of the top. Set in `terrain.descent.build_descent`.
+
+    Returns
+    -------
+    float
+        Tolerance, in the unit of `values`.
+    """
     span = float(np.ptp(values)) if values.size else 0.0
     return 2.0 * descent_tolerance(span)
 
@@ -372,6 +638,17 @@ def _flood_tolerance(values: np.ndarray) -> float:
 def _check_every_cell_drains(
     receiver: np.ndarray, surface: np.ndarray, must_drain: np.ndarray
 ) -> None:
+    """Refuse a descent with a cell that has no receiver or a link that does not descend.
+
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Receiver of each cell, -1 for none. From `DownhillGraph.downstream`.
+    surface : np.ndarray
+        Filled elevation of each cell. From `terrain.descent.priority_flood`.
+    must_drain : np.ndarray
+        Boolean mask of the cells that need a receiver. Set in `terrain.descent.build_descent`.
+    """
     no_way_down = must_drain & (receiver < 0)
     if np.any(no_way_down):
         raise _cannot_drain(
@@ -401,12 +678,45 @@ def build_descent(
     epsilon: float = DescentNumbers().fill_rise,
     outlet: int | None = None,
 ) -> Descent:
-    """Fill a copy of `top` on the descended graph and build its receivers. `routable`
-    names the cells of the graph, lake cells included; `base_level` adds the constant-head
-    cells as seeds; `lake_of` holds the lake id of each cell; `centroids` are the points
-    `top` was sampled at. Refuses an array that does not match the mesh, a lake cell that
-    is not routable, a bad pin (out of range, off the channel, onto a lake or off the
-    graph, or closing a cycle), an outlet off the graph, and a cell with no way down."""
+    """Fill a copy of `top` on the descended graph and build its receivers.
+
+    `routable` names the cells of the graph, lake cells included. `base_level` adds the
+    constant-head cells as seeds. `lake_of` holds the lake id of each cell. `centroids` are the
+    points `top` was sampled at. Refuses an array that does not match the mesh, a lake cell that is
+    not routable, a bad pin (out of range, off the channel, onto a lake or off the graph, or closing
+    a cycle), an outlet off the graph, and a cell with no way down.
+
+    Parameters
+    ----------
+    top : np.ndarray
+        Elevation of the model top of each cell, in m.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, padded, from `grid.geometry`.
+    centroids : np.ndarray
+        Points (x, y) the top was sampled at, from `Grid.centres`.
+    routable : np.ndarray
+        Boolean mask of the cells of the graph.
+    base_level : np.ndarray | None, optional
+        Boolean mask of the constant-head cells, None for none.
+    lake_of : np.ndarray | None, optional
+        Lake number of each cell, -1 off the lakes, None without lakes.
+    pinned_receiver : np.ndarray | None, optional
+        Receiver imposed on each channel cell, -1 where free, from `terrain.descent.pin_channel`.
+    channel : np.ndarray | None, optional
+        Boolean mask of the channel cells, from `terrain.descent.pin_channel`.
+    diagonal_neighbors : bool, optional
+        Ask for neighbours that share a node, not only a face.
+    epsilon : float, optional
+        Rise per step on a filled flat, in m, from `[site.descent]` `fill_rise`.
+    outlet : int | None, optional
+        Cell that replaces the rim as seed, None to seed the rim. From
+        `terrain.routing.resolve_outlet`.
+
+    Returns
+    -------
+    Descent
+        Filled top and its receivers.
+    """
     surface_in = np.asarray(top, dtype=float).reshape(-1)
     n_cells = int(surface_in.size)
     routable_mask = _mask_of(routable, n_cells, "routable")
@@ -500,6 +810,28 @@ def descent_basin(
     and not the stopping receiver, so it continues through a constant-head cell that
     has a lower neighbour; a constant-head cell with none is a sink and the cells
     draining into it stay outside.
+
+    Parameters
+    ----------
+    descent : Descent
+        Filled top and its receivers, from `terrain.descent.build_descent`.
+    cell_area_m2 : np.ndarray
+        Area of each cell in m2, from `Grid.area`.
+    near : tuple[float, float] | None, optional
+        Point (x, y) the outlet is snapped near, from `Site.outlet`, None for no point.
+    within : np.ndarray | None, optional
+        Boolean mask of the cells of the watershed, None without one. Set in
+        `model.descent.descent_of`.
+    seeded_at_outlet : bool, optional
+        Recorded on the result, True when the flood was seeded at the outlet. Set in
+        `model.descent.descent_of`.
+    rings : int, optional
+        Rings of neighbours searched around the point, from `[site.descent]` `snap_rings`.
+
+    Returns
+    -------
+    DescentBasin
+        Basin at the outlet.
     """
     areas = np.asarray(cell_area_m2, dtype=float).reshape(-1)
     if areas.size != descent.receiver.size:
@@ -537,9 +869,23 @@ def descent_basin(
 
 
 def descent_graph(receiver: np.ndarray, surface: np.ndarray) -> DownhillGraph:
-    """Rebuild the receiver graph of a stored descent from its two arrays: every link of D
-    strictly descends, so ordering the cells by descending surface gives the donors-first
-    order, and the routable cells are the finite ones."""
+    """Rebuild the receiver graph of a stored descent from its two arrays.
+
+    Every link of D strictly descends, so ordering the cells by descending surface gives the
+    donors-first order, and the routable cells are the finite ones.
+
+    Parameters
+    ----------
+    receiver : np.ndarray
+        Stored receiver of each cell, -1 for none.
+    surface : np.ndarray
+        Stored filled elevation of each cell, non-finite off the graph.
+
+    Returns
+    -------
+    DownhillGraph
+        Receiver graph.
+    """
     values = np.asarray(surface, dtype=float).reshape(-1)
     downstream = np.asarray(receiver, dtype=np.int64).reshape(-1)
     if downstream.size != values.size:
@@ -552,8 +898,22 @@ def descent_graph(receiver: np.ndarray, surface: np.ndarray) -> DownhillGraph:
 
 
 def dam_foot_cells(descent: Descent, spillway_seed_by_lake: dict[str, int]) -> np.ndarray:
-    """Sorted cells below the dams: the toe cell of each lake whose spillway is declared. A
-    toe that is a lake cell is dropped, the downstream lake has its own foot."""
+    """List the cells below the dams, sorted: the toe cell of each lake whose spillway is declared.
+
+    A toe that is a lake cell is dropped, the downstream lake has its own foot.
+
+    Parameters
+    ----------
+    descent : Descent
+        Filled top and its receivers, from `terrain.descent.build_descent`.
+    spillway_seed_by_lake : dict[str, int]
+        Dam toe cell of each lake with a spillway. Set in `model.descent.descent_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted cell indices, int64.
+    """
     feet = {
         int(cell)
         for cell in spillway_seed_by_lake.values()
@@ -567,9 +927,22 @@ def dam_foot_cells(descent: Descent, spillway_seed_by_lake: dict[str, int]) -> n
 
 @dataclass(frozen=True, slots=True)
 class ChannelTree:
-    """The channel network A on a window of its raster grid: `link` true on the pixels of
-    A, `pointer` the D8 codes of the routing DEM, `accumulation` its flow accumulation,
-    `transform` the affine of the window."""
+    """The channel network A on a window of its raster grid.
+
+    `link` is true on the pixels of A, `pointer` holds the D8 codes of the routing DEM,
+    `accumulation` its flow accumulation, `transform` the affine of the window.
+
+    Parameters
+    ----------
+    link : np.ndarray
+        Boolean mask of the pixels of A.
+    pointer : np.ndarray
+        D8 codes as integers, 0 where none.
+    accumulation : np.ndarray
+        Flow accumulation, 0 where unknown.
+    transform : tuple[float, float, float, float, float, float]
+        Affine transform of the window in rasterio order.
+    """
 
     link: np.ndarray
     pointer: np.ndarray
@@ -579,9 +952,21 @@ class ChannelTree:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ChannelExits:
-    """What a mesh says about A, one entry per cell: `holds_a` true for a cell with a
-    pixel of A, `next_cell` the first other cell the pointer reaches from the exit pixel
-    (-1 when it ends first or leaves), `next_on_a` whether it enters on a pixel of A."""
+    """What a mesh says about A, one entry per cell.
+
+    `holds_a` is true for a cell with a pixel of A, `next_cell` is the first other cell the pointer
+    reaches from the exit pixel (-1 when it ends first or leaves), `next_on_a` says whether it
+    enters on a pixel of A.
+
+    Parameters
+    ----------
+    holds_a : np.ndarray
+        True for a cell that holds a pixel of A.
+    next_cell : np.ndarray
+        First other cell reached from the exit pixel, -1 when none.
+    next_on_a : np.ndarray
+        True when the pointer enters that cell on a pixel of A.
+    """
 
     holds_a: np.ndarray
     next_cell: np.ndarray
@@ -589,6 +974,7 @@ class ChannelExits:
 
     @property
     def n_cells(self) -> int:
+        """Number of cells of the mesh."""
         return int(self.holds_a.size)
 
 
@@ -598,8 +984,27 @@ def read_channel_tree(
     accumulation: Raster,
     bounds: tuple[float, float, float, float],
 ) -> ChannelTree:
-    """The window of A around `bounds` plus one pixel, from three rasters of one grid: a
-    pointer that leaves the window leaves the mesh too."""
+    """Read the window of A around `bounds` plus one pixel, from three rasters of one grid.
+
+    A pointer that leaves the window leaves the mesh too.
+
+    Parameters
+    ----------
+    link : Raster
+        Raster of the channel network, positive on A, from `terrain.streams.active_channel`.
+    pointer : Raster
+        D8 pointer on the grid of `link`, from `Site.pointer`.
+    accumulation : Raster
+        Flow accumulation on the grid of `link`, from `Site.rasters`.
+    bounds : tuple[float, float, float, float]
+        Extent of the mesh (xmin, ymin, xmax, ymax), from the vertices of the grid. Set in
+        `model.descent.channel_exits_of`.
+
+    Returns
+    -------
+    ChannelTree
+        Channel tree on the window.
+    """
     for name, other in (("pointer", pointer), ("accumulation", accumulation)):
         if other.transform != link.transform or other.shape != link.shape:
             raise _bad_input(
@@ -626,7 +1031,24 @@ def read_channel_tree(
 def _window_around(
     transform: tuple[float, ...], shape: tuple[int, int], bounds: tuple[float, float, float, float]
 ) -> tuple[tuple[int, int], tuple[int, int]]:
-    """Pixel ranges covering `bounds` with one pixel of margin, clipped."""
+    """Pixel ranges covering `bounds` with one pixel of margin, clipped.
+
+    Parameters
+    ----------
+    transform : tuple[float, ...]
+        Affine transform of the raster. From `Raster.transform`.
+    shape : tuple[int, int]
+        Number of rows and of columns of the raster. From `Raster.shape`.
+    bounds : tuple[float, float, float, float]
+        Extent to cover (xmin, ymin, xmax, ymax). Set in `model.descent.channel_exits_of`.
+
+    Returns
+    -------
+    rows : tuple[int, int]
+        First row and end row of the window.
+    cols : tuple[int, int]
+        First column and end column of the window.
+    """
     a, b, c, d, e, f = transform
     det = a * e - b * d
     xmin, ymin, xmax, ymax = bounds
@@ -643,10 +1065,27 @@ def _window_around(
 
 
 def channel_exits(tree: ChannelTree, cell_labels: np.ndarray, *, n_cells: int) -> ChannelExits:
-    """Project A onto the cells of a mesh. `cell_labels` is the cell number of each pixel of
-    the window of `tree` (-1 where no cell lies). The exit pixel of a cell is its pixel of
-    A with the largest accumulation; the pointer is followed from it to the first pixel in
-    another cell, which gives `next_cell` and `next_on_a`."""
+    """Project A onto the cells of a mesh.
+
+    `cell_labels` is the cell number of each pixel of the window of `tree` (-1 where no cell lies).
+    The exit pixel of a cell is its pixel of A with the largest accumulation. The pointer is
+    followed from it to the first pixel in another cell, which gives `next_cell` and `next_on_a`.
+
+    Parameters
+    ----------
+    tree : ChannelTree
+        Channel tree on its window, from `terrain.descent.read_channel_tree`.
+    cell_labels : np.ndarray
+        Cell number of each pixel of the window, -1 where no cell lies, from
+        `mesh.cells.rasterize_cell_ids`.
+    n_cells : int
+        Number of cells of the mesh, from `Grid.n_cells`.
+
+    Returns
+    -------
+    ChannelExits
+        Exits of A per cell.
+    """
     empty = ChannelExits(
         np.zeros(n_cells, bool), np.full(n_cells, -1, int), np.zeros(n_cells, bool)
     )
@@ -700,6 +1139,22 @@ def pin_channel(
     `next_cell` when the pointer enters that cell on a pixel of A and it is a channel
     cell too; otherwise the cell is an outlet of A and keeps the steepest descent. The
     pins are acyclic since the accumulation grows along the pointer; a cycle is refused.
+
+    Parameters
+    ----------
+    exits : ChannelExits
+        Exits of A per cell, from `terrain.descent.channel_exits`.
+    routable : np.ndarray
+        Boolean mask of the cells of the graph. Set in `model.descent.descent_of`.
+    lake_of : np.ndarray
+        Lake number of each cell, -1 off the lakes. Set in `model.descent.descent_of`.
+
+    Returns
+    -------
+    pinned_receiver : np.ndarray
+        Receiver imposed on each cell, -1 where free.
+    channel : np.ndarray
+        Boolean mask of the channel cells.
     """
     on_graph = np.asarray(routable, dtype=bool).reshape(-1)
     lakes = np.asarray(lake_of, dtype=int).reshape(-1)

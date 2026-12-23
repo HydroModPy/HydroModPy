@@ -56,7 +56,25 @@ Band = Annotated[
 
 
 def _values_of(sites: pd.DataFrame, column: str) -> np.ndarray:
-    """One column of the table as floats, NaN where the cell holds no number."""
+    """One column of the table as floats, NaN where the cell holds no number.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    column : str
+        Name of the column to read.
+
+    Returns
+    -------
+    np.ndarray
+        Values as floats, NaN where the cell holds no number.
+
+    Raises
+    ------
+    DisplayError
+        When the table has no such column.
+    """
     if column not in sites.columns:
         raise DisplayError(
             f"the sites table has no column {column!r}{nearest(column, list(sites.columns))}, "
@@ -67,7 +85,28 @@ def _values_of(sites: pd.DataFrame, column: str) -> np.ndarray:
 
 
 def _wants_log(values: np.ndarray, scale: str, log_span: float) -> bool:
-    """Whether the values go on a log scale, refused when a log scale is asked for nonpositive ones."""
+    """Whether the values go on a log scale, refused when a log scale is asked for nonpositive ones.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Values to scale, NaN ignored.
+    scale : str
+        "auto", "linear" or "log".
+    log_span : float
+        Ratio of the largest to the smallest value above which "auto" picks a log scale, from
+        `[figures.style]`.
+
+    Returns
+    -------
+    bool
+        True for a log scale.
+
+    Raises
+    ------
+    DisplayError
+        When a log scale is asked for values that are not all positive.
+    """
     finite = values[np.isfinite(values)]
     if scale == "log":
         if finite.size and np.any(finite <= 0):
@@ -79,7 +118,25 @@ def _wants_log(values: np.ndarray, scale: str, log_span: float) -> bool:
 
 
 def _places_of(sites: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """The x and y of each row, at the centre of its geometry, NaN for a row without one."""
+    """The x and y of each row, at the centre of its geometry, NaN for a row without one.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, with its geometry, from `campaign.run.frame_of`.
+
+    Returns
+    -------
+    x : np.ndarray
+        x of the centre of each geometry, NaN for a row without one.
+    y : np.ndarray
+        y of the centre of each geometry, NaN for a row without one.
+
+    Raises
+    ------
+    DisplayError
+        When the table has no geometry.
+    """
     geometry = getattr(sites, "geometry", None)
     if geometry is None or not len(sites) or all(g is None or g.is_empty for g in geometry):
         raise DisplayError(
@@ -97,14 +154,43 @@ def _places_of(sites: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _site_names(sites: pd.DataFrame) -> np.ndarray:
-    """The name of each row, its index when the table has no `site` column."""
+    """The name of each row, its index when the table has no `site` column.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+
+    Returns
+    -------
+    np.ndarray
+        Column `site` as text, or the row numbers when the table has none.
+    """
     if "site" in sites.columns:
         return sites["site"].astype(str).to_numpy()
     return np.array([str(i) for i in range(len(sites))])
 
 
 def _keep_case(sites: pd.DataFrame, case: str | None) -> np.ndarray:
-    """The rows of one case, refused with the list of the cases when several share a site."""
+    """The rows of one case, refused with the list of the cases when several share a site.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    case : str | None
+        Case asked for, None when the table holds one case per site.
+
+    Returns
+    -------
+    np.ndarray
+        Mask of the rows of the case.
+
+    Raises
+    ------
+    DisplayError
+        When the case is unknown, or none is named and a site holds several.
+    """
     if "case" not in sites.columns:
         if case is not None:
             raise DisplayError(
@@ -132,7 +218,23 @@ def _keep_case(sites: pd.DataFrame, case: str | None) -> np.ndarray:
 
 
 def sites_map_table(sites: pd.DataFrame, variable: Variable, case: Case = None) -> pd.DataFrame:
-    """One row per site of one case: its name, its case, its x and y (m), the value of the column (SI), whether it has one."""
+    """Tabulate the value and the place of each site of one case.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    variable : Variable
+        Column of the table, such as a score, a parameter or an area.
+    case : Case, optional
+        Case to read, None for the only one.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `site`, `case`, `x`, `y` (m), `value` (SI) and `valued`, True when the row has a
+        value and a place.
+    """
     keep = _keep_case(sites, case)
     x, y = _places_of(sites)
     value = _values_of(sites, variable)
@@ -154,7 +256,21 @@ def sites_map_table(sites: pd.DataFrame, variable: Variable, case: Case = None) 
 
 
 def sites_distribution_table(sites: pd.DataFrame, variable: Variable) -> pd.DataFrame:
-    """One row per site with a value: its case, the value (SI), the share of the sites of its case at or above it, in %."""
+    """Tabulate the exceedance of a column, case by case.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    variable : Variable
+        Column of the table, such as a score, a parameter or an area.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per site with a value: `case`, `value` (SI) and `exceedance`, the share in % of the
+        sites of its case at or above it. The number of missing values is in `attrs`.
+    """
     value = _values_of(sites, variable)
     cases = (
         sites["case"].astype(str).to_numpy()
@@ -174,9 +290,26 @@ def sites_distribution_table(sites: pd.DataFrame, variable: Variable) -> pd.Data
 
 
 def parameter_space_table(sites: pd.DataFrame, x: str, y: str, score: str) -> pd.DataFrame:
-    """One row per row of the table that holds both parameters: site, x, y and the score, SI, NaN kept.
+    """Tabulate two parameters and a score of each row.
 
-    The rows that hold no value of one of the two parameters are left out and counted in the attrs.
+    The rows that hold no value of one of the two parameters are left out and counted in `attrs`. A
+    missing score is kept as NaN.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    x : str
+        Column of the first parameter.
+    y : str
+        Column of the second parameter.
+    score : str
+        Column of the score.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `site`, `x`, `y` and `score` (SI), the number of rows left out in `attrs`.
     """
     xs, ys, marks = _values_of(sites, x), _values_of(sites, y), _values_of(sites, score)
     held = np.isfinite(xs) & np.isfinite(ys)
@@ -193,7 +326,20 @@ def parameter_space_table(sites: pd.DataFrame, x: str, y: str, score: str) -> pd
 
 
 def _stations_of_run(run, variable: str) -> list[str]:
-    """The stations a run holds a series of the variable at."""
+    """The stations a run holds a series of the variable at.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose table `timeseries` is read, from `runs.run.open`.
+    variable : str
+        Name of the series.
+
+    Returns
+    -------
+    list[str]
+        Sorted stations that hold the series.
+    """
     frame = run.table("timeseries") if "timeseries" in run.tables() else None
     if frame is None:
         return []
@@ -204,6 +350,21 @@ def _measured_on_steps(run, variable: str, station: str | None) -> pd.Series | N
     """The record of a run on its own steps, the numbers the scores read: the mean over each step.
 
     The steps are stamped at their end, like the series of the run.
+
+    Parameters
+    ----------
+    run : Run
+        Run that holds the record, from `runs.run.open`.
+    variable : str
+        Name of the series.
+    station : str | None
+        Station of the record, None or the catchment for the unnamed one.
+
+    Returns
+    -------
+    pd.Series | None
+        Mean of the record over each step, stamped at its end, None when the run has no record or it
+        does not overlap the steps.
     """
     try:
         record = record_of(run, variable, None if station in (None, CATCHMENT) else station)
@@ -219,7 +380,20 @@ def _measured_on_steps(run, variable: str, station: str | None) -> pd.Series | N
 
 
 def _common_record(records: list[pd.Series | None], dates: pd.Index) -> pd.Series | None:
-    """The measure every run reads, None when one has none or reads another station or value."""
+    """The measure every run reads, None when one has none or reads another station or value.
+
+    Parameters
+    ----------
+    records : list[pd.Series | None]
+        Record of each run on its steps, from `figures.sites._measured_on_steps`.
+    dates : pd.Index
+        Dates shared by the runs. Set in `figures.sites.ensemble_band_table`.
+
+    Returns
+    -------
+    pd.Series | None
+        Record of the first run when every run reads the same one, else None.
+    """
     if any(one is None for one in records):
         return None
     first = records[0]
@@ -232,6 +406,19 @@ def _common_record(records: list[pd.Series | None], dates: pd.Index) -> pd.Serie
 
 
 def _naive(dates: pd.Index) -> pd.DatetimeIndex:
+    """Return dates without their time zone.
+
+    Parameters
+    ----------
+    dates : pd.Index
+        Dates, with or without a time zone. Set in `figures.sites._common_record` or
+        `figures.sites.ensemble_band_table`.
+
+    Returns
+    -------
+    pd.DatetimeIndex
+        Same dates without time zone.
+    """
     index = pd.DatetimeIndex(dates)
     return index if index.tz is None else index.tz_localize(None)
 
@@ -245,13 +432,40 @@ def ensemble_band_table(
     min_runs: MinRuns = 2,
     band: Band = (10.0, 90.0),
 ) -> pd.DataFrame:
-    """One row per date the runs share: the lower percentile of `band`, the median and the upper one of
-    the series of the runs of the table, and the measure, SI.
+    """Compute the percentile band of one series over the runs of a campaign.
 
-    Each row of the table names its run folder in its `run` column. A run without the series is
-    left out. The measure is the mean of the record over each step, given only when every run of the
-    band reads the same record at the same station: the gauge of one site says nothing of a band over
-    other sites.
+    One row per date the runs share, with the lower percentile of `band`, the median, the upper
+    percentile and the measure, in SI. A run without the series is left out. The measure is the mean
+    of the record over each step, given only when every run of the band reads the same record at the
+    same station: the gauge of one site says nothing of a band over other sites.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, its `run` column names the run folders, from
+        `campaign.run.frame_of`.
+    variable : Series, optional
+        Series of the runs, such as `discharge`, `head` or `stage`.
+    station : Station, optional
+        Gauge the series is read at, None for the only one.
+    runs : Runs, optional
+        Folder of the run folders of the table, the `runs/` of the project.
+    min_runs : MinRuns, optional
+        Fewest runs that must hold the series before a band is drawn.
+    band : Band, optional
+        Lower and upper percentiles of the runs, in %, that bound the band.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns `time`, `low`, `median`, `high` and `observed` when the measure is common, the count
+        of runs in `attrs`.
+
+    Raises
+    ------
+    DisplayError
+        When the band is reversed, the table names no run, the station is missing or ambiguous, too
+        few runs hold the series or they share no date.
     """
     shown(variable)  # refuses an unknown variable
     low, high = band
@@ -342,6 +556,36 @@ def sites_map(
     The catchment polygons are drawn as outlines under the symbols. A site without a value is
     drawn hollow, never dropped. When the table holds several cases per site, one is named with
     `case`. A table in degrees gets no scale bar; one site gets a window of `one_site_window` metres.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, with its geometry, from `campaign.run.frame_of`.
+    variable : Variable
+        Column of the table that colours the sites.
+    case : Case, optional
+        Case to draw, None for the only one.
+    scale : Scale, optional
+        "auto", "linear" or "log", "auto" being log for positive values that span more than
+        `log_span`.
+    min_padding : float, optional
+        Least margin around the sites in m, else 3 % of their span.
+    one_site_window : float, optional
+        Width in m of the map of a single site, wider when its catchment is larger.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Map of the sites.
+
+    Raises
+    ------
+    DisplayError
+        When the table has no geometry, no such column or no value to colour.
     """
     keep = _keep_case(sites, case)
     table = sites_map_table(sites, variable, case)
@@ -401,7 +645,32 @@ def sites_distribution(
     width: theme.Width = "single",
     style: theme.Look = theme.Style(),
 ) -> Figure:
-    """The share of the sites at or above each value of a column, one line per case."""
+    """The share of the sites at or above each value of a column, one line per case.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    variable : Variable
+        Column of the table whose distribution is drawn.
+    scale : Scale, optional
+        "auto", "linear" or "log", "auto" being log for positive values that span more than
+        `log_span`.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Exceedance curve of each case.
+
+    Raises
+    ------
+    DisplayError
+        When no site has a value.
+    """
     table = sites_distribution_table(sites, variable)
     if table.empty:
         raise DisplayError(f"no site of the table has a {variable!r}", code="E700")
@@ -434,7 +703,36 @@ def parameter_space(
     width: theme.Width = "single",
     style: theme.Look = theme.Style(),
 ) -> Figure:
-    """The rows of the table over two of its columns, coloured by a score."""
+    """The rows of the table over two of its columns, coloured by a score.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, one row per case, from `campaign.run.frame_of`.
+    x : str
+        Column on the x axis, a parameter of the design.
+    y : str
+        Column on the y axis, a parameter of the design.
+    score : str
+        Column that colours the points, a score.
+    scale : Scale, optional
+        "auto", "linear" or "log", "auto" being log for positive values that span more than
+        `log_span`.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Points over the two parameters.
+
+    Raises
+    ------
+    DisplayError
+        When no row holds both parameters.
+    """
     table = parameter_space_table(sites, x, y, score)
     if table.empty:
         raise DisplayError(f"no row of the table holds both {x!r} and {y!r}", code="E700")
@@ -476,7 +774,33 @@ def ensemble_band(
     width: theme.Width = "double",
     style: theme.Look = theme.Style(),
 ) -> Figure:
-    """The median and the band between two percentiles of one series over the runs of the table."""
+    """The median and the band between two percentiles of one series over the runs of the table.
+
+    Parameters
+    ----------
+    sites : pd.DataFrame
+        Result table of a campaign, its `run` column names the run folders, from
+        `campaign.run.frame_of`.
+    variable : Series, optional
+        Series of the runs, such as `discharge`, `head` or `stage`.
+    station : Station, optional
+        Gauge the series is read at, None for the only one.
+    runs : Runs, optional
+        Folder of the run folders of the table, the `runs/` of the project.
+    min_runs : MinRuns, optional
+        Fewest runs that must hold the series before a band is drawn.
+    band : Band, optional
+        Lower and upper percentiles of the runs, in %, that bound the band.
+    width : theme.Width, optional
+        Width on the page, 85, 120 or 180 mm.
+    style : theme.Look, optional
+        Look shared by every figure, from `[figures.style]`.
+
+    Returns
+    -------
+    Figure
+        Median and band of the series over time.
+    """
     table = ensemble_band_table(
         sites, variable, station=station, runs=runs, min_runs=min_runs, band=band
     )

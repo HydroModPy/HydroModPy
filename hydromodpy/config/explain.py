@@ -41,14 +41,36 @@ SIGNS = {"gt": ">", "ge": ">=", "lt": "<", "le": "<="}
 
 
 def _pieces(annotation: Any) -> Iterator[Any]:
-    """The metadata found at any depth of a type: its bounds and the functions that read it."""
+    """The metadata found at any depth of a type: its bounds and the functions that read it.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a key. From `options.field_at`.
+
+    Yields
+    ------
+    Any
+        Metadata objects found in the type, the inner ones first.
+    """
     for part in get_args(annotation):
         yield from _pieces(part)
     yield from getattr(annotation, "__metadata__", ())
 
 
 def unit_of(field: FieldInfo) -> str:
-    """The unit of the value of a key once it is read, "" when it has none."""
+    """The unit of the value of a key once it is read, "" when it has none.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of a key. From `options.field_at`.
+
+    Returns
+    -------
+    str
+        Unit of the value, empty when it has none.
+    """
     if word_of(field, "unit"):
         return word_of(field, "unit")
     pieces = [*_pieces(field.annotation), *field.metadata]
@@ -56,7 +78,18 @@ def unit_of(field: FieldInfo) -> str:
 
 
 def bounds_of(field: FieldInfo) -> str:
-    """The bounds of a key, `>= 0, < 1`."""
+    """The bounds of a key, `>= 0, < 1`.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of a key. From `options.field_at`.
+
+    Returns
+    -------
+    str
+        Bounds as a text, empty when there is none.
+    """
     pieces = [*_pieces(field.annotation), *field.metadata]
     found = [
         f"{sign} {value:g}"
@@ -68,13 +101,39 @@ def bounds_of(field: FieldInfo) -> str:
 
 
 def form_of(annotation: Any, metadata: Iterable[Any] = ()) -> str:
-    """How a value is written: `number`, `"fill" or "breach"`, `number, text with a unit or table`."""
+    """How a value is written: `number`, `"fill" or "breach"`, `number, text with a unit or table`.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a key. From `options.field_at` or set in `config.explain._forms_of`.
+    metadata : Iterable[Any], optional
+        Metadata of the field. From `options.field_at` or set in `config.explain._forms_of`.
+
+    Returns
+    -------
+    str
+        Text that says how a value is written.
+    """
     parts = list(dict.fromkeys(_forms(annotation, metadata)))
     return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} or {parts[-1]}"
 
 
 def _forms(annotation: Any, metadata: Iterable[Any] = ()) -> list[str]:
-    """Every way to write a value of this type, the short ones first and a table last."""
+    """Every way to write a value of this type, the short ones first and a table last.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a key.
+    metadata : Iterable[Any], optional
+        Metadata of the field.
+
+    Returns
+    -------
+    list[str]
+        One text per way to write a value.
+    """
     origin = get_origin(annotation)
     if any(getattr(piece, "func", None) in UNITS_OF_TEXTS for piece in metadata):
         return ["number", "text with a unit"]
@@ -100,7 +159,18 @@ def _forms(annotation: Any, metadata: Iterable[Any] = ()) -> list[str]:
 
 
 def _short_forms(cls: type[Options]) -> list[str]:
-    """How a table is written on the line of its key, without its keys."""
+    """How a table is written on the line of its key, without its keys.
+
+    Parameters
+    ----------
+    cls : type[Options]
+        Options class whose keys are read.
+
+    Returns
+    -------
+    list[str]
+        One text per short way to write the table.
+    """
     if cls.shorthand is not None:
         field = cls.model_fields[cls.shorthand]
         return _forms(field.annotation, field.metadata)
@@ -115,6 +185,18 @@ def _short_forms(cls: type[Options]) -> list[str]:
 
 
 def _as_list(value: Any) -> list[Any]:
+    """Wrap a value in a list.
+
+    Parameters
+    ----------
+    value : Any
+        A value, a list or None. Set in `config.explain._short_forms`.
+
+    Returns
+    -------
+    list[Any]
+        The list, empty for None.
+    """
     return [] if value is None else value if isinstance(value, list) else [value]
 
 
@@ -122,6 +204,16 @@ def example_of(field: FieldInfo) -> Any:
     """One value to write for a key: its first example, else its default, else its first choice.
 
     None for a table, which its own keys show.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of a key. From `options.field_at`.
+
+    Returns
+    -------
+    Any
+        Example value, None for a table.
     """
     if field.examples:
         return field.examples[0]
@@ -133,7 +225,20 @@ def example_of(field: FieldInfo) -> Any:
 
 
 def facts_of(name: str, field: FieldInfo) -> dict[str, Any]:
-    """What a key is, read from its field alone. The documentation prints the same facts."""
+    """What a key is, read from its field alone. The documentation prints the same facts.
+
+    Parameters
+    ----------
+    name : str
+        Name of the key. Set in `config.explain.explain`.
+    field : FieldInfo
+        Field of the key. From `options.field_at`.
+
+    Returns
+    -------
+    dict[str, Any]
+        Description, form, level, unit, bounds, required, default, unset and example of the key.
+    """
     return {
         "description": description_of(field),
         "form": form_of(field.annotation, field.metadata),
@@ -151,6 +256,23 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
     """What a dotted key means: its description, its form, its default, and who wrote it.
 
     The key of a table lists the keys under it. A key nobody knows is refused with the nearest one.
+
+    Parameters
+    ----------
+    key : str
+        Dotted key of a project file.
+    project : ProjectBase | None, optional
+        Project that gives the written value and its origin, None for none.
+
+    Returns
+    -------
+    dict[str, Any]
+        Facts of the key by name.
+
+    Raises
+    ------
+    NotFoundError
+        When no project file has this key.
     """
     keys = tuple(key.split("."))
     document = project.document if project is not None else None
@@ -182,6 +304,20 @@ def moved_keys(options: BaseModel, above: str = "", inside: str = "user") -> dic
     """The expert and dev keys that no longer have their default, with their value in words.
 
     `inside` is the level of the table that holds the keys: the keys of a dev table are dev keys.
+
+    Parameters
+    ----------
+    options : BaseModel
+        Options to walk, such as a project.
+    above : str, optional
+        Dotted path of `options`, empty for the project.
+    inside : str, optional
+        Level of the table that holds `options`.
+
+    Returns
+    -------
+    dict[str, str]
+        Value and level of each moved key, by dotted path.
     """
     out: dict[str, str] = {}
     order = list(LEVELS)
@@ -200,7 +336,20 @@ def moved_keys(options: BaseModel, above: str = "", inside: str = "user") -> dic
 
 
 def _rules_on(keys: tuple[str, ...], tables: Any) -> list[Rule]:
-    """The rules that speak of a key, in the table that holds it and between the sections."""
+    """The rules that speak of a key, in the table that holds it and between the sections.
+
+    Parameters
+    ----------
+    keys : tuple[str, ...]
+        Parts of the dotted key. Set in `config.explain.explain`.
+    tables : Any
+        Laid tables of the project file, None without a project. Set in `config.explain.explain`.
+
+    Returns
+    -------
+    list[Rule]
+        Rules that speak of the key.
+    """
     between = [r for r in rules_between_sections() if ".".join(keys) in r.keys]
     above = field_at(project_class(), keys[:-1], tables) if len(keys) > 1 else None
     if above is None:
@@ -211,13 +360,37 @@ def _rules_on(keys: tuple[str, ...], tables: Any) -> list[Rule]:
 
 
 def _entry(annotation: Any) -> Any:
-    """The annotation of one entry of a dict or of a list, or the annotation itself."""
+    """The annotation of one entry of a dict or of a list, or the annotation itself.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a key. Set in `config.explain._rules_on`.
+
+    Returns
+    -------
+    Any
+        Annotation of one entry.
+    """
     entry = entry_annotation(annotation, dict) or entry_annotation(annotation, list)
     return annotation if entry is None else entry
 
 
 def _shared(keys: tuple[str, ...], tables: Any) -> dict[type[Options], FieldInfo]:
-    """The classes of a union that have the key, with their field."""
+    """The classes of a union that have the key, with their field.
+
+    Parameters
+    ----------
+    keys : tuple[str, ...]
+        Parts of the dotted key. Set in `config.explain.explain`.
+    tables : Any
+        Laid tables of the project file, None without a project. Set in `config.explain.explain`.
+
+    Returns
+    -------
+    dict[type[Options], FieldInfo]
+        Field of the key in each class that has it, empty when the key has no union above it.
+    """
     above = field_at(project_class(), keys[:-1], tables) if len(keys) > 1 else None
     if above is None or entry_annotation(above.annotation, dict) is not None:
         return {}
@@ -226,7 +399,20 @@ def _shared(keys: tuple[str, ...], tables: Any) -> dict[type[Options], FieldInfo
 
 
 def _forms_of(keys: tuple[str, ...], tables: Any) -> str:
-    """The forms of a key that several classes of a union share: every name of `solver.name`."""
+    """The forms of a key that several classes of a union share: every name of `solver.name`.
+
+    Parameters
+    ----------
+    keys : tuple[str, ...]
+        Parts of the dotted key. Set in `config.explain.explain`.
+    tables : Any
+        Laid tables of the project file, None without a project. Set in `config.explain.explain`.
+
+    Returns
+    -------
+    str
+        Forms joined by "or", empty when no union shares the key.
+    """
     known = _shared(keys, tables).values()
     return " or ".join(dict.fromkeys(form_of(k.annotation, k.metadata) for k in known))
 
@@ -235,6 +421,18 @@ def _defaults_of(keys: tuple[str, ...], tables: Any) -> str | None:
     """The default of each class of a union when they differ, None when one default holds.
 
     A project file that writes the table picks the class, so its default is the one that holds.
+
+    Parameters
+    ----------
+    keys : tuple[str, ...]
+        Parts of the dotted key. Set in `config.explain.explain`.
+    tables : Any
+        Laid tables of the project file, None without a project. Set in `config.explain.explain`.
+
+    Returns
+    -------
+    str | None
+        Default of each class with its name, None when one default holds.
     """
     table = tables
     for key in keys[:-1]:
@@ -252,16 +450,54 @@ def _defaults_of(keys: tuple[str, ...], tables: Any) -> str | None:
 
 
 def _is_fixed(annotation: Any) -> bool:
-    """Whether a field takes one word only, the one that names its class."""
+    """Whether a field takes one word only, the one that names its class.
+
+    Parameters
+    ----------
+    annotation : Any
+        Type annotation of a field. Set in `config.explain._defaults_of`.
+
+    Returns
+    -------
+    bool
+        True for a `Literal` of one word.
+    """
     return get_origin(annotation) is Literal and len(get_args(annotation)) == 1
 
 
 def _default(field: FieldInfo) -> Any:
+    """Give the default of a field.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of a key.
+
+    Returns
+    -------
+    Any
+        Default value, None for a required field.
+    """
     return None if field.is_required() else field.get_default(call_default_factory=True)
 
 
 def every_key(cls: type[Options] | None = None, above: str = "", seen: tuple = ()) -> list[str]:
-    """Every dotted key of a project file, the name of a table the user names written `<name>`."""
+    """Every dotted key of a project file, the name of a table the user names written `<name>`.
+
+    Parameters
+    ----------
+    cls : type[Options] | None, optional
+        Options class to walk, the whole project when None.
+    above : str, optional
+        Dotted path of the class.
+    seen : tuple, optional
+        Classes already walked, which are not walked again.
+
+    Returns
+    -------
+    list[str]
+        Dotted keys without doubles.
+    """
     out = []
     for name, known in (cls or project_class()).model_fields.items():
         path = f"{above}.{name}" if above else name
@@ -279,6 +515,20 @@ def upgrade(path: Path | str, registry: Changes | None = None) -> tuple[str, lis
 
     The file is not touched: the caller writes the text beside it. The changes that need a choice
     carry their note, and the defects that moved numbers since are listed.
+
+    Parameters
+    ----------
+    path : Path | str
+        Older project file. From `api.verbs.project_file`.
+    registry : Changes | None, optional
+        Changes to apply, None for those of the installed package.
+
+    Returns
+    -------
+    text : str
+        Project text in the names of today.
+    said : list[str]
+        One sentence per change.
     """
     registry = registry or changes()
     tables = read_toml(Path(path))
@@ -301,7 +551,20 @@ def upgrade(path: Path | str, registry: Changes | None = None) -> tuple[str, lis
 
 
 def _taken(tables: dict, keys: list[str]) -> Any:
-    """The value of a key, taken out of the tables, None when it is absent."""
+    """The value of a key, taken out of the tables, None when it is absent.
+
+    Parameters
+    ----------
+    tables : dict
+        Tables of a project file, changed in place. From `config.load.read_toml`.
+    keys : list[str]
+        Parts of the dotted key. Set in `config.explain.upgrade`.
+
+    Returns
+    -------
+    Any
+        The value removed, None when the key is absent.
+    """
     for key in keys[:-1]:
         tables = tables.get(key)
         if not isinstance(tables, Mapping):
@@ -310,6 +573,17 @@ def _taken(tables: dict, keys: list[str]) -> Any:
 
 
 def _put(tables: dict, keys: list[str], value: Any) -> None:
+    """Write a value at a dotted key, making the tables above it.
+
+    Parameters
+    ----------
+    tables : dict
+        Tables of a project file, changed in place. From `config.load.read_toml`.
+    keys : list[str]
+        Parts of the dotted key. Set in `config.explain.upgrade`.
+    value : Any
+        Value to write. Set in `config.explain.upgrade`.
+    """
     for key in keys[:-1]:
         tables = tables.setdefault(key, {})
     tables[keys[-1]] = value

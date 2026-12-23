@@ -42,17 +42,56 @@ class DescentNumbers(Numbers):
 
 
 def _bad_input(message: str) -> TerrainError:
+    """Build the error of a refused routing input.
+
+    Parameters
+    ----------
+    message : str
+        Sentence of the refusal.
+
+    Returns
+    -------
+    TerrainError
+        Error of code E1003.
+    """
     return TerrainError(message, code="E1003")
 
 
 def descent_tolerance(span: float) -> float:
-    """The smallest drop between two cells the receiver graph counts as a descent, in the
-    unit of the surface. It scales with the relief, so a mountain DEM does not route on
-    float noise, with an absolute floor for a flat surface."""
+    """Return the smallest drop between two cells that counts as a descent.
+
+    The result is in the unit of the surface. It scales with the relief, so a mountain DEM does not
+    route on float noise, with an absolute floor for a flat surface.
+
+    Parameters
+    ----------
+    span : float
+        Relief of the surface, highest minus lowest value. Set in `terrain.descent._flood_tolerance`
+        or `terrain.routing.build_downhill_graph`.
+
+    Returns
+    -------
+    float
+        Smallest drop.
+    """
     return max(1.0e-9, 1.0e-9 * max(abs(float(span)), 1.0))
 
 
 def _rows_of(connectivity: np.ndarray, n_cells: int | None = None) -> np.ndarray:
+    """Return the face-node connectivity as a 2-D int array.
+
+    Parameters
+    ----------
+    connectivity : np.ndarray
+        Node indices of each face, padded with -1, or those of one face.
+    n_cells : int | None, optional
+        Number of leading faces kept, all of them when None.
+
+    Returns
+    -------
+    np.ndarray
+        Array (faces, nodes).
+    """
     rows = np.asarray(connectivity, dtype=int)
     if rows.ndim == 1:
         rows = rows.reshape(1, -1)
@@ -65,7 +104,20 @@ def _rows_of(connectivity: np.ndarray, n_cells: int | None = None) -> np.ndarray
 def cell_adjacency_from_face_connectivity(
     face_node_connectivity: np.ndarray, *, n_cells: int | None = None
 ) -> list[set[int]]:
-    """Cell neighbours across a shared face, from the padded face-node connectivity."""
+    """Cell neighbours across a shared face, from the padded face-node connectivity.
+
+    Parameters
+    ----------
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, (n_cells, k), padded with -1.
+    n_cells : int | None, optional
+        Number of cells, the number of rows when None.
+
+    Returns
+    -------
+    list[set[int]]
+        Neighbour cells of each cell.
+    """
     connectivity = _rows_of(face_node_connectivity)
     n = int(n_cells or connectivity.shape[0])
     adjacency: list[set[int]] = [set() for _ in range(n)]
@@ -87,7 +139,20 @@ def cell_adjacency_from_face_connectivity(
 
 
 def shared_node_adjacency(face_node_connectivity: np.ndarray, *, n_cells: int) -> list[set[int]]:
-    """Cell neighbours across a shared node: the eight D8 neighbours of a quad mesh."""
+    """Cell neighbours across a shared node: the eight D8 neighbours of a quad mesh.
+
+    Parameters
+    ----------
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, (n_cells, k), padded with -1.
+    n_cells : int
+        Number of cells.
+
+    Returns
+    -------
+    list[set[int]]
+        Neighbour cells of each cell.
+    """
     rows = _rows_of(face_node_connectivity, n_cells)
     if not np.all((rows >= 0).sum(axis=1) == 4):
         bad = int(np.sum((rows >= 0).sum(axis=1) != 4))
@@ -114,9 +179,25 @@ def shared_node_adjacency(face_node_connectivity: np.ndarray, *, n_cells: int) -
 def resolve_diagonal_neighbors(
     face_node_connectivity: np.ndarray, *, n_cells: int, requested: bool
 ) -> bool:
-    """The neighbourhood a descent can use: D8 only where every face is a quadrilateral.
-    Elsewhere (Voronoi dual, triangle mesh) a request for D8 falls back to shared faces,
-    without a refusal."""
+    """Tell whether a descent can use diagonal neighbours.
+
+    D8 is possible only where every face is a quadrilateral. Elsewhere (Voronoi dual, triangle mesh)
+    a request for D8 falls back to shared faces, without a refusal.
+
+    Parameters
+    ----------
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, (n_cells, k), padded with -1.
+    n_cells : int
+        Number of cells.
+    requested : bool
+        True when D8 is asked for.
+
+    Returns
+    -------
+    bool
+        True when D8 is asked for and possible.
+    """
     if not requested:
         return False
     rows = _rows_of(face_node_connectivity, n_cells)
@@ -124,9 +205,24 @@ def resolve_diagonal_neighbors(
 
 
 def domain_edge_cells(face_node_connectivity: np.ndarray, active: np.ndarray) -> np.ndarray:
-    """Active cells holding a face edge no other active cell shares: the domain rim, read
-    off the mesh and not off the neighbour count (a Voronoi dual carries every degree from
-    three upwards in its interior)."""
+    """Mark the active cells on the rim of the domain.
+
+    Such a cell holds a face edge that no other active cell shares. The rim is read off the mesh and
+    not off the neighbour count, since a Voronoi dual carries every degree from three upwards in its
+    interior.
+
+    Parameters
+    ----------
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, (n_cells, k), padded with -1.
+    active : np.ndarray
+        Boolean mask of the active cells.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n_cells,) of the rim cells.
+    """
     selected = np.asarray(active, dtype=bool).reshape(-1)
     rows = _rows_of(face_node_connectivity)[: selected.size]
     present = rows >= 0
@@ -152,9 +248,17 @@ def domain_edge_cells(face_node_connectivity: np.ndarray, active: np.ndarray) ->
 
 @dataclass(frozen=True)
 class DownhillGraph:
-    """Steepest-descent receiver graph: `downstream` maps a cell to its receiver (-1 at
-    an outlet or off the graph), `order` lists the active cells donors first, `active`
-    flags the routable cells."""
+    """Steepest-descent receiver graph of a surface.
+
+    Parameters
+    ----------
+    downstream : np.ndarray
+        Receiver of each cell, -1 at an outlet or off the graph.
+    order : np.ndarray
+        Active cells, donors first.
+    active : np.ndarray
+        Mask of the routable cells.
+    """
 
     downstream: np.ndarray
     order: np.ndarray
@@ -169,10 +273,32 @@ def build_downhill_graph(
     inactive_mask: np.ndarray | None = None,
     adjacency: list[set[int]] | None = None,
 ) -> DownhillGraph:
-    """The steepest-descent receiver graph of a static surface: the neighbour with the
-    steepest drop per metre (drop over centroid distance), ties to the lowest cell id.
-    `adjacency` replaces the shared-face neighbours; a cell with no strictly lower
-    neighbour is an outlet."""
+    """Build the steepest-descent receiver graph of a static surface.
+
+    The receiver is the neighbour with the steepest drop per metre (drop over centroid distance),
+    ties to the lowest cell id. A cell with no strictly lower neighbour is an outlet.
+
+    Parameters
+    ----------
+    reference_values : np.ndarray
+        Value of the surface in each cell, such as its elevation. Set in
+        `terrain.routing.build_downslope_metric`.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, (n_cells, k), padded with -1.
+    centroids : np.ndarray
+        Cell centres, (n_cells, 2).
+    inactive_mask : np.ndarray | None, optional
+        Boolean mask of the cells left out, None for none. Set in `terrain.descent.build_descent` or
+        `terrain.network._conditioned_receiver_graph`.
+    adjacency : list[set[int]] | None, optional
+        Neighbours of each cell, which replace the shared-face neighbours when given. Set in
+        `terrain.routing.build_downslope_metric`.
+
+    Returns
+    -------
+    DownhillGraph
+        Receivers, routing order and active cells.
+    """
     reference = np.asarray(reference_values, dtype=float).reshape(-1)
     n_cells = int(reference.size)
     inactive = (
@@ -214,8 +340,24 @@ def build_downhill_graph(
 
 
 def accumulate_on_downhill_graph(graph: DownhillGraph, local_values: np.ndarray) -> np.ndarray:
-    """Sum the positive sources of each cell along its receivers, one `(n_cells,)` field
-    or `(time, n_cells)` stack at a time. Off the graph the result is NaN."""
+    """Sum the positive sources of each cell along its receivers.
+
+    The result is NaN off the graph.
+
+    Parameters
+    ----------
+    graph : DownhillGraph
+        Steepest-descent receiver graph. From `DownslopeMetric.graph` or
+        `terrain.descent.descent_graph`.
+    local_values : np.ndarray
+        Source of each cell, (n_cells,) or (time, n_cells). Negative and non-finite values count as
+        0.
+
+    Returns
+    -------
+    np.ndarray
+        Accumulated values, same shape as `local_values`.
+    """
     local = np.asarray(local_values, dtype=float)
     single = local.ndim == 1
     stack = local.reshape(1, -1) if single else local
@@ -236,8 +378,19 @@ def accumulate_on_downhill_graph(graph: DownhillGraph, local_values: np.ndarray)
 
 @dataclass(frozen=True)
 class DownslopeMetric:
-    """The receiver graph, the centroid-to-centroid length of each link, the centroids and
-    the neighbourhood the graph was built on (`diagonal_neighbors`)."""
+    """Receiver graph with the length of each link.
+
+    Parameters
+    ----------
+    graph : DownhillGraph
+        Steepest-descent receiver graph.
+    edge_length : np.ndarray
+        Distance between the centroids of a cell and its receiver, NaN without a receiver.
+    centroids : np.ndarray
+        Cell centres, (n_cells, 2).
+    diagonal_neighbors : bool
+        True when the graph was built with D8 neighbours.
+    """
 
     graph: DownhillGraph
     edge_length: np.ndarray
@@ -254,8 +407,40 @@ def build_downslope_metric(
     diagonal_neighbors: bool = True,
     adjacency: list[set[int]] | None = None,
 ) -> DownslopeMetric:
-    """The receiver graph of a surface and the length of each of its links. A caller that
-    passes its own `adjacency` has already chosen the neighbourhood."""
+    """Build the receiver graph of a surface and the length of each link.
+
+    A caller that passes its own `adjacency` has already chosen the neighbourhood.
+
+    Parameters
+    ----------
+    reference_values : np.ndarray
+        Value of the surface in each cell, such as its elevation. From
+        `DepressionFillReport.surface` or `terrain.descent.priority_flood`.
+    face_node_connectivity : np.ndarray
+        Node indices of each cell, (n_cells, k), padded with -1.
+    centroids : np.ndarray
+        Cell centres, (n_cells, 2).
+    inactive_mask : np.ndarray | None, optional
+        Boolean mask of the cells left out, None for none. Set in `terrain.descent.build_descent` or
+        `terrain.network._conditioned_receiver_graph`.
+    diagonal_neighbors : bool, optional
+        True to ask for D8 neighbours, honoured on quad meshes only. From
+        `terrain.routing.resolve_diagonal_neighbors` or set in
+        `terrain.network._conditioned_receiver_graph`.
+    adjacency : list[set[int]] | None, optional
+        Neighbours of each cell, None to derive them from the mesh. Set in
+        `terrain.descent.build_descent` or `terrain.network._conditioned_receiver_graph`.
+
+    Returns
+    -------
+    DownslopeMetric
+        Graph, link lengths, centroids and neighbourhood.
+
+    Raises
+    ------
+    TerrainError
+        When the centroids do not match the cells or a link has a non-finite length.
+    """
     reference = np.asarray(reference_values, dtype=float).reshape(-1)
     n_cells = int(reference.size)
     points = np.asarray(centroids, dtype=float)
@@ -302,8 +487,25 @@ def build_downslope_metric(
 
 @dataclass(frozen=True, slots=True)
 class DownslopeDistanceSummary:
-    """Statistics of a distance field over a support: `n_support` splits into `n_reached`
-    (the descent met the target), `n_unreachable` and `n_undefined` (off the surface)."""
+    """Statistics of a distance field over a support.
+
+    `n_support` splits into `n_reached`, `n_unreachable` and `n_undefined`.
+
+    Parameters
+    ----------
+    mean_m : float
+        Weighted mean distance, in m.
+    max_m : float
+        Largest distance, in m.
+    n_support : int
+        Number of cells of the support.
+    n_reached : int
+        Cells whose descent meets the target.
+    n_unreachable : int
+        Cells whose descent ends without meeting it.
+    n_undefined : int
+        Cells off the surface.
+    """
 
     mean_m: float
     max_m: float
@@ -314,8 +516,23 @@ class DownslopeDistanceSummary:
 
 
 def downslope_distance_to_mask(metric: DownslopeMetric, target_mask: np.ndarray) -> np.ndarray:
-    """Path length down to the first target cell: 0 on the target, finite where the
-    descent reaches one, inf where it ends without one, NaN off the active surface."""
+    """Compute the path length down to the first target cell.
+
+    The distance is 0 on the target, finite where the descent reaches one, inf where it ends without
+    one and NaN off the active surface.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Receiver graph and link lengths.
+    target_mask : np.ndarray
+        Boolean mask of the target cells.
+
+    Returns
+    -------
+    np.ndarray
+        Distance of each cell, (n_cells,).
+    """
     graph = metric.graph
     n_cells = int(graph.active.size)
     target = np.asarray(target_mask, dtype=bool).reshape(-1)
@@ -343,9 +560,30 @@ def mean_downslope_distance(
     weights: np.ndarray | None = None,
     saturation_cap_m: float | None = None,
 ) -> DownslopeDistanceSummary:
-    """Weighted mean of a distance field over a support. Unreachable cells take
-    `saturation_cap_m` when given; without a cap they keep their infinite value, so two
-    trials stay comparable."""
+    """Compute the weighted mean of a distance field over a support.
+
+    Unreachable cells take `saturation_cap_m` when given. Without a cap they keep their infinite
+    value, so two trials stay comparable.
+
+    Parameters
+    ----------
+    distance : np.ndarray
+        Downslope distance of each cell, in m. From `NetworkGeometry.distance_to_observed` or
+        `terrain.routing.downslope_distance_to_mask`.
+    support_mask : np.ndarray
+        Boolean mask of the cells averaged. From `CriterionSupports.support_os` or
+        `CriterionSupports.support_so`.
+    weights : np.ndarray | None, optional
+        Weight of each cell, strictly positive on the support, None for equal weights. Set in
+        `terrain.network.seepage_distance_cost`.
+    saturation_cap_m : float | None, optional
+        Distance given to unreachable cells, in m. From `NetworkGeometry.saturation_cap_m`.
+
+    Returns
+    -------
+    DownslopeDistanceSummary
+        Mean, maximum and cell counts.
+    """
     values = np.asarray(distance, dtype=float).reshape(-1)
     support = np.asarray(support_mask, dtype=bool).reshape(-1)
     if support.size != values.size:
@@ -390,8 +628,23 @@ def mean_downslope_distance(
 def longest_descent_length(
     metric: DownslopeMetric, outlet_mask: np.ndarray, *, within: np.ndarray | None = None
 ) -> float:
-    """Longest finite descent to the outlet: the saturation cap of a catchment. `within`
-    restricts the maximum to a catchment, or the cap follows the domain buffer."""
+    """Return the longest finite descent to the outlet, the saturation cap of a catchment.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Receiver graph and link lengths. From `terrain.network._conditioned_receiver_graph`.
+    outlet_mask : np.ndarray
+        Boolean mask of the outlet cells. From `terrain.network._outlet_and_catchment`.
+    within : np.ndarray | None, optional
+        Mask of the catchment that restricts the maximum. With None the cap follows the domain
+        buffer. From `terrain.network._outlet_and_catchment`.
+
+    Returns
+    -------
+    float
+        Path length, in the unit of the centroids.
+    """
     distance = downslope_distance_to_mask(metric, outlet_mask)
     finite = np.isfinite(distance)
     if within is not None:
@@ -405,7 +658,23 @@ def longest_descent_length(
 
 
 def _rings_around(start: int, adjacency: list[set[int]], rings: int) -> np.ndarray:
-    """`start` and every cell at most `rings` neighbour steps from it."""
+    """`start` and every cell at most `rings` neighbour steps from it.
+
+    Parameters
+    ----------
+    start : int
+        Index of the centre cell. Set in `terrain.routing.resolve_outlet`.
+    adjacency : list[set[int]]
+        Neighbours of each cell. From `terrain.network._conditioned_receiver_graph` or set in
+        `model.descent.descent_of`.
+    rings : int
+        Number of neighbour steps. From `DescentNumbers.snap_rings`.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted indices of the cells within that many steps.
+    """
     reached = {int(start)}
     frontier = {int(start)}
     for _ in range(int(rings)):
@@ -423,10 +692,37 @@ def resolve_outlet(
     rings: int = DescentNumbers().snap_rings,
     cell_area_m2: np.ndarray | None = None,
 ) -> int:
-    """The closing cell of the catchment: the most drained one. With `near`, the search
-    starts at the nearest active cell and keeps the most drained cell within `rings` steps
-    on `adjacency` (the `SnapPourPoints` rule); `within` restricts it to a catchment; without
-    either the largest basin wins. `cell_area_m2` weighs the accumulation."""
+    """Find the closing cell of the catchment, the most drained one.
+
+    With `near`, the search starts at the nearest active cell and keeps the most drained cell within
+    `rings` steps on `adjacency` (the `SnapPourPoints` rule). `within` restricts it to a catchment.
+    Without either the largest basin wins.
+
+    Parameters
+    ----------
+    metric : DownslopeMetric
+        Receiver graph and cell centres. From `terrain.network._conditioned_receiver_graph` or set
+        in `model.descent.descent_of`.
+    within : np.ndarray | None, optional
+        Boolean mask of the catchment, None for no restriction. Set in `model.descent.descent_of` or
+        `terrain.network._outlet_and_catchment`.
+    near : tuple[float, float] | None, optional
+        Point (x, y) the outlet is snapped from, in the coordinates of the centroids, None for no
+        snapping.
+    adjacency : list[set[int]] | None, optional
+        Neighbours of each cell, required with `near`. From
+        `terrain.network._conditioned_receiver_graph` or set in `model.descent.descent_of`.
+    rings : int, optional
+        Neighbour steps searched around the cell nearest to `near`. From
+        `DescentNumbers.snap_rings`.
+    cell_area_m2 : np.ndarray | None, optional
+        Area of each cell that weighs the accumulation, in m2, None to count cells.
+
+    Returns
+    -------
+    int
+        Index of the outlet cell.
+    """
     graph = metric.graph
     active = graph.active
     weights = (
@@ -462,9 +758,26 @@ def resolve_outlet(
 def route_release_to_discharge(
     release: np.ndarray, graph: DownhillGraph, *, catchment_mask: np.ndarray
 ) -> np.ndarray:
-    """Accumulate a per-cell release downstream, `(n_times, n_cells)` or `(n_cells,)`.
-    The cells outside `catchment_mask` are zeroed first, since a mesh on a buffered box
-    takes in the neighbouring basins that drain into it."""
+    """Accumulate a per-cell release downstream inside a catchment.
+
+    The cells outside `catchment_mask` are zeroed first, since a mesh on a buffered box takes in the
+    neighbouring basins that drain into it.
+
+    Parameters
+    ----------
+    release : np.ndarray
+        Water released by each cell, (n_cells,) or (n_times, n_cells). Set in
+        `terrain.network_extent.flowing_cells`.
+    graph : DownhillGraph
+        Receiver graph of the mesh. From `DownslopeMetric.graph`.
+    catchment_mask : np.ndarray
+        Boolean mask of the catchment cells. From `DownhillGraph.active`.
+
+    Returns
+    -------
+    np.ndarray
+        Discharge of each cell, in the unit of `release`, same shape.
+    """
     values = np.asarray(release, dtype=float)
     single = values.ndim == 1
     stack = values.reshape(1, -1) if single else values
