@@ -2,7 +2,7 @@
 
 A forcing of a lake or a reach reaches MODFLOW 6 in one of two forms: a row in each period where
 its value changes, or a named series in a file of its own, which the period rows only name. The
-file is shorter when there are many periods. `use_ts6` chooses, from [solver] `lak_forcing_mode`
+file is shorter when there are many periods. `use_ts6` chooses, from [solver] `forcing_mode`
 and `ts6_min_periods`. A value holds from its time to the next one (`stepwise`), and times are in
 s from the start of the run.
 """

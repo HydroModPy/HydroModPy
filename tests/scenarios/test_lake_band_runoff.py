@@ -138,7 +138,7 @@ def observed(model: Model, folder: Path, mode: str, **runtime) -> dict[str, np.n
     """The stage [m] and the runoff [m3/s] of the lake at each time step."""
     import flopy
 
-    options = Options(outer_dvclose=1e-9, inner_dvclose=1e-10, lak_forcing_mode=mode, **runtime)
+    options = Options(outer_dvclose=1e-9, inner_dvclose=1e-10, forcing_mode=mode, **runtime)
     sim = solve(model, "modflow6", options, Call.local(folder))
     (path,) = sim.folder.glob("*.lak.obs.bin")
     data = flopy.utils.Mf6Obs(path, isBinary=True).get_data()

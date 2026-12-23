@@ -406,6 +406,6 @@ def refuse_ts6_lake_forcings(sim: Sim) -> None:
                 raise SolverError(
                     f"the {row[1]} of the lakes is a TS6 time series in this run, which "
                     "MODFLOW 6 interpolates again at each step and would erase the value "
-                    'the function sets; set lak_forcing_mode = "inline"',
+                    'the function sets; set forcing_mode = "inline"',
                     code="E407",
                 )

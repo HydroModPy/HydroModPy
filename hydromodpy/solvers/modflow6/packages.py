@@ -156,14 +156,15 @@ class Options(OptionsBase):
     xt3d: bool | None = Field(None, description="Full gradient at each face (NPF XT3D).")
     ats: bool = Field(False, description="Adaptive time step (ATS).")
     ats_dtmin: float = Field(60.0, gt=0, description="Least adaptive step, s.")
-    lak_forcing_mode: Literal["auto", "inline", "ts6"] = Field(
-        "auto", description="LAK and SFR forcings: inline rows or TS6 files."
+    forcing_mode: Literal["auto", "inline", "ts6"] = Field(
+        "auto",
+        description="How the forcings of the lakes and the rivers are written: rows or TS6 files.",
     )
+    ts6_min_periods: int = Field(120, gt=0, description="Periods above which auto writes TS6.")
     lak_implicit: bool = Field(
         False,
         description="Solve the lake stages in the matrix of the heads (LAK IMPLICIT), not by turns.",
     )
-    ts6_min_periods: int = Field(120, gt=0, description="Periods above which auto writes TS6.")
     time_limit: Duration | None = Field(
         None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
     )

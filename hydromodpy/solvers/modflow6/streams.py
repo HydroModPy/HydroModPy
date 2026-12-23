@@ -94,7 +94,7 @@ def write_streams(gwf, model: Model, name: str, options) -> dict | None:
     perioddata, ts_series = sfr_period_rows(
         net,
         model.time,
-        mode=options.lak_forcing_mode,
+        mode=options.forcing_mode,
         ts6_min_periods=options.ts6_min_periods,
     )
     for kper, rows in diversion_rows.items():

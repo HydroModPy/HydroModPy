@@ -83,7 +83,7 @@ def test_the_subprocess_runner_is_refused_E407(scratch):
 
 
 def test_a_lake_forcing_as_a_ts6_series_is_refused_E407(scratch):
-    options = mf6.Options(lak_forcing_mode="ts6")
+    options = mf6.Options(forcing_mode="ts6")
     sim = mf6.build(lake_model(), options, Call.local(scratch))
     with pytest.raises(SolverError, match="TS6 time series") as refusal:
         run_modflow.open_forcing(sim, lambda step: None, sim.folder)

@@ -1714,6 +1714,7 @@ key	solver.continue_run
 key	solver.engine	
 key	solver.every_step	
 key	solver.fluxtol	
+key	solver.forcing_mode	
 key	solver.hdry	
 key	solver.headtol	
 key	solver.hnoflo	
@@ -1723,7 +1724,6 @@ key	solver.inner_dvclose
 key	solver.inner_maximum	
 key	solver.inner_rclose	
 key	solver.iphdry	
-key	solver.lak_forcing_mode	
 key	solver.lak_implicit	
 key	solver.linear_acceleration	
 key	solver.link	

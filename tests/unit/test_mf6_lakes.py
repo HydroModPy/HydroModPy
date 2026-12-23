@@ -239,7 +239,7 @@ def test_a_transient_lake_forcing_goes_to_a_ts6_file_in_ts6_mode(scratch: Path):
     lake = one_lake()
     lake = type(lake)(**{**lake.__dict__, "forcings": {"runoff": np.array([1.0e-3, 2.0e-3])}})
     model = small_model(time=time, lakes=(lake,))
-    options = Options(lak_forcing_mode="ts6")
+    options = Options(forcing_mode="ts6")
     gwf = gwf_of(scratch, nper=2)
     write_lakes(gwf, model, "m", options)
     lak = gwf.get_package("LAK")
@@ -264,7 +264,7 @@ def test_inline_mode_expands_the_periods_without_a_ts6_file(scratch: Path):
         **{**lake.__dict__, "forcings": {"runoff": np.linspace(1.0e-3, 2.0e-3, nper)}}
     )
     model = small_model(time=time, lakes=(lake,))
-    options = Options(lak_forcing_mode="inline")
+    options = Options(forcing_mode="inline")
     gwf = gwf_of(scratch, nper=nper)
     write_lakes(gwf, model, "m", options)
     lak = gwf.get_package("LAK")

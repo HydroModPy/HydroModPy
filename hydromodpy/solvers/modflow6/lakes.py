@@ -89,7 +89,7 @@ def write_lakes(gwf, model: Model, name: str, options) -> dict | None:
         model,
         lakes,
         outlets,
-        mode=options.lak_forcing_mode,
+        mode=options.forcing_mode,
         ts6_min_periods=options.ts6_min_periods,
     )
     args = {

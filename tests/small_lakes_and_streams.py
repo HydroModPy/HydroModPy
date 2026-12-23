@@ -171,7 +171,7 @@ def solve_model(model: Model, scratch: Path, forcing_mode: str = "auto", **optio
         "outer_maximum": 100,
         "inner_maximum": 100,
         "newton": False,
-        "lak_forcing_mode": forcing_mode,
+        "forcing_mode": forcing_mode,
     }
     options = Options(**(asked | options))
     return solve(model, "modflow6", options, Call.local(scratch / "m"))
