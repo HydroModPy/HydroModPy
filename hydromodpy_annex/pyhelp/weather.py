@@ -77,7 +77,7 @@ def _read_pyhelp_csv(filename: str | Path) -> pd.DataFrame:
             f"the weather file {path} is not a file: give the path of a PyHELP CSV",
             code="E211",
         )
-    with open(path) as csvfile:
+    with Path(path).open() as csvfile:
         reader = list(csv.reader(csvfile, delimiter=","))
 
     latitudes = None
@@ -440,7 +440,7 @@ def _format_timeseries(
 
 def _write_lines(filename: Path, lines: list[list[str]]) -> None:
     """Write one formatted string per line, the fixed-width layout HELP reads."""
-    with open(filename, "w", encoding="utf-8", newline="") as fh:
+    with Path(filename).open("w", encoding="utf-8", newline="") as fh:
         for row in lines:
             fh.write("\n" if not row else str(row[0]) + "\n")
 

@@ -131,7 +131,7 @@ def test_a_link_out_of_a_root_is_refused(scratch):
     root.mkdir()
     outside = scratch / "outside"
     outside.mkdir()
-    os.symlink(outside, root / "link")
+    (root / "link").symlink_to(outside)
     assert not permits_path(Bounds(roots=(root,)), root / "link" / "file")
 
 

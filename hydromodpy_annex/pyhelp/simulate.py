@@ -178,7 +178,7 @@ def d10_lines(row: pd.Series) -> list[str]:
 
 
 def _write_lines(filename: Path, lines: list[str]) -> None:
-    with open(filename, "w", encoding="utf-8", newline="") as fh:
+    with Path(filename).open("w", encoding="utf-8", newline="") as fh:
         for line in lines:
             fh.write(line + "\n")
 
@@ -486,7 +486,7 @@ def read_daily_out(path: str | Path) -> dict[str, np.ndarray]:
     head_first, drain (the sum of the DRAIN column of every draining subprofile),
     leak_first and leak_last, the fluxes in mm/day.
     """
-    with open(path) as csvfile:
+    with Path(path).open() as csvfile:
         csvread = list(csv.reader(csvfile))
 
     out = {
@@ -562,7 +562,7 @@ def read_monthly_out(path: str | Path) -> dict[str, np.ndarray]:
     drainage of the first and of every other draining subprofile, rechg the percolation
     below the last layer.
     """
-    with open(path) as csvfile:
+    with Path(path).open() as csvfile:
         csvread = list(csv.reader(csvfile))
 
     arr_years = []

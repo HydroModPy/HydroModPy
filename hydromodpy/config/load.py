@@ -117,7 +117,7 @@ def _rebased(value: Any, annotation: Any, layer: _Layer) -> Any:
         return value
     if value.startswith(("/", "~", "data:")) or "://" in value:
         return value
-    return os.path.normpath(os.path.join(layer.prefix, value))
+    return os.path.normpath(Path(layer.prefix) / value)  # pathlib keeps the `..`
 
 
 def _named(value: Any) -> bool:
@@ -242,9 +242,9 @@ def _layers_of(path: Path, root: Path, reading: tuple[Path, ...] = ()) -> list[_
         for base in bases
         for layer in _layers_of((folder / base).resolve(), root, (*reading, path))
     ]
-    prefix = "" if folder == root else os.path.relpath(folder, root)
+    prefix = "" if folder == root else str(folder.relative_to(root, walk_up=True))
     unset = _texts_of(values, "unset", path)
-    return [*layers, _Layer(os.path.relpath(path, root), values, prefix, unset)]
+    return [*layers, _Layer(str(path.relative_to(root, walk_up=True)), values, prefix, unset)]
 
 
 def _texts_of(values: dict, key: str, path: Path) -> tuple[str, ...]:

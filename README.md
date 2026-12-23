@@ -5,7 +5,7 @@ MODFLOW-NWT and the in-process Boussinesq solver on the same catchment hydrology
 run writes plain files that pandas, xarray and zarr read without HydroModPy installed.
 
 [![PyPI](https://img.shields.io/pypi/v/hydromodpy.svg)](https://pypi.org/project/hydromodpy/)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: EPL-2.0](https://img.shields.io/badge/license-EPL--2.0-green.svg)](https://opensource.org/licenses/EPL-2.0)
 [![Documentation](https://img.shields.io/badge/docs-docs.hydromodpy.fr-blue.svg)](https://docs.hydromodpy.fr/)
 

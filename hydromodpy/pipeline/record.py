@@ -244,7 +244,7 @@ def keep_solver(
     if keep:
         target = folder.path / "solver" / "_".join(filter(None, (Path(work).name, label)))
         target.parent.mkdir(exist_ok=True)
-        shutil.move(str(work), str(target))
+        shutil.move(work, target)
     shutil.rmtree(Path(work).parent, ignore_errors=True)
     return target
 

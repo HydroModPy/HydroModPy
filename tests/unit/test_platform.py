@@ -102,7 +102,7 @@ def test_replace_file_keeps_a_reader_on_the_old_bytes(scratch):
     target, source = scratch / "t.txt", scratch / "s.txt"
     target.write_text("old")
     source.write_text("new")
-    with open(target) as reader:
+    with target.open() as reader:
         plat.replace_file(source, target)
         assert reader.read() == "old"
     assert target.read_text() == "new"
@@ -300,7 +300,7 @@ def test_windows_replace_file_over_a_file_a_reader_holds(scratch):
     target, source = scratch / "t.txt", scratch / "s.txt"
     target.write_text("old")
     source.write_text("new")
-    with open(target):
+    with target.open():
         plat.replace_file(source, target)
     assert target.read_text() == "new"
 

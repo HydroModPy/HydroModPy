@@ -8,7 +8,7 @@ name = "hydromodpy"
 version = "2.0.3.dev0"
 description = "Catchment-scale shallow groundwater models, as functions a script calls"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.12,<3.14"
 license = "EPL-2.0"
 authors = [
     { name = "Alexandre Gauvain", email = "alexandre.gauvain.ag@gmail.com" },
@@ -36,7 +36,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Hydrology",
@@ -183,7 +182,7 @@ exclude_lines = [
 # Ruff - unified linter + formatter
 # ──────────────────────────────────────────────────────────────────────────────
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 
 extend-exclude = [
@@ -202,12 +201,14 @@ select = [
     "I",     # isort (import sorting)
     "UP",    # pyupgrade (modernize syntax for your target Python)
     "B",     # flake8-bugbear (likely-bug patterns)
+    "PTH",   # pathlib and not os.path or os.replace
     "SLF001", # private member access, enforced in hydromodpy/
 ]
 
 ignore = [
     "E501",  # line too long - the formatter handles it
     "B008",  # function call in default arg (common with pydantic Field(...))
+    "PTH201", # Path(".") says it is the current folder, Path() does not
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -250,7 +251,7 @@ exclude = ["examples/projects/**"]
 [tool.mypy]
 # Baseline non-blocking type-check. The main CI gate keeps mypy advisory so
 # failures are visible without blocking merges.
-python_version = "3.11"
+python_version = "3.12"
 ignore_missing_imports = true
 follow_imports = "silent"
 no_implicit_optional = true

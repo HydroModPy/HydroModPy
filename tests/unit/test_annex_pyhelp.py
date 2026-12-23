@@ -44,7 +44,7 @@ def _weather_csv(
     fmt: str = "{:.4f}",
     header: str = "Latitude (dd),48.0\nLongitude (dd),-1.5\n\n",
 ) -> None:
-    with open(path, "w") as fh:
+    with Path(path).open("w") as fh:
         fh.write(header)
         for date, value in zip(ONE_YEAR, values):
             fh.write(date.strftime("%d/%m/%Y") + "," + fmt.format(value) + "\n")
@@ -246,9 +246,9 @@ def test_weather_refuses_incomplete_year_nan_gap_and_duplicate(scratch: Path):
     # a gap year: 2020 then 2022, the first missing day is named
     index = pd.DatetimeIndex(ONE_YEAR).append(pd.date_range("2022-01-01", "2022-12-31", freq="D"))
     _weather_csv(scratch / "gap.csv", np.full(len(index), 1.5))
-    with open(scratch / "gap.csv") as fh:
+    with (scratch / "gap.csv").open() as fh:
         lines = fh.read().splitlines()
-    with open(scratch / "gap.csv", "w") as fh:
+    with (scratch / "gap.csv").open("w") as fh:
         fh.write("\n".join(lines[:3] + [d.strftime("%d/%m/%Y") + ",1.5" for d in index]) + "\n")
     with pytest.raises(DataError, match="misses 2021-01-01"):
         pyhelp.weather_from_csv(scratch / "gap.csv", *good[1:])
@@ -257,9 +257,9 @@ def test_weather_refuses_incomplete_year_nan_gap_and_duplicate(scratch: Path):
     days = [d.strftime("%d/%m/%Y") for d in ONE_YEAR]
     days[40] = days[39]
     _weather_csv(scratch / "dup.csv", np.full(366, 1.5))
-    with open(scratch / "dup.csv") as fh:
+    with (scratch / "dup.csv").open() as fh:
         lines = fh.read().splitlines()
-    with open(scratch / "dup.csv", "w") as fh:
+    with (scratch / "dup.csv").open("w") as fh:
         fh.write("\n".join(lines[:3] + [d + ",1.5" for d in days]) + "\n")
     with pytest.raises(DataError, match="twice"):
         pyhelp.weather_from_csv(scratch / "dup.csv", *good[1:])
@@ -278,9 +278,9 @@ def test_weather_from_csv_refuses_missing_file_and_bad_header(scratch: Path):
             scratch / "noheader.csv", scratch / "airtemp.csv", scratch / "solrad.csv"
         )
     _weather_csv(scratch / "notadate.csv", np.full(366, 1.5))
-    with open(scratch / "notadate.csv") as fh:
+    with (scratch / "notadate.csv").open() as fh:
         lines = fh.read().splitlines()
-    with open(scratch / "notadate.csv", "w") as fh:
+    with (scratch / "notadate.csv").open("w") as fh:
         fh.write("\n".join(lines[:3] + ["notadate,1.5"] * 366) + "\n")
     with pytest.raises(DataError, match="date"):
         pyhelp.weather_from_csv(

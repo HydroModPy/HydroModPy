@@ -67,7 +67,7 @@ def atomic_write_bytes(path: Path | str, data: bytes) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     staged = target.with_name(f".{target.name}.tmp-{uuid.uuid4().hex[:8]}")
     try:
-        with open(staged, "wb") as handle:
+        with staged.open("wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -122,7 +122,7 @@ def sha256_value(obj: Any) -> str:
 
 def sha256_file(path: Path | str) -> str:
     """The hex SHA-256 of a file, read in chunks."""
-    with open(path, "rb") as handle:
+    with Path(path).open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
@@ -239,7 +239,7 @@ def _parse(raw: bytes) -> LockInfo | None:
 def _identity(path: Path) -> tuple[tuple[int, int, int], bytes] | None:
     """Device, inode and date of a lock file, with its bytes. None when it is gone."""
     try:
-        stat = os.stat(path)
+        stat = path.stat()
         return (stat.st_dev, stat.st_ino, stat.st_mtime_ns), path.read_bytes()
     except FileNotFoundError:
         return None
@@ -272,12 +272,12 @@ def _put_back(aside: Path, path: Path) -> None:
     """Return a file moved aside, unless a new lock took its place meanwhile."""
     try:
         try:
-            os.link(aside, path)
+            path.hardlink_to(aside)
         except FileExistsError:
             raise
         except OSError:  # no hard link here (other volume, FAT, Windows): copy
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
-            with os.fdopen(fd, "wb") as writer, open(aside, "rb") as reader:
+            with os.fdopen(fd, "wb") as writer, aside.open("rb") as reader:
                 shutil.copyfileobj(reader, writer)
     except FileExistsError:
         pass  # a newer lock holds the path, the file moved aside lost its turn

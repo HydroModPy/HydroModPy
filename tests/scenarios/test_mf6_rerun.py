@@ -163,13 +163,13 @@ def test_a_rerun_of_one_change_gives_a_new_build_bit_for_bit(
     moved = changed(old.model, other) - LABEL_FIELDS
     for pname in mf6.changed_packages(other, moved):  # each rewritten input broke its link
         name = again.native["gwf"].get_package(pname).filename
-        assert not os.path.samefile(again.folder / name, old.folder / name)
+        assert not (again.folder / name).samefile(old.folder / name)
     assert npf  # the package names above resolve
     probe = scratch / "probe"
     try:  # when the disk can link, an unchanged input is the same file in both folders
         probe.write_bytes(b"x")
-        os.link(probe, scratch / "probe2")
-        assert os.path.samefile(again.folder / disv, old.folder / disv)
+        (scratch / "probe2").hardlink_to(probe)
+        assert (again.folder / disv).samefile(old.folder / disv)
     except OSError:
         pass  # the disk cannot link, bring copied
     finally:

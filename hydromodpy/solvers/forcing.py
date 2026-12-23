@@ -43,7 +43,6 @@ control and software interoperability, Environmental Modelling & Software 148.
 from __future__ import annotations
 
 import io
-import os
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,7 +121,7 @@ class Recorder:
 
     def close(self) -> None:
         self._archive.close()
-        os.replace(self._part, self.path)
+        self._part.replace(self.path)
 
 
 @dataclass

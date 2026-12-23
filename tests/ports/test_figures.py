@@ -95,7 +95,7 @@ NAMES = sorted(FIGURES)
 def _process_state() -> dict[str, object]:
     """What rule 15 forbids a figure to alter in its process."""
     return {
-        "cwd": os.getcwd(),
+        "cwd": str(Path.cwd()),
         "environ": dict(os.environ),
         "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
         "root_handlers": list(logging.root.handlers),

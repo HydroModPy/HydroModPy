@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+from pathlib import Path
 
 import matplotlib
 import pytest
@@ -65,7 +66,7 @@ def test_a_verb_draws_a_figure_and_a_report(drawn, tmp_path):
     (file,) = figure(path, "hydrograph", set=["scale=log"], file=str(tmp_path / "q"))
     assert file.endswith("q.png")
     page = report(path, str(tmp_path / "report.html"), figure=["map", "hydrograph"])["report"]
-    text = open(page, encoding="utf-8").read()
+    text = Path(page).read_text(encoding="utf-8")
     assert text.count("<img") == 2 and "http" not in text.split("<h2>Project</h2>")[0]
 
 

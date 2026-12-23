@@ -1,6 +1,6 @@
 # Install
 
-HydroModPy needs Python 3.11, 3.12 or 3.13. The version of this site is {{ release }}. Linux
+HydroModPy needs Python 3.12 or 3.13. The version of this site is {{ release }}. Linux
 on x86_64 is the supported platform; macOS (arm64) and Windows are best effort. The terrain
 tools depend on `whitebox-workflows`, which publishes wheels for glibc 2.35 or newer on Linux
 x86_64, macOS arm64 and Windows x64 only, so an older cluster cannot install it.
@@ -45,7 +45,7 @@ name: hydromodpy
 channels:
   - conda-forge
 dependencies:
-  - python>=3.11,<3.14
+  - python>=3.12,<3.14
   - pip
   - pip:
       - hydromodpy[all]

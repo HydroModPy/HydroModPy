@@ -368,7 +368,7 @@ class FakeFTPServer:
                     conn.sendall(b"350 ready for RNTO\r\n")
                 elif command == "RNTO":
                     argument = place(argument)
-                    os.replace(self.root / pending, self.root / argument)
+                    (self.root / pending).replace(self.root / argument)
                     self.received[argument] = self.received.pop(pending, b"")
                     conn.sendall(b"250 renamed\r\n")
                 elif command == "QUIT":

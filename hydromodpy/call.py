@@ -11,7 +11,6 @@ that plays other people's documents: it names the hosts and the roots a run may 
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 import time
@@ -337,14 +336,14 @@ def stop_flag_of(folder: Path) -> Path:
 def check_stop(call: Call) -> None:
     """Beat the pulse, then raise StopRequested when the stop flag is on disk.
 
-    One stat, about 2 microseconds.
+    One stat, about 5 microseconds.
 
     A flag that cannot be read still stops: the file is there, so someone asked.
     """
     if call.pulse is not None:
         call.pulse()
     flag = call.stop_flag
-    if flag is None or not os.path.exists(flag):
+    if flag is None or not Path(flag).exists():
         return
     try:
         document = json.loads(Path(flag).read_text(encoding="utf-8"))
@@ -362,5 +361,5 @@ def request_stop(folder: Path, at: str, host: str) -> Path:
     flag.parent.mkdir(parents=True, exist_ok=True)
     tmp = flag.with_suffix(".tmp")
     tmp.write_text(json.dumps({"schema": STOP_SCHEMA, "at": at, "host": host}), encoding="utf-8")
-    os.replace(tmp, flag)
+    tmp.replace(flag)
     return flag

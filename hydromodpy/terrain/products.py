@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import time
 import uuid
@@ -65,7 +64,7 @@ def put(root: Path, key: str, kind: str, write: Callable[[Path], None]) -> Path:
         (tmp / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
         final.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.rename(tmp, final)
+            tmp.rename(final)
         except OSError:
             if not (final / "meta.json").exists():
                 raise

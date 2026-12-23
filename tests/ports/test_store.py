@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -21,7 +22,7 @@ STORE_METHODS = ("write_time", "write_field", "write_array", "write_state", "wri
 def _process_state() -> dict[str, object]:
     """What rule 15 forbids a store write to alter in its process."""
     return {
-        "cwd": os.getcwd(),
+        "cwd": str(Path.cwd()),
         "environ": dict(os.environ),
         "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
         "root_handlers": list(logging.root.handlers),

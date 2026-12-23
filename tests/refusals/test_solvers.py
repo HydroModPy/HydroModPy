@@ -149,7 +149,7 @@ def test_modflow6_over_its_time_limit_is_killed_with_its_children(scratch):
 
     fake = scratch / "fake_mf6"
     fake.write_text("#!/bin/sh\nsleep 30\necho normal termination\n")
-    os.chmod(fake, 0o755)
+    fake.chmod(0o755)
     started = time.monotonic()
     with pytest.raises(SolverError) as caught:
         execute([fake], scratch, Call.local(scratch), 0.5, "MODFLOW 6")
@@ -168,7 +168,7 @@ def test_a_stop_of_the_call_kills_the_binary(scratch):
 
     fake = scratch / "fake_nwt"
     fake.write_text("#!/bin/sh\nsleep 30\necho normal termination\n")
-    os.chmod(fake, 0o755)
+    fake.chmod(0o755)
     flag = stop_flag_of(scratch)
     flag.parent.mkdir(parents=True, exist_ok=True)
     flag.write_text(

@@ -541,7 +541,7 @@ def _fields(
         part = path.with_name(f".{path.name}.{os.getpid()}.part")
         try:
             data.to_netcdf(part)
-            os.replace(part, path)
+            part.replace(path)
         finally:
             part.unlink(missing_ok=True)
         row = cache.record(
@@ -572,7 +572,7 @@ def _write_csv(path: Path, text_of: Callable[[Any], None]) -> None:
     part = path.with_name(f".{path.name}.{os.getpid()}.part")
     try:
         text_of(part)
-        os.replace(part, path)
+        part.replace(path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -1218,6 +1218,7 @@ def input_path(given: str | Path, variable: str, call: Call) -> Path:
         path = Path(given)
         return path if path.is_absolute() else call.root / path
     name = text[len(DATA_PREFIX) :]
+    # `normpath` removes the `..` without following the links, which pathlib does not do
     root = Path(os.path.normpath(call.data_root))
     target = Path(os.path.normpath(root / name))
     if not name or not target.is_relative_to(root):

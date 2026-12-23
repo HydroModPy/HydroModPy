@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import time
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -26,7 +27,7 @@ NAMES = sorted(SOLVERS)
 def _process_state() -> dict[str, object]:
     """What rule 15 forbids a solver run to alter in its process."""
     return {
-        "cwd": os.getcwd(),
+        "cwd": str(Path.cwd()),
         "environ": dict(os.environ),
         "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
         "root_handlers": list(logging.root.handlers),

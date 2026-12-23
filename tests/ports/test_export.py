@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 from importlib import metadata
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -37,7 +38,7 @@ SAMPLE_VARIABLE = {
 def _process_state() -> dict[str, object]:
     """What rule 15 forbids an export format to alter in its process."""
     return {
-        "cwd": os.getcwd(),
+        "cwd": str(Path.cwd()),
         "environ": dict(os.environ),
         "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
         "root_handlers": list(logging.root.handlers),

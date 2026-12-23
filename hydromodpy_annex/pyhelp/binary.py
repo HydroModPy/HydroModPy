@@ -45,17 +45,11 @@ HELP3O_RELEASE = "v2025.11-34"
 """The tag of that repository this annex loads."""
 
 HELP3O_ASSETS: dict[str, str] = {
-    "HELP3O.cpython-311-x86_64-linux-gnu.so": (
-        "9827073946ef0ca7576c35de7799de76757af6efd90bbe7dc666b15224ca5ea0"
-    ),
     "HELP3O.cpython-312-x86_64-linux-gnu.so": (
         "01a5a3de10cde4005eca7782566e4675a5b747c344dc585dbd9f190f66e303b9"
     ),
     "HELP3O.cpython-313-x86_64-linux-gnu.so": (
         "2c5f2d68eafefc62b19417303c144d7ddeedadd63c3562ad70ca762655b28dd3"
-    ),
-    "HELP3O.cpython-311-macosx_arm64_bundle.tar.gz": (
-        "69ddc57830950f111cb37a51c71d8274b166957898a971ee949974a809b2c73e"
     ),
     "HELP3O.cpython-312-macosx_arm64_bundle.tar.gz": (
         "14ad4c7e3f4de6feb037382c0fc41ea6fd8f009047c92e987e51b346629806d1"
@@ -63,17 +57,11 @@ HELP3O_ASSETS: dict[str, str] = {
     "HELP3O.cpython-313-macosx_arm64_bundle.tar.gz": (
         "31b44321d17ce1c4556106bba5dd62d5698272be61112a4296949fa1aaf6d677"
     ),
-    "HELP3O.cpython-311-macosx_x86_64_bundle.tar.gz": (
-        "7744bf6acb0d858f5d73ff1eb24a3f9a27e0bf2764ff7596cb2cafc456b40416"
-    ),
     "HELP3O.cpython-312-macosx_x86_64_bundle.tar.gz": (
         "3b08717c457b15d1a182c33a41322319f025a2c41b07b6c87638718da843f92a"
     ),
     "HELP3O.cpython-313-macosx_x86_64_bundle.tar.gz": (
         "0a89f617b14b67946bb352c0d9db2c2fb73618e935c2f572d8174ef19fddaadc"
-    ),
-    "HELP3O.cp311-win_amd64_bundle.zip": (
-        "344b024a538b316a0c61f50c55c7def8e12068c5e0385a45fbabef711c234105"
     ),
     "HELP3O.cp312-win_amd64_bundle.zip": (
         "3ccad537b25260950221edae0ee81868b370f1321f36d3d0246d959332670fed"
@@ -84,7 +72,7 @@ HELP3O_ASSETS: dict[str, str] = {
 }
 """The sha256 of the asset of `HELP3O_RELEASE` for each platform and Python version."""
 
-_COVERED = "Python 3.11, 3.12 and 3.13 on Linux x86_64, macOS arm64 and x86_64, and Windows amd64"
+_COVERED = "Python 3.12 and 3.13 on Linux x86_64, macOS arm64 and x86_64, and Windows amd64"
 
 
 def _binary_filename() -> str:
@@ -114,7 +102,7 @@ def _asset_filename(binary_filename: str) -> str:
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with path.open("rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -124,7 +112,7 @@ def _download(url: str, destination: Path) -> None:
     """Download *url* to *destination* through a partial file, so a cut is not a cache hit."""
     partial = destination.with_name(f".{destination.name}.{os.getpid()}.part")
     try:
-        with urllib.request.urlopen(url) as response, open(partial, "wb") as fh:
+        with urllib.request.urlopen(url) as response, partial.open("wb") as fh:
             for block in iter(lambda: response.read(1 << 20), b""):
                 fh.write(block)
         partial.replace(destination)

@@ -248,7 +248,7 @@ def _available_bytes() -> float:
 def _start(job: Job) -> subprocess.Popen:
     """Start the process of a job, which leads a group of its own and gets one thread."""
     folders = [job.case.function.folder] if job.case.function is not None else []
-    path = os.pathsep.join([*folders, *(p or os.getcwd() for p in sys.path)])
+    path = os.pathsep.join([*folders, *(p or str(Path.cwd()) for p in sys.path)])
     job.record.unlink(missing_ok=True)
     process = subprocess.Popen(
         [sys.executable, "-c", "from hydromodpy.campaign.case import main; main()"],

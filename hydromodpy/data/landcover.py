@@ -281,7 +281,7 @@ def write_grid(target: Path, grid, transform, crs: str, tags: dict | None = None
         out.write(grid.astype("float32"), 1)
         if tags:
             out.update_tags(**tags)
-    os.replace(part, target)
+    part.replace(target)
     return target
 
 

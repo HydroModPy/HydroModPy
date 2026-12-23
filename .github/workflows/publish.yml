@@ -4,7 +4,7 @@
 #   0. Gate: the tagged commit is on main, its CI run passed, and the version
 #      of pyproject.toml matches the tag.
 #   1. Build wheel + sdist with `python -m build`, and test the wheel on
-#      Python 3.11 to 3.13 in a clean venv (`hmp doctor` from the wheel).
+#      Python 3.12 and 3.13 in a clean venv (`hmp doctor` from the wheel).
 #   2. Generate a CycloneDX SBOM from a fresh wheel install.
 #   3. Upload to PyPI via Trusted Publishers (OIDC, no API token).
 #   4. Create the GitHub release with the CHANGELOG section of the tag as body,
@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:

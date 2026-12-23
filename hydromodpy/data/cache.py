@@ -277,6 +277,7 @@ def relative(index: Index, path: Path) -> str:
 
 
 def _walk(root: Path) -> Iterator[Path]:
+    # `Path.walk` of Python 3.12 stops at a folder it cannot list, `os.walk` goes on
     for folder, dirs, names in os.walk(root):
         top = Path(folder) == root
         dirs[:] = sorted(

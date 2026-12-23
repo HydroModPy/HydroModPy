@@ -158,7 +158,7 @@ def reopen(root: Path, name: str) -> RunFolder:
         kept.mkdir(parents=True, exist_ok=True)
         for entry in path.iterdir():
             if entry.name in ("outcome.json", "solver", "logs"):
-                shutil.move(str(entry), str(kept / entry.name))
+                shutil.move(entry, kept / entry.name)
             elif entry.name not in ("attempts", "notes.json"):
                 shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
         run = RunFolder(

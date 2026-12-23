@@ -365,7 +365,7 @@ def test_a_synthetic_constant_is_one_value_per_sample(scratch):
     loaded = recharge.synthetic(
         spec,
         request(Path("/x"), "recharge", datetime(2003, 1, 1), datetime(2003, 1, 3)),
-        Call.local("/"),
+        Call.local(scratch),
     )
     rec = loaded.records[0]
     assert rec.values.tolist() == [1.5] * 3 and rec.unit == "mm/day"
@@ -380,19 +380,19 @@ def test_a_sine_over_a_full_period_has_a_zero_mean(scratch):
     loaded = recharge.synthetic(
         spec,
         request(Path("/x"), "recharge", datetime(2019, 1, 1), datetime(2019, 12, 31)),
-        Call.local("/"),
+        Call.local(scratch),
     )
     values = loaded.records[0].values
     assert values.mean() == pytest.approx(2.5, abs=1e-9)  # base 2.0 + offset 0.5, sine averages out
     assert values.min() > 1.4 and values.max() < 3.6  # the amplitude bounds the wave
 
 
-def test_an_end_anchored_alias_is_stamped_at_its_period_start():
+def test_an_end_anchored_alias_is_stamped_at_its_period_start(scratch):
     spec = recharge.SyntheticSource(source="synthetic", values=[1.0, 2.0, 3.0], freq="ME")
     loaded = recharge.synthetic(
         spec,
         request(Path("/x"), "recharge", datetime(2020, 1, 15), datetime(2020, 3, 31)),
-        Call.local("/"),
+        Call.local(scratch),
     )
     assert [str(s)[:10] for s in loaded.records[0].stamps] == [
         "2020-01-01",

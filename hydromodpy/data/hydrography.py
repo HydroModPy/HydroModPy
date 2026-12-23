@@ -352,7 +352,7 @@ def answer(
     part = path.with_name(f".{path.stem}.{os.getpid()}.part{path.suffix}")
     try:
         frame.to_file(part, driver="GPKG", layer=path.stem)
-        os.replace(part, path)
+        part.replace(path)
     finally:
         part.unlink(missing_ok=True)
     row = cache.record(

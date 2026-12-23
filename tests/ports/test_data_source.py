@@ -7,6 +7,7 @@ import os
 import signal
 from datetime import datetime
 from importlib import metadata
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -29,7 +30,7 @@ from tests.small_project import small
 def _process_state() -> dict[str, object]:
     """What rule 15 forbids a data source to alter in its process."""
     return {
-        "cwd": os.getcwd(),
+        "cwd": str(Path.cwd()),
         "environ": dict(os.environ),
         "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},
         "root_handlers": list(logging.root.handlers),

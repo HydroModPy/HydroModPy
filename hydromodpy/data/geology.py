@@ -363,7 +363,7 @@ def _write_gpkg(gdf: Any, out: Path) -> None:
         gdf = gdf.to_crs("EPSG:2154")
     part = out.with_name(f".{out.name}.{os.getpid()}.part{out.suffix}")
     gdf.to_file(str(part), driver="GPKG", layer=out.stem)
-    os.replace(part, out)
+    part.replace(out)
 
 
 def _shapefile(folder: Path) -> Path:

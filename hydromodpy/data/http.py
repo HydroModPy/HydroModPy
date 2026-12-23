@@ -392,7 +392,7 @@ def download(
                 )
             digest, total = hashlib.sha256(), 0
             try:
-                with open(partial, "wb") as sink:
+                with partial.open("wb") as sink:
                     for chunk in resp.iter_content(chunk_size=CHUNK):
                         total += len(chunk)
                         if total > ceiling:
@@ -425,7 +425,7 @@ def download(
             f"{sha256} for it. Nothing was kept. Check the pin or the URL",
             code="E203",
         )
-    os.replace(partial, target)
+    partial.replace(target)
     return Fetched(
         path=target,
         sha256=found,

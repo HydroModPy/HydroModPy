@@ -78,7 +78,7 @@ def install(call: Call | None = None, *, force: bool = False) -> dict[str, Path]
                 continue
             # written aside and moved: a run that uses the former program keeps its file
             fresh = folder / f".{name}.new"
-            with content.open(member) as source, open(fresh, "wb") as sink:
+            with content.open(member) as source, fresh.open("wb") as sink:
                 shutil.copyfileobj(source, sink)
             make_executable(fresh).replace(folder / name)
     archive.unlink()  # only now: it marks an install that is not complete

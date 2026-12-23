@@ -247,7 +247,7 @@ def bring(files: Iterable[Path], folder: Path) -> None:
                 code="E406",
             )
         try:
-            os.link(file, folder / file.name)
+            (folder / file.name).hardlink_to(file)
         except OSError:
             shutil.copy2(file, folder / file.name)
 

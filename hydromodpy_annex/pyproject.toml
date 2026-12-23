@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 name = "hydromodpy-annex"
 version = "0.1.0"
 description = "STAC and PROV views, PyHELP recharge, catchment scan and other tools around HydroModPy"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.12,<3.14"
 license = "EPL-2.0 AND MIT"
 license-files = ["pyhelp/LICENSE"]  # of the PyHELP code
 dependencies = ["hydromodpy", "pystac>=1.10,<2"]

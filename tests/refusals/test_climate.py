@@ -274,11 +274,11 @@ def test_explore2_refuses_a_run_the_file_does_not_cover(scratch):
     assert caught.value.code == "E206"
 
 
-def test_a_synthetic_list_of_the_wrong_length_is_refused():
+def test_a_synthetic_list_of_the_wrong_length_is_refused(scratch):
     with pytest.raises(DataError, match="one number, or one per sample") as caught:
         recharge.synthetic(
             recharge.SyntheticSource(source="synthetic", values=[1.0, 2.0]),
             req(Path("/x"), start=datetime(2020, 1, 1), end=datetime(2020, 1, 5)),
-            Call.local("/"),
+            Call.local(scratch),
         )
     assert caught.value.code == "E201"

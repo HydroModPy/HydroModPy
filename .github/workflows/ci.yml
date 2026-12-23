@@ -3,7 +3,7 @@
 # Jobs, in the order a reader checks them:
 #   ruff      lint and format, with the ruff pin of the dev extra
 #   mypy      type baseline, advisory (a failure warns, never blocks)
-#   tests     unit + refusals + ports + architecture, Python 3.11 to 3.13 on
+#   tests     unit + refusals + ports + architecture, Python 3.12 and 3.13 on
 #             Linux, and the same four families on Windows and macOS with 3.13
 #   scenarios the chains that run end to end, plus the fast validation, Linux
 #   wheel     build the distributions, install the wheel in a clean venv,
@@ -90,8 +90,6 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.13"]
         include:
-          - os: ubuntu-latest
-            python-version: "3.11"
           - os: ubuntu-latest
             python-version: "3.12"
     steps:
@@ -193,7 +191,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

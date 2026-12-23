@@ -145,7 +145,9 @@ def _assets_of(run: Run, item_path: Path) -> dict[str, Any]:
 
     def asset(target: Path, media: str | None, roles: list[str]) -> Any:
         made = pystac.Asset(
-            href=os.path.relpath(target, here).replace(os.sep, "/"), media_type=media, roles=roles
+            href=target.resolve().relative_to(here, walk_up=True).as_posix(),
+            media_type=media,
+            roles=roles,
         )
         info = seal.get(target.relative_to(root).as_posix())
         if info is not None:

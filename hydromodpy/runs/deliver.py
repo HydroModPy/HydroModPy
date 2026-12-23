@@ -150,7 +150,7 @@ def _record(source: Path, name: str, url: str, local: Path, attempts: int) -> No
     line = {"schema": PUBLISHED_SCHEMA, "version": str(FORMAT), "kind": "delivery"}
     line |= {"at": now(), "file": name, "to": url, "state": "delivered"}
     line |= {"sha256": sha256_file(local), "bytes": local.stat().st_size, "attempts": attempts}
-    with open(home / PUBLISHED, "a", encoding="utf-8") as handle:
+    with (home / PUBLISHED).open("a", encoding="utf-8") as handle:
         handle.write(canonical_json(line) + "\n")
 
 
@@ -212,7 +212,7 @@ def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + PART)
     shutil.copyfile(local, part)
-    os.replace(part, dest)
+    part.replace(dest)
     return dest.stat().st_size
 
 
@@ -233,7 +233,7 @@ def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool 
             with contextlib.suppress(ftplib.error_perm):
                 client.mkd(part)  # fails when the part exists
             client.cwd(part)
-        with open(local, "rb") as handle:
+        with local.open("rb") as handle:
             client.storbinary(f"STOR {remote}{PART}", handle)
         client.rename(f"{remote}{PART}", remote)
         size = client.size(remote)
@@ -299,7 +299,7 @@ def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
         for part in [p for p in posixpath.dirname(remote).split("/") if p]:
             with contextlib.suppress(OSError):
                 sftp.mkdir(path := f"{path}/{part}")
-        with open(local, "rb") as handle:
+        with local.open("rb") as handle:
             sftp.putfo(handle, f"{remote}{PART}")
         with contextlib.suppress(OSError):
             sftp.remove(remote)  # there was nothing to replace

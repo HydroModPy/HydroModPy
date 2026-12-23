@@ -401,15 +401,15 @@ def _extract(archive: Path, extracted: Path, force: bool) -> list[Path]:
                     shutil.rmtree(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if asc:
-                    shutil.move(
-                        str(Path(os.path.commonpath([str(q.parent) for q in asc]))), str(dest)
-                    )
+                    # the folder that holds every tile
+                    tiles = next(p for p in asc[0].parents if all(q.is_relative_to(p) for q in asc))
+                    shutil.move(tiles, dest)
                 elif (out / archive.stem).exists():
-                    shutil.move(str(out / archive.stem), str(dest))
+                    shutil.move(out / archive.stem, dest)
                 else:
                     dest.mkdir(parents=True, exist_ok=True)
                     for child in out.iterdir():
-                        shutil.move(str(child), str(dest / child.name))
+                        shutil.move(child, dest / child.name)
             (dest / ".extracted").touch()
         return sorted(dest.rglob("*.asc"))
 
@@ -485,7 +485,7 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
     part = _part(tif)
     with rasterio.open(str(part), "w", **profile) as dst:
         dst.write(mosaic)
-    os.replace(part, tif)
+    part.replace(tif)
     used = {"departments": codes, "archives": [a.name for a in archives]}
     _record(tif, "bdalti", bbox, call, "bd-alti:25m:ASC", fetch_metadata=used)
     return _loaded(tif, "raw")
@@ -723,7 +723,7 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
             raise DataError(
                 f"RGE ALTI holds no elevation over the box {bbox} (sea or no coverage)", code="E204"
             )
-        os.replace(part, tif)
+        part.replace(tif)
     drawn = {
         "layer": RGE_ALTI_WMS_LAYER,
         "url": WMS_URL,

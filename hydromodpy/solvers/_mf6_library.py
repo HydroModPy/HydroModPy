@@ -41,6 +41,7 @@ import os
 import pickle
 import re
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -214,8 +215,7 @@ def main(job: dict) -> None:
     mf6.initialize()
     bands = []
     if job["bands"] is not None:
-        with open(job["bands"], encoding="utf-8") as file:
-            bands = json.load(file)
+        bands = json.loads(Path(job["bands"]).read_text(encoding="utf-8"))
     ask = None
     if job["forcing"]:
         stdin = sys.stdin.buffer

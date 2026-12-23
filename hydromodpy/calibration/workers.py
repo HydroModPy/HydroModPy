@@ -52,7 +52,7 @@ class _Process:
         self.near: Any = None  # what its last call was about
         key = secrets.token_bytes(16)
         with Listener(authkey=key) as door:
-            path = os.pathsep.join(p or os.getcwd() for p in sys.path)
+            path = os.pathsep.join(p or str(Path.cwd()) for p in sys.path)
             self.process = subprocess.Popen(
                 [sys.executable, "-c", "from hydromodpy.calibration.workers import main; main()"],
                 stdin=subprocess.PIPE,

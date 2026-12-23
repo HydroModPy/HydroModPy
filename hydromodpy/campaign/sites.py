@@ -218,7 +218,6 @@ def write(sites, path: Path | str, *, study=None) -> Path:
     write is atomic: a look during a campaign never reads a half-written table.
     """
     import json
-    import os
 
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -249,7 +248,7 @@ def write(sites, path: Path | str, *, study=None) -> Path:
             fields.append(pa.field(f.name, f.type, metadata=metadata))
         schema = pa.schema(fields, metadata={**(table.schema.metadata or {}), **footer})
         pq.write_table(table.cast(schema), tmp)
-        os.replace(tmp, path)
+        tmp.replace(path)
     elif suffix == ".gpkg":
         if geometry is None or geometry.name not in sites.columns:
             raise ConfigError(
@@ -260,7 +259,7 @@ def write(sites, path: Path | str, *, study=None) -> Path:
         layer_metadata = {k.decode(): v.decode() for k, v in footer.items()}
         layer_metadata["hmp.units"] = json.dumps(units)
         sites.to_file(tmp, driver="GPKG", layer=SITE, metadata=layer_metadata)
-        os.replace(tmp, path)
+        tmp.replace(path)
     else:
         raise ConfigError(
             f"{path} is a {suffix or 'suffixless'} file, a sites table writes .parquet or .gpkg",

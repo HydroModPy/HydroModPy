@@ -7,7 +7,6 @@ a DataError E210 raised by `reject_frozen`.
 from __future__ import annotations
 
 import importlib.metadata
-import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -170,7 +169,7 @@ def user_file_input(
 ) -> LockedInput:
     """The input of one user file, its path relative to `project_root`."""
     resolved = Path(path).resolve()
-    relative = Path(os.path.relpath(resolved, Path(project_root).resolve())).as_posix()
+    relative = resolved.relative_to(Path(project_root).resolve(), walk_up=True).as_posix()
     return LockedInput(
         variable=variable,
         source=USER_FILE_SOURCE,

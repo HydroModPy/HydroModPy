@@ -78,7 +78,7 @@ def check_root_length(root: Path | str, *, windows: bool | None = None) -> None:
     """
     if not _is_windows(windows):
         return
-    absolute = os.path.abspath(root)
+    absolute = str(Path(root).resolve())
     room = WINDOWS_PATH_LIMIT - PROJECT_TREE_DEPTH
     if len(absolute) <= room:
         return
@@ -121,30 +121,23 @@ def retry_when_in_use(
 
 def unlink_when_free(path: Path | str, *, windows: bool | None = None) -> None:
     """Remove a file, an absent one included, waiting on Windows while a reader holds it."""
-
-    def unlink() -> None:
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            return
-
-    retry_when_in_use(unlink, windows=windows)
+    retry_when_in_use(lambda: Path(path).unlink(missing_ok=True), windows=windows)
 
 
 def replace_file(source: Path | str, target: Path | str, *, windows: bool | None = None) -> None:
     """Rename `source` onto `target` in one step, even while a reader holds `target`.
 
-    On POSIX it is `os.replace`. On Windows `os.replace` fails while another handle is on
+    On POSIX it is `Path.replace`. On Windows that fails while another handle is on
     the target, so the rename is then asked of the kernel with POSIX semantics, and both
     are retried as `retry_when_in_use` does.
     """
     if not _is_windows(windows):
-        os.replace(source, target)
+        Path(source).replace(target)
         return
 
     def rename() -> None:
         try:
-            os.replace(source, target)
+            Path(source).replace(target)
         except PermissionError:
             _rename_posix_semantics(Path(source), Path(target))
 

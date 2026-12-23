@@ -39,7 +39,7 @@ def tables_of(folder: Path) -> dict[str, pd.DataFrame]:
 def process_state() -> dict:
     """What rule 15 forbids a run to change in its process."""
     return {
-        "cwd": os.getcwd(),
+        "cwd": str(Path.cwd()),
         "environ": dict(os.environ),
         "warnings": list(warnings.filters),
         "signals": {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)},

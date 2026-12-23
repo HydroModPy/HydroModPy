@@ -40,6 +40,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- Python 3.12 is the oldest version supported. Python 3.11 is refused at install.
 - `[model.streams.<name>] storage = true` starts the channels with their water. The stages come from the run or the steady solve the model starts from, else from a steady solve of the first period. The channels of HydroModPy 2 started empty, after a steady first period too: on a channel of 10 km carrying 2 m³/s, the outflow then fell to zero for more than an hour. Every run with streams now keeps the last stage of each reach in `final_state.zarr`.
 - `[calibration.targets.<name>] min_samples` replaces `[calibration.aggregate] min_samples` and counts the observations of each station that have a value of the model. A trial with fewer fails and the search goes on. The column `n_samples` of the table `metrics` counts the observations really compared, where it counted all of them. The session and `Run.score` warn when some are left out, which happens in the dry cells of a run without Newton.
 - MODFLOW 6 goes from 6.6.3 to 6.8.2 (release 30.0 of the USGS executables) and FloPy to 3.12. Each release has its own folder, `bin-30.0` in the cache, so an older set of binaries stays in place. A missing binary is refused with `hmp install-binaries`, the command that fetches it. The library runner stops on a MODFLOW version it was not tested with, and the executable runner warns.
