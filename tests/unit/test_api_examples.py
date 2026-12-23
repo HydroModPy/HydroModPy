@@ -1,13 +1,14 @@
 """The examples and the starter project: offline listing, install, and the shortest keys.
 
 `HMP_EXAMPLES_SOURCE` points at the checkout of this repository, so the listing and the
-install read no network. The starter is loaded with `load`, and every key it writes is
+install read no network. Each starter passes `hmp check`, and every key it writes is
 checked against the options class: a table written where the class takes a bare value
 is not the shortest form.
 """
 
 from __future__ import annotations
 
+import shutil
 import tomllib
 from pathlib import Path
 from typing import get_origin
@@ -15,10 +16,12 @@ from typing import get_origin
 import pytest
 
 import hydromodpy
-from hydromodpy.api import examples
+from hydromodpy.api import examples, verbs
 from hydromodpy.config.load import load
-from hydromodpy.errors import NotFoundError, StoreError
+from hydromodpy.errors import NotFoundError, StoreError, UsageError
 from hydromodpy.options import class_of, entry_annotation
+from hydromodpy.pipeline.data import area_of
+from hydromodpy.pipeline.prepare import prepare
 
 CLONE = Path(hydromodpy.__file__).parent.parent
 
@@ -35,6 +38,38 @@ def test_the_starter_loads(scratch):
     assert project.run.name == "demo"
     assert project.site.synthetic is not None
     assert project.model.recharge is not None
+
+
+@pytest.mark.parametrize("start", examples.STARTERS)
+def test_each_starter_passes_the_check(scratch, start):
+    """`hmp check` of the file `hmp init --start` writes, without a network."""
+    file = Path(verbs.init(str(scratch), start=start)["project"])
+    assert verbs.check(str(file))["valid"] is True
+
+
+def test_the_dem_starter_finds_its_catchment(scratch):
+    """The check opens no DEM, so the terrain step is played on a small one."""
+    file = examples.starter(scratch, "dem")
+    (scratch / "inputs").mkdir()
+    shutil.copy(CLONE / "examples/data/dem/DEM_nancon_50m.tif", scratch / "inputs" / "dem.tif")
+    prepared = prepare(load(file), until="site")
+    assert area_of(prepared.site) == pytest.approx(64.7, abs=0.1)
+
+
+def test_the_starters_are_the_three_tabs_of_the_page():
+    page = (CLONE / "docs/source/start/my-catchment.md").read_text(encoding="utf-8")
+    assert set(examples.STARTERS) == {"synthetic", "dem", "france"}
+    assert all(f"{{hmp-starter}} {start}\n" in page for start in examples.STARTERS)
+
+
+def test_an_unknown_starter_is_refused(scratch):
+    with pytest.raises(NotFoundError, match="E002.*did you mean france"):
+        verbs.init(str(scratch), start="francee")
+    with pytest.raises(UsageError, match="E001.*keep one"):
+        verbs.init(
+            str(scratch), start="dem", example="00_quick_test_of_wide_hydromodpy_capabilities"
+        )
+    assert not any(scratch.iterdir())
 
 
 def test_the_starter_never_overwrites(scratch):
@@ -72,10 +107,11 @@ def _shortest_problems(tables: dict, cls, path: tuple[str, ...] = ()) -> list[st
     return problems
 
 
-def test_every_key_of_the_starter_is_the_shortest_form():
+@pytest.mark.parametrize("start", examples.STARTERS)
+def test_every_key_of_a_starter_is_the_shortest_form(start):
     from hydromodpy.config.schema import project_class
 
-    tables = tomllib.loads(examples.STARTER.read_text(encoding="utf-8"))
+    tables = tomllib.loads(examples.STARTERS[start].read_text(encoding="utf-8"))
     assert _shortest_problems(tables, project_class()) == []
 
 

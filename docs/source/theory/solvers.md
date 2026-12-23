@@ -50,6 +50,7 @@ Lengths are in meters and time is in seconds: the run is written in seconds what
 calendar of the file.
 
 ```{hmp-notation}
+period step nsub ztop computational-top thickness top-layer-thickness k kz anisotropy ss sy
 ```
 ::::
 

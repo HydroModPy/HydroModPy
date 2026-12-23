@@ -639,13 +639,20 @@ def clean(
 def init(
     folder: Annotated[str, "folder of the new project"] = ".",
     *,
+    start: Annotated[str | None, "file to start from: synthetic (the default), dem, france"] = None,
     example: Annotated[str | None, "name of an example, `hmp example` lists them"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
     """Write a project file to start from, or a copy of an example."""
     from hydromodpy.api.examples import install, starter
 
-    path = install(example, Path(folder), call) if example else starter(Path(folder))
+    if start and example:
+        raise UsageError(
+            "--start writes one file and --example copies a folder, keep one", code="E001"
+        )
+    if example:
+        return {"project": str(install(example, Path(folder), call))}
+    path = starter(Path(folder), start or "synthetic")
     return {"project": str(path)}
 
 

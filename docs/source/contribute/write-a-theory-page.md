@@ -30,8 +30,8 @@ reference, and validation numbers are in {doc}`../theory/validation`.
 One question, in one or two sentences, then the notation: each symbol with its
 unit and the TOML field that sets it, through the `{toml}` role. A symbol that
 no field sets is a state variable, and the page says so. The table is not typed:
-list the symbols in `docs/source/theory/symbols.yaml` with the page name, and
-show them with the `hmp-notation` directive. A symbol has one meaning on the
+describe each symbol in `docs/source/theory/symbols.yaml`, and list its id in the
+`hmp-notation` block of the page. A symbol has one meaning on the
 whole site: the build stops on a symbol that carries two, unless the file
 declares the pair and the two meanings never meet on one page.
 :::
@@ -50,7 +50,7 @@ three bullets or fewer, they are merged under Limits.
 
 ## Citing a source
 
-Cite with `{cite:p}` or `{cite:t}` (`:cite:p:` in reStructuredText), with a key
+Cite with `{cite:p}` or `{cite:t}`, with a key
 of `docs/source/theory/references.bib`. To add a reference, append a BibTeX entry
 to that file. The {doc}`../theory/bibliography` lists the entries that a page
 cites.

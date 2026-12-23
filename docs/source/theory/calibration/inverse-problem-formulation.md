@@ -154,7 +154,7 @@ Every calibrated value is printed with a width, and the width never moves the va
 A parameter that no observation sees gets no width. The key
 {toml}`calibration.fixed_range` names keys that are not fitted, with a plausible range, and
 two more solves each say how far the fitted values would move across it.
-{doc}`../../understand/how-sure` says how to read each case.
+{doc}`../../results/how-sure` says how to read each case.
 
 ## Limits
 

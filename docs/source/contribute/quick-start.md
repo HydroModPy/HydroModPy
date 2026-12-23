@@ -1,6 +1,6 @@
 # Quick start
 
-You need Python 3.12 or 3.13 and git. {doc}`../get-started/install` covers the other ways to
+You need Python 3.12 or 3.13 and git. {doc}`../start/install` covers the other ways to
 install the library.
 
 ```bash

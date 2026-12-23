@@ -6,7 +6,7 @@ as far as the paper states it.
 ```{hmp-studies}
 ```
 
-The tutorial and the reading pages of the {doc}`user guide </user-guide/index>` follow
+The tutorial and the reading pages of the {doc}`results pages </results/index>` follow
 one catchment, the Nançon (example 04).
 
 ## Add a study

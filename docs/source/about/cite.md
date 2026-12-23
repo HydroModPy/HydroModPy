@@ -19,7 +19,7 @@ the version this site documents, with its DOI when Zenodo has archived it.
 
 When you cite a result, add the solver that computed it (MODFLOW 6, MODFLOW-NWT or the
 Boussinesq solver) and the version of its executable. The file `provenance.json` of a run records
-them ({doc}`/understand/can-i-check-what-was-run`).
+them ({doc}`/results/can-i-check-what-was-run`).
 
 ## BibTeX
 

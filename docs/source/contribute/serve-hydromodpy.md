@@ -1,3 +1,7 @@
+---
+run: empty
+---
+
 # Serve HydroModPy
 
 A server that plays documents written by someone else calls `job`. It takes the document, a
@@ -53,4 +57,4 @@ allows every host and path, and `Call.bounded` names them.
 
 `hmp stop <run>` writes the stop flag, which the run reads at each step. To start a run, ask
 whether it is alive and stop it over HTTP or from a queue, call `job`, `progress` and
-`hydromodpy.call.request_stop`. {doc}`../how-to/run-in-docker` gives an image of the library.
+`hydromodpy.call.request_stop`. {doc}`../guides/scale/run-in-docker` gives an image of the library.

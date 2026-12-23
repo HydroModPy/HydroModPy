@@ -28,7 +28,14 @@ from hydromodpy.runs.run import open as open_run
 TAG = "2.0.3.dev0"
 DIGEST = "sha256:" + "a" * 64
 
-PACKAGE_DATA = ("py.typed", "changes.toml", "api/starter.toml", "data/departement.gpkg")
+PACKAGE_DATA = (
+    "py.typed",
+    "changes.toml",
+    "api/starters/synthetic.toml",
+    "api/starters/dem.toml",
+    "api/starters/france.toml",
+    "data/departement.gpkg",
+)
 
 
 ROOT = Path(__file__).parents[2]

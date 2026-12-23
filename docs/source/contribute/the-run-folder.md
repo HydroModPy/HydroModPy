@@ -1,3 +1,7 @@
+---
+run: example-04-run
+---
+
 # The run folder
 
 A run is the folder `runs/<name>/`, then `runs/<name>_v2/` for the next run of the same name.

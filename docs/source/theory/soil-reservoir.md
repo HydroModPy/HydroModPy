@@ -82,6 +82,9 @@ Stores are in mm of water per unit of unsealed area, and fluxes in mm/day. Every
 site is on {doc}`notation`.
 
 ```{hmp-notation}
+time recharge rain etp ru soil-alpha kc sealed bypass transit cn runoff-time runoff-lag
+soil-stores runoff outflow soil-wetness soil-retention soil-bypass-flow soil-wet soil-stress
+soil-etr soil-overflow soil-runoff-routed
 ```
 ::::
 
@@ -527,7 +530,7 @@ hydrograph set. Only the calendar years the gauge covers on 90 % of their days c
 The run keeps the numbers in `provenance.json`, under `reports.soil_budget.ru_closing`
 (`ru_mm` and its `band_mm`). A first calibration phase whose target has `metric = "mean_gap"`
 does the same search and hands its value to the phases after it
-({doc}`../how-to/write-calibration-phases`).
+({doc}`../guides/calibrate/write-calibration-phases`).
 
 A soil with every key and a curve number. A run that declares it also reads the rain and the
 potential evapotranspiration in `[data]`.

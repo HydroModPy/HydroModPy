@@ -9,7 +9,7 @@ each direction, and at which value of the calibrated ratio do the two walks
 balance?
 
 How a model makes streams in plain words is on
-{doc}`../understand/stream-network`. A calibration reads this distance through a
+{doc}`../results/stream-network`. A calibration reads this distance through a
 target of kind `network`, one {toml}`[calibration.targets.<name>]|calibration.targets`
 table per comparison, whose
 {toml}`observed|calibration.targets.<name>.observed` names the mapped lines.
@@ -28,6 +28,12 @@ meters along cell-to-cell links, center to center. Sets of cells are written wit
 capital letters.
 
 ```{hmp-notation}
+satthick satthick-mean k transmissivity recharge-mean cell cell-area flood-step receiver
+routing-neighbours drain-conductance drain-bed drain-elevation release-flux seep-ratio
+sources simulated-network descent dso dos jsigned jgap doptim hobs roptim validity lcap
+alpha-closure k-over-r t-over-r mapped-network distance-to-set edge-length drained-area
+outlet scored-catchment water-bodies weight unreachable position-accuracy snap-radius
+head-area
 ```
 ::::
 
@@ -434,7 +440,7 @@ What the code does not represent:
   sources, whatever it carries. A visible flow exists in a transient run only, on a
   maximal or minimal state, with
   {toml}`visible_flow|calibration.targets.<name>.visible_flow`
-  ({doc}`../understand/stream-network`), so such a score and a one-state score do
+  ({doc}`../results/stream-network`), so such a score and a one-state score do
   not read the same network.
 - **Intermittent reaches.** A complete map mixes the reaches that flow all year with
   those that flow part of it. A one-state target scores it against one state, so an
@@ -522,6 +528,6 @@ used here, so that bound has to be widened. Between 17.3 and 90 m, $K \cdot \bar
 - {doc}`calibration/inverse-problem-formulation`: the targets, the metrics and
   the search.
 - {doc}`exits/simulated-network`: the sources and the closure.
-- {doc}`../understand/stream-network`: how the model makes streams, in plain
+- {doc}`../results/stream-network`: how the model makes streams, in plain
   words.
 - {doc}`bibliography`: the full list of references.

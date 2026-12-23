@@ -21,6 +21,7 @@ m³/s, a flux per unit of area in m/s. Every symbol of the site is on
 {doc}`notation`.
 
 ```{hmp-notation}
+package-flow cell
 ```
 ::::
 

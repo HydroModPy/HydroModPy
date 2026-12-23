@@ -20,6 +20,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- `hmp init --start dem|france|synthetic` writes the first project file of a catchment: from a DEM of yours, from the data served in France, or on a synthetic ground. The page "Model my catchment" goes through the three.
+- The documentation checks each TOML block when it is built. Its folders are now `start`, `guides`, `results`, `theory`, `reference`, `contribute` and `about`, and every old address leads to its new page.
 - The `pathlines` layer of `[[export]]` writes the path of each particle of a run as a line. `hmp.config.from_dict` makes a project from Python tables, without a TOML file.
 - `[solver] lak_implicit = true` puts the lake stage in the same matrix as the heads (the `IMPLICIT` option of the LAK package, new in MODFLOW 6.8). It needs BiCGSTAB and a lake with at least one connection, and is refused otherwise. It cut the outer iterations of a small island lake from 56 to 17 with the same stages, and was slower on a real valley, so it is off by default.
 - The provenance of a run made in a container names the image, from `HMP_IMAGE_TAG` and `HMP_IMAGE_DIGEST`.
@@ -390,7 +392,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - A run sealed before this version still opens and draws with `run.figure(...)`. Its sealed config is refused when it is validated or replayed, so run the file again to replay it.
 - `hmp export --regen figures` skips a figure that a pre-release recorded and gives the command that draws it now.
 - A Python name or an hmp command that left is refused with the call that replaces it. tests/unit/architecture/surface/removed_names.tsv lists them.
-- If you come from version 1, read `docs/source/get-started/from-v1.md`. The keys and commands that moved are listed in `docs/source/reference/changes.md`, "What changed in the TOML".
+- If you come from version 1, read `docs/source/guides/move/from-v1.md`. The keys and commands that moved are listed in `docs/source/reference/changes.md`, "What changed in the TOML".
 - A file that does not say which calibration protocol it wants follows protocol 1.3.
 - A run written by an earlier version keeps its label. A [[bug]] row of hydromodpy/schema/changes.toml labels exploratory only the runs whose quantities it names.
 - `[[export]]`, `[[sites.export]]` and `[sites.summary]` name what they read with `variable`, the key `[[display.figure]]` writes, one name or a list. A file that writes `variables` still loads with a warning, and `hmp doctor --fix-config` rewrites it. `run.export` and `hydromodpy.export` take `variable=`.

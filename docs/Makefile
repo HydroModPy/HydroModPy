@@ -2,6 +2,8 @@
 SPHINXBUILD ?= python -m sphinx
 SPHINXOPTS  ?= -j auto
 BUILDDIR    ?= build
+BASE        ?= HEAD
+PAGE        ?=
 BUILD       = $(SPHINXBUILD) $(SPHINXOPTS) -d $(BUILDDIR)/doctrees source
 # The search of the site (_templates/search.html) loads the index Pagefind writes.
 PAGEFIND    = python -m pagefind --site $(BUILDDIR)/html --quiet \
@@ -12,9 +14,19 @@ html:
 	$(BUILD) -b html $(BUILDDIR)/html
 	$(PAGEFIND)
 
+# -E reads every page again: a page that links to a deleted one was read before, and only a
+# fresh read finds its broken link.
 html-strict:
-	$(BUILD) -W --keep-going -b html $(BUILDDIR)/html
+	$(BUILD) -E -W --keep-going -b html $(BUILDDIR)/html
 	$(PAGEFIND)
+
+# A page moved since BASE gets its line in source/redirects.txt, a page deleted is named.
+redirects:
+	python pages.py redirects --base $(BASE)
+
+# All that CI runs on a page and that is installed. PAGE=guides/scale/cluster plays one page only.
+check:
+	python pages.py check --base $(BASE) --page "$(PAGE)" --built $(BUILDDIR)
 
 linkcheck:
 	$(BUILD) -b linkcheck $(BUILDDIR)/linkcheck
@@ -25,4 +37,4 @@ livehtml:
 clean:
 	rm -rf $(BUILDDIR)
 
-.PHONY: html html-strict linkcheck livehtml clean
+.PHONY: html html-strict redirects check linkcheck livehtml clean

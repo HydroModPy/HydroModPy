@@ -1,3 +1,7 @@
+---
+run: empty
+---
+
 # Add a boundary condition
 
 A boundary of the Model is a small frozen dataclass of cells and values, held in

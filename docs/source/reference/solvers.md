@@ -10,6 +10,13 @@
 ```{hmp-registry} SOLVERS
 ```
 
+### What each one reads
+
+A key a solver does not read is refused before the run, with the solvers that read it.
+
+```{hmp-registry} CAPABILITIES
+```
+
 ## Transport and particles
 
 ```{hmp-registry} TRANSPORTS

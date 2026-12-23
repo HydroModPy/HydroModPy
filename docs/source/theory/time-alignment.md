@@ -9,18 +9,17 @@ How the inputs are put on the periods is on {doc}`forcing`.
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+period run-window period-edge observation-step
 ```
 ::::
 
 (alignment-stamp)=
 ## A stamp closes its period
 
-The periods are the intervals $[b_k, b_{k+1})$ of {eq}`eq-period-edges`. Every solver stamps a
-period at its end. January 2000 of a monthly run is stamped 2000-02-01. A steady run over 2000
-to 2002 has one period, stamped 2003-01-01. The stamp of period $k$ is therefore $b_{k+1}$. A
-date a user writes reads the period $(b_k, b_{k+1}]$ that holds it, the first bound in the
-first period, so a date equal to a stamp reads the period that stamp closes
-({doc}`/understand/conventions`).
+{doc}`/results/conventions` says which period a date reads, with examples. In the code, the
+periods are the intervals $[b_k, b_{k+1})$ of {eq}`eq-period-edges`, every solver stamps a period
+at its end, so the stamp of period $k$ is $b_{k+1}$, and a date a user writes reads
+$(b_k, b_{k+1}]$. A steady run over 2000 to 2002 has one period, stamped 2003-01-01.
 
 What a stamp stands for depends on the quantity:
 

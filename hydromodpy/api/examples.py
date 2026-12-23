@@ -13,13 +13,14 @@ from pathlib import Path
 
 from hydromodpy.call import Call
 from hydromodpy.data.http import download
-from hydromodpy.errors import NotFoundError, StoreError
+from hydromodpy.errors import NotFoundError, StoreError, nearest
 from hydromodpy.io import atomic_write_text, sha256_value
 from hydromodpy.platform import cache_dir, env
 
 PROJECT_FILE = "project.toml"
-STARTER = Path(__file__).with_name("starter.toml")
-"""The project file `hmp init` writes. It runs offline, in a few seconds, on a synthetic site."""
+STARTERS = {file.stem: file for file in sorted((Path(__file__).parent / "starters").glob("*.toml"))}
+"""The project files `hmp init` writes, by name. `synthetic` runs offline in a few seconds, `dem`
+reads a DEM of the user, `france` downloads its data."""
 
 SHARED = "../../data/"
 """How an example names a file the examples share."""
@@ -137,11 +138,13 @@ def _copy_data(file: Path, target: Path) -> None:
         shutil.copy2(one, target.parent / one.name)
 
 
-def starter(folder: Path) -> Path:
-    """Write the starter `project.toml` in `folder`. Never over an existing file."""
+def starter(folder: Path, start: str = "synthetic") -> Path:
+    """Write one of the `STARTERS` as `project.toml` in `folder`. Never over an existing file."""
+    if start not in STARTERS:
+        raise NotFoundError(f"no starter named {start!r}{nearest(start, STARTERS)}", code="E002")
     target = Path(folder).expanduser() / PROJECT_FILE
     if target.exists():
         raise StoreError(f"{target} exists, give another folder", code="E804")
     target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(target, STARTER.read_text(encoding="utf-8"))
+    atomic_write_text(target, STARTERS[start].read_text(encoding="utf-8"))
     return target

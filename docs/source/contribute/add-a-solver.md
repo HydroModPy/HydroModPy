@@ -1,3 +1,8 @@
+---
+run: empty
+run-save: toy_darcy.py
+---
+
 # Add a solver
 
 A flow solver is a module with nine names and three functions. It can stay a file next to your

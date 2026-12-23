@@ -1,3 +1,7 @@
+---
+run: example-04-run
+---
+
 # The mesh
 
 The solver does not see the DEM. It sees cells, each with one top, one bottom and one center.
@@ -33,6 +37,11 @@ A fourth engine, `catchment`, makes one cell of the whole catchment for the line
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+cell cell-area conductance domain domain-area dem pixel counts edge-lengths size-global
+size-interface interface-distance distance-interface size-field size-background size-outside
+term-slope extent size-slope seed connection normal nonortho pixels-cell min-pixels spike
+bmin cell-top centroid-sample gap gap-cells gap-size face-length crossing-distance
+bisection-offset
 ```
 ::::
 

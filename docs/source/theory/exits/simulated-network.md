@@ -1,3 +1,7 @@
+---
+run: example-04-run
+---
+
 # Where the water table reaches the surface
 
 The model produces sources, not a stream network. A cell where the aquifer
@@ -15,6 +19,9 @@ against a mapped network is on {doc}`../downslope-distance`.
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+head ztop recharge recharge-mean package-flow cell cell-area drain-band seepage-mask
+drain-outflow release-flux accumulated-flux seep-ratio routed-discharge visible-flow sources
+simulated-network descent
 ```
 ::::
 

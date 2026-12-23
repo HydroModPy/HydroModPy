@@ -8,7 +8,7 @@ name goes to `<name>_v2`, so nothing is overwritten.
 |---|---|
 | `README.md` | What is in the folder and how to read it |
 | `config.toml` | The project that was run, each option with the file it comes from |
-| `logs/run.log` | The steps with their dates, the warnings and the error, see {doc}`/how-to/follow-a-run` |
+| `logs/run.log` | The steps with their dates, the warnings and the error, see {doc}`/guides/scale/follow-a-run` |
 | `outcome.json` | `running`, `completed`, `failed` or `stopped`, and the error of a failed run |
 | `provenance.json` | Versions, the digest and licence of each input, the solver binaries |
 | `manifest.json` | The seal, one digest per file and per array. A folder that has it never changes |

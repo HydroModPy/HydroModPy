@@ -1,3 +1,7 @@
+---
+run: empty
+---
+
 # Add an export
 
 An export format is a `Format`: a suffix, what it can hold, and one function that writes the
@@ -9,7 +13,7 @@ mechanism, an entry point, serves every registry that accepts plugins.
 Two files make a package that writes the field of a run as `x y value` lines. The first
 is `pyproject.toml`.
 
-```toml
+```toml other-file
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

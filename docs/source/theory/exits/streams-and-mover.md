@@ -7,6 +7,8 @@ lake to a reach. Both need MODFLOW 6. A network is a {toml}`model.streams` table
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+ztop reach-bed-top reach-bed reach-manning reach-slope-floor reach-incision reach-size
+reach-depth reach-in-out
 ```
 ::::
 

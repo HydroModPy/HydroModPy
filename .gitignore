@@ -265,3 +265,7 @@ examples/projects/**/_*.toml
 # Local pyright config: machine-specific interpreter path
 pyrightconfig.json
 
+
+# Folders of guides, which the names above would leave out.
+!docs/source/guides/build/
+!docs/source/guides/share/

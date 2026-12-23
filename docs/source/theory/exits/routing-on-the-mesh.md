@@ -10,6 +10,7 @@ and the reach tops keep reading $z_\mathrm{top}$.
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+ztop cell filled-top flood-step flood-tolerance receiver routing-neighbours descent
 ```
 ::::
 

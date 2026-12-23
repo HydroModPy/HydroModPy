@@ -9,6 +9,7 @@ written under {toml}`model.K` and the other keys of `[model]`. The rule is in
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+k depth-factor cell-area zone-value zone-fraction samples cell-value
 ```
 ::::
 

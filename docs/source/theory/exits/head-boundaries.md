@@ -6,6 +6,7 @@ head, and for the sides of the model.
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+head cell fixed-head sea-level sea-cells
 ```
 ::::
 

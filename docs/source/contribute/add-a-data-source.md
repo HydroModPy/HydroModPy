@@ -46,7 +46,7 @@ The example adds a sea level that rises at a constant rate, to
 
 A project then reads it like any other source:
 
-```toml
+```toml other-file
 [run]
 name = "coast"
 start = 2001-01-01
@@ -89,7 +89,7 @@ the same function, gives the function its class, and declares it as an entry poi
 sea_level_rising.options = SeaLevelRising
 ```
 
-```toml
+```toml other-file
 [project.entry-points."hydromodpy.data.source"]
 sea_level_rising = "my_package.sea:sea_level_rising"
 ```

@@ -7,6 +7,7 @@ A lake is a {toml}`model.lakes` table, and its footprint comes from `[data.lake_
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+head area-catchment cell lake-stage lake-table lake-leakance lake-connection
 ```
 ::::
 

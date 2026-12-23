@@ -79,11 +79,11 @@ drain
 
 ensemble
   A set of runs of the same model with different parameters or inputs. The spread between the
-  runs shows how much a result depends on those choices. See {doc}`/understand/how-sure`.
+  runs shows how much a result depends on those choices. See {doc}`/results/how-sure`.
 
 equifinality
   Several different sets of parameters reproduce the observations about equally well. The
-  calibration then cannot say which set is right. See {doc}`/understand/how-sure`.
+  calibration then cannot say which set is right. See {doc}`/results/how-sure`.
 
 excess
   A cell where the model puts a stream and the map has none. See {term}`valid`.
@@ -134,7 +134,7 @@ intermittent flow
 lockfile
   The file `hydromodpy.lock` of a project. It pins each input by checksum, so a run with
   `--frozen` reads the same data. `hmp lock` writes it. See
-  {doc}`/understand/can-i-check-what-was-run`.
+  {doc}`/results/can-i-check-what-was-run`.
 
 mapped network
   Streams drawn on a map. It is a reference to compare and calibrate against, and the flow
@@ -196,7 +196,7 @@ potential evapotranspiration
 
 provenance
   The record of what produced a result: the version of the code, the solver, the input files and
-  their checksums. See {doc}`/understand/can-i-check-what-was-run`.
+  their checksums. See {doc}`/results/can-i-check-what-was-run`.
 
 recharge
   Water that reaches the water table from the soil. It is written, read from a record or computed
@@ -206,7 +206,7 @@ recharge
 
 reliability label
   One of three words that say how far a figure can be trusted: numerical check, calibrated and
-  indicative ({doc}`/understand/reading-results`).
+  indicative ({doc}`/results/reading-results`).
 
 resolution
   The size of one {term}`cell`. A feature smaller than the resolution is not drawn.
@@ -292,7 +292,7 @@ unconfined aquifer
   the recharge. HydroModPy targets this type of aquifer.
 
 uncertainty
-  How far a result could be from the truth. See {doc}`/understand/how-sure`.
+  How far a result could be from the truth. See {doc}`/results/how-sure`.
 
 valid
   A cell where the simulated network and the mapped network both pass. With {term}`excess`
@@ -300,7 +300,7 @@ valid
 
 validation
   A comparison of a model with measurements that the {term}`calibration` has not seen. See
-  {doc}`/understand/what-validated-means`.
+  {doc}`/results/what-validated-means`.
 
 visible flow
   Least flow that a cell must carry to count as flowing on the network maps. It is a convention,

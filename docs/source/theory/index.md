@@ -6,30 +6,7 @@ implements itself, and what it refuses. The equations of MODFLOW and of the
 literature are read at their source. A page gives external theory a few sentences
 and a citation, then says what HydroModPy does with it. Each page names the keys
 that set its terms. A whole file is walked through in
-{doc}`example 04 <../get-started/example-04>`.
-
-## Sources we build on
-
-- MODFLOW 6 groundwater flow: {cite:t}`langevin2017`. Framework and IMS solver:
-  {cite:t}`hughes2017framework`. Input guide:
-  [MODFLOW 6 input reference](https://modflow6.readthedocs.io/en/latest/mf6io.html).
-- XT3D on irregular meshes: {cite:t}`provost2017`.
-- MODFLOW-NWT: {cite:t}`niswonger2011`, on {cite:t}`harbaugh2005`. Input guide:
-  [MODFLOW-NWT guide](https://water.usgs.gov/ogw/modflow-nwt/MODFLOW-NWT-Guide/).
-- Mesh generation: [Gmsh manual](https://gmsh.info/doc/texinfo/gmsh.html).
-
-{doc}`solvers` gathers the links package by package. Every citation is listed in
-the {doc}`bibliography`.
-
-## Same subject, four places
-
-Take the soil reservoir. Each door says something different about it.
-
-| Place | What it says | Example |
-|---|---|---|
-| {doc}`User guide, the overview <../understand/what-it-computes>` | What it means, in plain words | Part of the rain never reaches the water table: the soil keeps it and plants take it back. |
-| {toml}`Reference|model.soil` | Every key, generated | `capacity`: capacity of the store, default and bounds. |
-| {doc}`Theory <soil-reservoir>` | What HydroModPy computes, with its assumptions | $S_t = W_t - \mathrm{ETR}_t - X_t$, where $X_t$ is the water above $\mathrm{RU}$. |
+{doc}`example 04 <../start/example-04>`.
 
 ## Follow the water
 
@@ -72,25 +49,13 @@ recharge-estimates
 The problem, the grid it is solved on, and the solvers that integrate it.
 
 ```{toctree}
-:caption: 3. Aquifer, the problem
+:caption: 3. Aquifer
 :maxdepth: 1
 
 groundwater-flow
 solvers/field-to-cell-parameter-transfer
-```
-
-```{toctree}
-:caption: 3. Aquifer, the grid
-:maxdepth: 1
-
 mesh
 solvers/xt3d-on-irregular-disv-meshes
-```
-
-```{toctree}
-:caption: 3. Aquifer, the solvers
-:maxdepth: 1
-
 solvers
 boussinesq
 ```
@@ -135,6 +100,29 @@ notation
 bibliography
 validation
 ```
+
+## Sources we build on
+
+- MODFLOW 6 groundwater flow: {cite:t}`langevin2017`. Framework and IMS solver:
+  {cite:t}`hughes2017framework`. Input guide:
+  [MODFLOW 6 input reference](https://modflow6.readthedocs.io/en/latest/mf6io.html).
+- XT3D on irregular meshes: {cite:t}`provost2017`.
+- MODFLOW-NWT: {cite:t}`niswonger2011`, on {cite:t}`harbaugh2005`. Input guide:
+  [MODFLOW-NWT guide](https://water.usgs.gov/ogw/modflow-nwt/MODFLOW-NWT-Guide/).
+- Mesh generation: [Gmsh manual](https://gmsh.info/doc/texinfo/gmsh.html).
+
+{doc}`solvers` gathers the links package by package. Every citation is listed in
+the {doc}`bibliography`.
+
+## Same subject, three places
+
+Take the soil reservoir. Each door says something different about it.
+
+| Place | What it says | Example |
+|---|---|---|
+| {doc}`Start, the overview <../start/what-it-computes>` | What it means, in plain words | Part of the rain never reaches the water table: the soil keeps it and plants take it back. |
+| {toml}`Reference|model.soil` | Every key, generated | `capacity`: capacity of the store, default and bounds. |
+| {doc}`Theory <soil-reservoir>` | What HydroModPy computes, with its assumptions | $S_t = W_t - \mathrm{ETR}_t - X_t$, where $X_t$ is the water above $\mathrm{RU}$. |
 
 ## How we know the code solves them
 

@@ -1,3 +1,7 @@
+---
+run: empty
+---
+
 # Add a validation case
 
 A validation case is a problem with an exact solution. It is written once, and the grid plays

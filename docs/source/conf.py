@@ -31,14 +31,15 @@ version = ".".join(release.split(".")[:2])
 # The deploy builds one version at a time and names it, a local build is the trunk.
 current = os.environ.get("HMP_DOC_VERSION") or "main"
 
-# The last eight are `_ext/`, one file per generated thing.
+# The last nine are `_ext/`, one file per generated thing.
 # fmt: off
 extensions = [
     "myst_parser", "sphinx_design", "sphinx_copybutton", "sphinx.ext.mathjax",
     "sphinx.ext.autodoc", "sphinx.ext.napoleon", "sphinx.ext.graphviz", "sphinx.ext.intersphinx",
     "matplotlib.sphinxext.plot_directive", "sphinxcontrib.bibtex", "sphinx_favicon",
     "sphinx_sitemap", "sphinxext.opengraph", "sphinxext.rediraffe",
-    "keys", "parameters", "registries", "cli", "validation", "notation", "about", "chrome",
+    "keys", "blocks", "parameters", "registries", "cli", "validation", "notation", "about",
+    "chrome",
 ]
 # fmt: on
 # The dates of the pages come from git, so a copy outside a clone has none.
@@ -145,8 +146,8 @@ html_show_sourcelink = False
 html_sidebars = {"index": [], "**": ["sidebar-nav-bs"]}
 # fmt: off
 WITH_CONTENTS = (
-    "index", "user-guide/**", "understand/**", "get-started/**", "how-to/**", "theory/**",
-    "contribute/**", "about/**", "reference/**",
+    "index", "start/**", "guides/**", "results/**", "theory/**", "contribute/**", "about/**",
+    "reference/**",
 )
 _logo = {"image_light": html_logo, "image_dark": "_static/logoHydroModPy_long_dark.png"}
 _github = "https://github.com/HydroModPy/HydroModPy"

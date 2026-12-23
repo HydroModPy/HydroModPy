@@ -24,6 +24,19 @@ def solvers():
     return _modules(SOLVERS, "Meshes", lambda m: ", ".join(sorted(getattr(m, "MESHES", ()))))
 
 
+def capabilities():
+    """What of [model] each flow solver reads: the rows of `TRAITS`, the columns of `SUPPORTS`."""
+    from hydromodpy.model import TRAITS
+    from hydromodpy.solvers import SOLVERS
+
+    paths = [path for path, _ in TRAITS.values()]
+    rows = []
+    for trait, (path, _) in TRAITS.items():
+        said = "" if paths.count(path) == 1 else trait.replace("_", " ")
+        rows.append((path, said, *("yes" if trait in m.SUPPORTS else "" for m in SOLVERS.values())))
+    return ("Key", "For", *SOLVERS), (34, 18, *(12 for _ in SOLVERS)), rows
+
+
 def transports():
     from hydromodpy.solvers import TRANSPORTS
 
@@ -144,6 +157,7 @@ def environment():
 REGISTRIES = {
     "SOLVERS": solvers,
     "TRANSPORTS": transports,
+    "CAPABILITIES": capabilities,
     "SOURCES": sources,
     "FIGURES": figures,
     "METRICS": metrics,

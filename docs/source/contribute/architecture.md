@@ -83,7 +83,7 @@ inside functions, and its failure names the import to move.
 A key says all there is to know about it in one place, and the refusals, `hmp explain`, the JSON
 schema an editor reads and the page of the key are made from it.
 
-```python
+```text
 class Options(options.Options):
     """[mesh.example] what this table sets, in one sentence."""
 

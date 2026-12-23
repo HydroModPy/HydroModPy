@@ -1,0 +1,23 @@
+# The catchment of a point, cut from a DEM of yours, in steady state.
+# Put the DEM in inputs/, then change the lines marked "yours".
+
+[run]
+name = "first"                    # the run goes to runs/first/
+
+[site]
+name = "my_catchment"             # yours
+outlet = [389285.9, 6816518.7]    # yours: x, y in the CRS of the DEM
+snap_window = "150 m"
+buffer = "10 %"
+
+[data]
+dem = "inputs/dem.tif"            # yours
+
+[model]
+thickness = "30 m"
+K = "5e-5 m/s"
+drain = true
+recharge = "200 mm/year"          # yours
+
+[figures.draw]
+depth = { figure = "map", variable = "water_table_depth" }

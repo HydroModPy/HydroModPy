@@ -1,3 +1,7 @@
+---
+run: example-04-run
+---
+
 # Add a metric
 
 A metric scores a simulated series against an observed one. There is no class to write: the
@@ -21,7 +25,7 @@ run = hmp.runs.open("runs/nancon_intermittence_mf6")
 print(run.score(metric=low_flow_bias))
 ```
 
-The run of {doc}`../get-started/example-04` gives 0.27: the simulated flow is 27 % too high
+The run of {doc}`../start/example-04` gives 0.27: the simulated flow is 27 % too high
 when the gauge is low.
 
 ## Make it a name

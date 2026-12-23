@@ -7,6 +7,8 @@ drains carry, so it opens this page.
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+head ztop k recharge cell cell-area drain-conductance drain-floor drain-bed drain-band
+drain-elevation et-rate et-surface extinction et-offset
 ```
 ::::
 

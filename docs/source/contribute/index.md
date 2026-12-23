@@ -1,7 +1,7 @@
 # Contribute
 
 This part is for who changes the code of HydroModPy. It assumes you know Python and the
-library as a user, and it does not assume an AI assistant. Each concept lives in one file
+library as a user. Each concept lives in one file
 that reads from top to bottom, and each family of things you can add is a dict at the end
 of its file.
 
@@ -20,15 +20,10 @@ tests
 ```{toctree}
 :maxdepth: 1
 :caption: Add something
+:glob:
 
 add-a-metric
-add-a-solver
-add-a-data-source
-add-a-boundary-condition
-add-a-figure
-add-a-calibration-method
-add-an-export
-add-a-validation-case
+add-*
 ```
 
 ```{toctree}

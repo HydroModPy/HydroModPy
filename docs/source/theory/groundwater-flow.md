@@ -4,7 +4,7 @@ What head does the aquifer hold, in every cell and at every time? This page give
 the geometry HydroModPy builds for that head, the properties that enter it and the
 state it starts from. The flow equation itself is MODFLOW's and is read at its
 source. For the same subject in plain words, see
-{doc}`../understand/what-it-computes`. What each solver supports is listed in
+{doc}`../start/what-it-computes`. What each solver supports is listed in
 {doc}`../reference/solvers`.
 
 :::{note}
@@ -24,6 +24,10 @@ accepts a value with its unit ("30 m", "5 m/day"); the code converts it before i
 builds the solver input. Every symbol of the site is on {doc}`notation`.
 
 ```{hmp-notation}
+depth period step nsub head head0 ztop zbot thickness satthick length-flow hc zs raster
+offset scale hmin layer nlay layer-share decay k kz anisotropy ss sy depth-factor dc fmin
+recharge recharge-mean package-flow cell cell-area conductance face-width face-distance
+tol-spinup
 ```
 ::::
 
@@ -324,7 +328,7 @@ them. In the code: `hydromodpy/time.py`.
 ### A long run in windows
 
 A long transient run can be cut into windows with {toml}`run.chunk`, and
-{doc}`../how-to/long-transient-runs-in-windows` gives the commands. Each window is
+{doc}`../guides/build/long-transient-runs-in-windows` gives the commands. Each window is
 a run of its own, and window $k$ starts from the final state of window $k-1$. A
 window edge must fall on the end of a stress period, because a period cut in two
 would be another problem than the one the run in one piece solves.

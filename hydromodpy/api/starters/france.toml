@@ -1,0 +1,27 @@
+# The catchment of a point in mainland France, in steady state. The DEM (IGN, BD ALTI)
+# and the recharge (Météo-France, SIM2) are downloaded. Change the lines marked "yours".
+
+[run]
+name = "first"                    # the run goes to runs/first/
+start = 2010-01-01                # the recharge is the mean of these years
+end = 2019-12-31
+regime = "steady"
+
+[site]
+name = "my_catchment"             # yours
+crs = "EPSG:2154"
+outlet = [389285.9, 6816518.7]    # yours: x, y in Lambert 93
+snap_window = "150 m"
+buffer = "10 %"
+
+[data]
+dem = "bdalti"
+recharge = "sim2"
+
+[model]
+thickness = "30 m"
+K = "5e-5 m/s"
+drain = true
+
+[figures.draw]
+depth = { figure = "map", variable = "water_table_depth" }

@@ -12,7 +12,7 @@ error measured when the case was written, unless a comment in the case file give
 In the table, a cell is the main error divided by its limit, so a value under 1 passes, followed
 by p when it is measured. An empty cell is a pair that the case does not name. The numbers are
 the last recorded run of `python -m validation_cases.run_cases --write`.
-{doc}`/understand/what-validated-means` says what such a check proves and what it does not.
+{doc}`/results/what-validated-means` says what such a check proves and what it does not.
 
 ```{hmp-validation}
 ```

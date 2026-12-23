@@ -155,7 +155,7 @@ include = ["hydromodpy*"]
 exclude = ["hydromodpy_annex*"]
 
 [tool.setuptools.package-data]
-hydromodpy = ["py.typed", "changes.toml", "api/starter.toml", "data/departement.gpkg"]
+hydromodpy = ["py.typed", "changes.toml", "api/starters/*.toml", "data/departement.gpkg"]
 
 [tool.coverage.run]
 source = ["hydromodpy"]

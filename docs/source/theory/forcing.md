@@ -15,6 +15,8 @@ per time. A positive recharge adds water to the aquifer; a positive ETP removes
 it. Every symbol of the site is on {doc}`notation`.
 
 ```{hmp-notation}
+period area-catchment recharge run-window period-edge n-periods sample record-step
+period-value period-rates steady-rate recharge-parts runoff-volume extinction
 ```
 ::::
 

@@ -1,3 +1,7 @@
+---
+run: empty
+---
+
 # Add a calibration method
 
 A method is a generator that proposes points with `yield` and gets their trials back at the

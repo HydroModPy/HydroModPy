@@ -44,7 +44,7 @@ The keys inside a section mostly keep their name. These sections are renamed.
 ## Calibration
 
 The turnkey protocols are gone. A calibration lists what it fits, the targets it scores and, when
-it runs in steps, its phases ({doc}`/how-to/write-calibration-phases`).
+it runs in steps, its phases ({doc}`/guides/calibrate/write-calibration-phases`).
 
 | HydroModPy 2 | Now |
 |---|---|

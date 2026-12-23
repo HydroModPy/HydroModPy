@@ -4,6 +4,7 @@
 - A page with a figure loads the image lightbox.
 - Pagefind indexes the article of each page only, with its door as a filter. The pages of the keys
   are left out: the search page looks for the keys on its own.
+- The top bar holds the doors of the site but About, which the foot of the home page links.
 """
 
 from __future__ import annotations
@@ -12,10 +13,11 @@ from pathlib import Path
 
 import keys
 from docutils import nodes
+from sphinx.addnodes import toctree
 
-DOORS = {"user-guide": "User guide", "understand": "User guide", "get-started": "User guide",
-         "how-to": "User guide", "reference": "Reference", "theory": "Theory",
-         "contribute": "Contribute", "about": "About", "index": "Home"}  # fmt: skip
+DOORS = {"start": "Start", "guides": "Guides", "results": "Results", "reference": "Reference",
+         "theory": "Theory", "contribute": "Contribute", "about": "About",
+         "index": "Home"}  # fmt: skip
 
 
 def add_dark_twins(app, doctree) -> None:
@@ -31,6 +33,13 @@ def add_dark_twins(app, doctree) -> None:
         image["classes"] += ["hmp-light", "dark-light"]
         twin["classes"] += ["hmp-dark", "dark-light"]
         image.parent.insert(image.parent.index(image) + 1, twin)
+
+
+def shorten_top_bar(app, env) -> None:
+    """The theme draws the top bar from the contents of the home page, and the side menus from the
+    tree of the pages, so a page taken out of the first keeps its menu."""
+    for tree in env.tocs[app.config.root_doc].findall(toctree):
+        tree["entries"] = [entry for entry in tree["entries"] if entry[1] != "about/index"]
 
 
 def on_page(app, pagename, templatename, context, doctree) -> None:
@@ -50,5 +59,6 @@ def on_page(app, pagename, templatename, context, doctree) -> None:
 def setup(app):
     app.add_css_file("css/hmp-site.css", priority=900)
     app.connect("doctree-read", add_dark_twins, priority=400)
+    app.connect("env-updated", shorten_top_bar)
     app.connect("html-page-context", on_page)
     return {"parallel_read_safe": True, "parallel_write_safe": True}

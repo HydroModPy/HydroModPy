@@ -8,6 +8,7 @@ offers, and this page gives the rule that turns it on. The angle of a connection
 
 ::::{dropdown} Notation of this page
 ```{hmp-notation}
+darcy cell conductance connection normal tangent nonortho
 ```
 ::::
 
@@ -95,4 +96,4 @@ so XT3D stays off there when `K22` equals $K$.
 ## See also
 
 - {doc}`../mesh`: the mesh engines, the Voronoi cells and the angle of a connection.
-- {doc}`../solvers`: the packages MODFLOW 6 writes.
+- {doc}`.`: the packages MODFLOW 6 writes.
