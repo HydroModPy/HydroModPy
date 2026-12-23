@@ -185,8 +185,10 @@ def test_a_project_with_a_sites_section_plays_its_cases(scratch):
             },
         },
     )
+    project.figures.report = True
     result = run_project(project, Call.local(scratch))
     assert list(result["run"]) == ["a-low", "a-high"]  # <site>-<case>
+    assert (scratch / "campaigns" / "campaign" / "report.html").is_file()
     assert (result["status"] == "completed").all()
     assert result.set_index("run").loc["a-low", "model.K"] == pytest.approx(5e-5)
     table = scratch / "campaigns" / "campaign.parquet"

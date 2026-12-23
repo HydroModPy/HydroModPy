@@ -59,7 +59,9 @@ of October 2002, a south-north section through the outlet, the share of the 36 m
 cell seeps, the discharge against the gauge on a log axis, the network expansion, and the
 water budget. {toml}`figures.on_error` = `"raise"` stops the run on a figure that fails, so a
 broken one cannot go unseen. `hmp figure <run>` lists the figures a run can draw, and
-`hmp figure <run> <name>` draws one again from Python options.
+`hmp figure <run> <name>` draws one again from Python options. {toml}`figures.report` = `true`
+also writes `report.html`, one page with these figures, the main ones of a run, and the reason
+of each figure that is missing.
 
 `[[export]]` blocks write files in `runs/nancon_intermittence_mf6/exports/`: the catchment
 and the mapped streams as GeoPackage, the water-table depth and the seepage mask of October

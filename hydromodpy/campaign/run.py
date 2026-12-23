@@ -40,7 +40,7 @@ from hydromodpy.config.sites import SitesOptions, WindowOptions
 from hydromodpy.config.write import tables_of
 from hydromodpy.errors import ConfigError, DisplayError, UsageError
 from hydromodpy.events import count, doing, note, warn
-from hydromodpy.pipeline.figures import draw_asked
+from hydromodpy.pipeline.figures import draw_asked, write_report
 from hydromodpy.pipeline.trial import with_values
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 from hydromodpy.runs.folder import sealed
@@ -467,7 +467,9 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
     frame = written(campaign, done)
     if refused:
         raise refused[0]
-    draw_asked(campaign.figures, "sites", frame, campaign.root / "campaigns" / campaign.name)
+    folder = campaign.root / "campaigns" / campaign.name
+    draw_asked(campaign.figures, "sites", frame, folder)
+    write_report(campaign.figures, frame, folder)
     undrawn = [r for r in done.values() if r["status"] == "completed" and r.get("error")]
     if undrawn:
         raise DisplayError(

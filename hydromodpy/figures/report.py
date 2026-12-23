@@ -4,12 +4,13 @@
     hmp.report(session, "calibration.html")
 
 The page shows the figures of `REPORTED` the results allow, and says why each other one is missing.
-Pass `figures=["hydrograph", "section"]` to choose them.
+Pass `figures=["hydrograph", "section"]` to choose them. `[figures] report = true` writes it at the end
+of a run, a calibration or a campaign, with the figures of `[figures.draw]` added.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,8 @@ from hydromodpy.errors import HmpError, UsageError
 from hydromodpy.runs.label import label
 from hydromodpy.runs.run import Run
 
-from .page import write_page
-from .request import draw, kind_of, subject_of
+from .page import Drawn, Folded, write_page
+from .request import draw, kind_of, options_class, subject_of
 from .theme import Style
 
 REPORTED: dict[str, dict[str, dict[str, Any]]] = {
@@ -57,13 +58,15 @@ def report(
     path: str | Path | None = None,
     *,
     figures: Iterable[str] | None = None,
+    also: Mapping[str, Mapping[str, Any]] | None = None,
     mapped_cases: int = 4,
     style: Style | None = None,
 ) -> Path:
     """Write the report of a run, a session or a result table of a campaign, and give its page.
 
     Without `path`, the page of a run or a session goes in `figures/` of its folder. The maps
-    of a campaign show at most `mapped_cases` cases. `style` is the look of the figures.
+    of a campaign show at most `mapped_cases` cases. `also` adds the tables of `[figures.draw]`
+    that draw this subject. `style` is the look of the figures.
     """
     kind = kind_of(subject)
     if path is None:
@@ -79,24 +82,31 @@ def report(
     for name, _ in asked:
         if subject_of(name) != kind:
             raise UsageError(f"{name} draws a {subject_of(name)}, not a {kind}", code="E001")
+    for own, table in (also or {}).items():
+        options = {key: value for key, value in table.items() if key != "figure"}
+        one = (table.get("figure", own), options)
+        if subject_of(one[0]) == kind and one not in asked:
+            asked.append(one)
     drawn, missing = [], []
     for name, options in asked:
+        shows = options_class(name).__doc__
         try:
             figure = draw(name, subject, options, style=style)
         except HmpError as error:
-            missing.append({"figure": name, "why": str(error)})
+            missing.append({"figure": name, "shows": shows, "why": error.message})
             continue
         if isinstance(figure, Figure):
-            drawn.append(figure)
+            drawn.append(Drawn(figure, name, shows, options))
         else:
-            missing.append(
-                {"figure": name, "why": "it is interactive, `hmp figure` writes its page"}
-            )
+            why = "it is interactive, `hmp figure` writes its page"
+            missing.append({"figure": name, "shows": shows, "why": why})
     title, sections = {"run": _of_run, "session": _of_session, "sites": _of_sites}[kind](
         subject, drawn
     )
     if missing:
-        sections.append(("Figures not drawn", [pd.DataFrame(missing)]))
+        said = f"{len(missing)} of the {len(asked)} figures of this page are missing."
+        after = [heading for heading, _ in sections].index("Figures") + 1
+        sections.insert(after, ("Figures not drawn", [said, pd.DataFrame(missing)]))
     return write_page(Path(path), title, sections)
 
 
@@ -114,7 +124,7 @@ def _told_by(sites: pd.DataFrame, mapped_cases: int) -> list[tuple[str, dict[str
     return asked
 
 
-def _of_run(run: Run, drawn: list[Figure]) -> tuple[str, list]:
+def _of_run(run: Run, drawn: list[Drawn]) -> tuple[str, list]:
     outcome, judged = run.outcome(), label(run)
     provenance = run.provenance()
     about = {
@@ -138,16 +148,17 @@ def _of_run(run: Run, drawn: list[Figure]) -> tuple[str, list]:
     sections = [("The run", [about]), ("Figures", drawn)]
     if "metrics" in run.tables():
         sections.append(("Scores", [run.table("metrics")]))
-    sections.append(("Inputs", [inputs] if len(inputs) else []))
+    files = Folded(f"{len(inputs)} files, with their source and licence", inputs)
+    sections.append(("Inputs", [files] if len(inputs) else []))
     config = (run.path / "config.toml").read_text(encoding="utf-8")
-    return run.name, [*sections, ("Project", [config])]
+    return run.name, [*sections, ("Project", [Folded("The project file of this run", config)])]
 
 
-def _of_session(session: Session, drawn: list[Figure]) -> tuple[str, list]:
+def _of_session(session: Session, drawn: list[Drawn]) -> tuple[str, list]:
     return session.name, [("Figures", drawn), ("What was found", [session.report()])]
 
 
-def _of_sites(sites: pd.DataFrame, drawn: list[Figure]) -> tuple[str, list]:
+def _of_sites(sites: pd.DataFrame, drawn: list[Drawn]) -> tuple[str, list]:
     table = pd.DataFrame(sites.drop(columns="geometry", errors="ignore"))
     counts = table["status"].value_counts().to_dict() if "status" in table else {}
     return f"{len(table)} cases", [("The campaign", [counts, table]), ("Figures", drawn)]

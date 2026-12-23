@@ -51,9 +51,27 @@ def draw_asked(
     return files
 
 
+def write_report(asked: FiguresOptions, subject: Any, folder: Path) -> list[Path]:
+    """Write the page of `[figures] report`, and give its file."""
+    if not asked.report:
+        return []
+    from hydromodpy.figures.report import report
+
+    note("report")
+    try:
+        return [report(subject, folder / "report.html", also=asked.draw, style=asked.style)]
+    except Exception as error:  # noqa: BLE001 - the numbers are written, a page cannot lose them
+        failure = _failure("report", error)
+        if asked.on_error == "raise":
+            raise failure from error
+        warn(str(failure))
+        return []
+
+
 def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
-    """Draw the figures of a complete run. In a run cut in windows, each draws the times it holds."""
-    if not asked.draw:
+    """Draw the figures of a complete run, then its report. In a run cut in windows, each draws
+    the times it holds, and the report is the one of the last window."""
+    if not (asked.draw or asked.report):
         return
     parts = done.chain()
     drawn: list[dict[str, Any]] = [{} for _ in parts]
@@ -68,6 +86,7 @@ def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
         for part, tables in zip(parts, drawn, strict=True):
             held = asked.model_copy(update={"draw": tables})
             files += draw_asked(held, "run", part, part.path / "figures")
+        files += write_report(asked, done, done.path / "figures")
         note(f"files: {len(files)}")
 
 

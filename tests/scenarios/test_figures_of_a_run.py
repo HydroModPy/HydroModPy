@@ -59,6 +59,36 @@ def test_on_error_raise_still_seals_the_run(scratch):
     assert open_run(scratch / "runs" / "small").status == "completed"
 
 
+def test_a_run_writes_its_report_with_the_figures_it_asked(scratch):
+    done = run(small(scratch, DEPTH, "figures.report=true"))
+    page = done.path / "figures" / "report.html"
+    text = page.read_text(encoding="utf-8")
+    assert (
+        "<b>Figure 1.</b>" in text and "water_table_depth, overlays = [&#x27;outline&#x27;]" in text
+    )
+    assert "Figures not drawn" in text and "lake_budget" in text
+    assert "<script" not in text
+    # the report made again by hand is the same page
+    again = report(str(done.path), str(scratch / "again.html"))["report"]
+    assert Path(again).read_text(encoding="utf-8").count("<img") == text.count("<img")
+
+
+@pytest.mark.parametrize("on_error", ["warn", "raise"])
+def test_a_report_that_fails_leaves_the_run_complete(scratch, on_error):
+    # a folder sits where the page goes
+    run(small(scratch))
+    (scratch / "runs" / "small" / "figures" / "report.html").mkdir(parents=True)
+    project = small(scratch, "figures.report=true", f'figures.on_error="{on_error}"')
+    expected = (
+        pytest.warns(UserWarning, match="report is not drawn")
+        if on_error == "warn"
+        else pytest.raises(DisplayError, match="report is not drawn")
+    )
+    with expected:
+        run(project)
+    assert open_run(scratch / "runs" / "small").status == "completed"
+
+
 def test_a_verb_draws_a_figure_and_a_report(drawn, tmp_path):
     path = str(drawn.path)
     listed = figure(path)
@@ -67,7 +97,7 @@ def test_a_verb_draws_a_figure_and_a_report(drawn, tmp_path):
     assert file.endswith("q.png")
     page = report(path, str(tmp_path / "report.html"), figure=["map", "hydrograph"])["report"]
     text = Path(page).read_text(encoding="utf-8")
-    assert text.count("<img") == 2 and "http" not in text.split("<h2>Project</h2>")[0]
+    assert text.count("<img") == 2 and "http" not in text.split("The project file of this run")[0]
 
 
 @pytest.mark.parametrize("name", [name for name in FIGURES if subject_of(name) == "run"])

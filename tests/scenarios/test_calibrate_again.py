@@ -358,10 +358,14 @@ def test_a_figure_that_fails_leaves_the_session_and_its_run_complete(made):
     # another figure is drawn in the kept run, and nothing is solved
     small_file(root, TEXT)
     file = root / "project.toml"
-    file.write_text(file.read_text() + CAL + "[figures.draw.hydrograph]\n")
+    file.write_text(
+        file.read_text() + CAL + "[figures]\nreport = true\n[figures.draw.hydrograph]\n"
+    )
     again = calibrate(project(root))
     assert again.path == session.path
     assert (root / "runs" / "cal" / "figures" / "hydrograph.png").is_file()
+    assert (root / "runs" / "cal" / "figures" / "report.html").is_file()
+    assert "<img" in (session.path / "figures" / "report.html").read_text(encoding="utf-8")
 
 
 # -- the dates a dry cell loses -------------------------------------------------------------------

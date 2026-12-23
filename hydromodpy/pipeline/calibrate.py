@@ -55,7 +55,7 @@ from hydromodpy.config.write import project_text, tables_of
 from hydromodpy.errors import ConfigError, NotFoundError, UsageError
 from hydromodpy.events import doing, logged, note, warn
 from hydromodpy.io import atomic_write_text, sha256_file, sha256_value
-from hydromodpy.pipeline.figures import draw_asked, draw_run
+from hydromodpy.pipeline.figures import draw_asked, draw_run, write_report
 from hydromodpy.pipeline.prepare import prepare_inputs, prepare_model
 from hydromodpy.pipeline.run import parents_named, record_solved
 from hydromodpy.pipeline.search import Group, Stage, search_group
@@ -233,7 +233,7 @@ def _unknowns(
 
 def _draw(project: ProjectBase, session: Session, call: Call) -> None:
     """The figures of the runs a session kept, then the ones of the session."""
-    if not project.figures.draw:
+    if not (project.figures.draw or project.figures.report):
         return
     kept = [session.path.parent.parent / "runs" / name for name in session.runs()]
     for folder in kept:
@@ -241,6 +241,7 @@ def _draw(project: ProjectBase, session: Session, call: Call) -> None:
             draw_run(project.figures, open_run(folder), call)
     with doing(call, "figures"):
         draw_asked(project.figures, "session", session, session.path / "figures")
+        write_report(project.figures, session, session.path / "figures")
 
 
 def options_of(project: ProjectBase) -> CalibrationOptions:

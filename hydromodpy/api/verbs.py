@@ -443,15 +443,19 @@ def subject_named(path: str | Path) -> Any:
     return run_of(path)
 
 
+def _figures_of(subject: Any) -> dict[str, Any]:
+    """The `[figures]` recorded with a run or a session, empty elsewhere."""
+    recorded = getattr(subject, "path", None) and subject.path / "config.toml"
+    if not recorded or not recorded.is_file():
+        return {}
+    return tomllib.loads(recorded.read_text(encoding="utf-8")).get("figures", {})
+
+
 def _look_of(subject: Any) -> Any:
     """The `[figures.style]` recorded with a run or a session, the default one elsewhere."""
     from hydromodpy.figure_style import Style
 
-    recorded = getattr(subject, "path", None) and subject.path / "config.toml"
-    if not recorded or not recorded.is_file():
-        return Style()
-    tables = tomllib.loads(recorded.read_text(encoding="utf-8"))
-    return Style.model_validate(tables.get("figures", {}).get("style", {}))
+    return Style.model_validate(_figures_of(subject).get("style", {}))
 
 
 def figure(
@@ -500,7 +504,12 @@ def report(
 
     found = subject_named(subject)
     page = write(
-        found, file, figures=figure or None, mapped_cases=mapped_cases, style=_look_of(found)
+        found,
+        file,
+        figures=figure or None,
+        also=None if figure else _figures_of(found).get("draw"),
+        mapped_cases=mapped_cases,
+        style=_look_of(found),
     )
     return {"report": str(page)}
 

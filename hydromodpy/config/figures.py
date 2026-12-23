@@ -1,6 +1,7 @@
 """The `[figures]` section: what a run, a calibration or a campaign draws when it ends.
 
     [figures]
+    report = true                        # also one HTML page with the main figures
     on_error = "raise"
 
     [figures.draw.hydrograph]            # the figure of this name
@@ -43,6 +44,11 @@ class FiguresOptions(Options):
     )
     formats: list[Literal["png", "svg", "pdf"]] = Field(
         default=["png"], min_length=1, description="Files written for each figure."
+    )
+    report: bool = Field(
+        default=False,
+        description="Write `report.html` beside the figures at the end: one page with the main "
+        "figures, the ones of `draw`, and the reason of each figure that is missing.",
     )
     on_error: Literal["warn", "raise"] = expert(
         "warn",
