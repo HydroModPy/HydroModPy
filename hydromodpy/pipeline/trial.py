@@ -543,14 +543,14 @@ def record_trial(
     values: Mapping[str, float],
     name: str,
     facts: Mapping[str, Any],
-    parts: Mapping[str, float],
+    found: Score,
     *,
     solve_again: bool = False,
 ) -> str | None:
     """Make a run of a trial and give its name, None when this process has not kept its flow.
 
-    `parts` are the ones of its score, the run keeps them in its table `metrics`. `solve_again`
-    solves it when the flow is gone.
+    `found` is its score, the run keeps the parts in its table `metrics`. `solve_again` solves it
+    when the flow is gone.
     """
     flow = bench.kept.pop((place, mark_of(values)), None)
     if flow is None and not solve_again:
@@ -569,7 +569,8 @@ def record_trial(
         )
     if flow is not None and bench.last.get(place) is flow:
         del bench.last[place]  # its files go with the run
-    done: Run = record_solved(prepared, flow, facts, score_rows(case.ready, parts))
+    rows = score_rows(case.ready, found.parts, found.sizes)
+    done: Run = record_solved(prepared, flow, facts, rows)
     return done.name
 
 

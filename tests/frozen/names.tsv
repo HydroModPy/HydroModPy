@@ -220,6 +220,7 @@ key	calibration.targets.<name>.lake
 key	calibration.targets.<name>.layer	
 key	calibration.targets.<name>.max_catchment_mismatch	
 key	calibration.targets.<name>.metric	
+key	calibration.targets.<name>.min_samples	
 key	calibration.targets.<name>.neighbours	
 key	calibration.targets.<name>.observed	
 key	calibration.targets.<name>.period	

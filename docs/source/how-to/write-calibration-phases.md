@@ -69,6 +69,24 @@ name = "storage"
 targets = { discharge = 0.8, streams = 0.2 }
 ```
 
+## A well that dries in a trial
+
+With {toml}`solver.newton` = false, a dry cell has no head. A trial with a high K may then dry the
+cell of a well in summer, and its score would come from the wet months alone, which are often the
+easy ones. {toml}`calibration.targets.<name>.min_samples` gives the fewest observations of each
+station that must have a value of the model. A trial with fewer fails, and the search goes on.
+
+```toml
+[calibration.targets.wells]
+observed = "data.groundwater_level"
+metric = "rmse"
+min_samples = 20
+```
+
+It is 1 by default. The session warns when its answer leaves observations out, and the column
+`n_samples` of the table `metrics` of a run counts the ones that were compared. With Newton, the
+default of MODFLOW 6, a dry cell keeps a head and no observation is lost.
+
 ## The soil before the aquifer
 
 A target with `metric = "mean_gap"` compares the mean water that leaves the soil, recharge and

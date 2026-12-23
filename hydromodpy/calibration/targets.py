@@ -109,6 +109,8 @@ class Misfit:
     simulated: np.ndarray = field(default_factory=lambda: np.empty(0))  # at the observations
     parts: dict[str, float] = field(default_factory=dict)
     log_likelihood: float | None = None
+    size: int | None = None  # observations the model gives a value for, None without a series
+    sizes: dict[str, int] = field(default_factory=dict)  # the same for each of `parts`
 
 
 class TargetOptions(Options):
@@ -164,6 +166,12 @@ class SeriesTarget(TargetOptions):
     accuracy: float | str | None = Field(
         None, description='Standard error of one measurement, "0.1 m".'
     )
+    min_samples: int = Field(
+        1,
+        ge=1,
+        description="Fewest observations of each station that the model must give a value for. A "
+        "trial with fewer fails.",
+    )
 
     @model_validator(mode="after")
     def _one_thing_to_compare(self) -> SeriesTarget:
@@ -205,7 +213,7 @@ class ReadySeries:
     @property
     def size(self) -> int:
         """The number of observations."""
-        return sum(int(np.isfinite(one.values).sum()) for one in self.observed)
+        return sum(one.size for one in self.observed)
 
     def table(self) -> Any:
         """One row per observation: its station, its day and its value in SI."""
@@ -259,7 +267,7 @@ def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySerie
             checked = [observed_on(*steps, variable, one, scene.check_period) for one in series]
     refuse_metric(options.metric, variable, observed[0].step_days)
     known = np.concatenate([one.values for one in observed])
-    _refuse_too_few(name, options.metric, int(np.isfinite(known).sum()))
+    _refuse_too_few(name, options, places, observed)
     accuracy = (
         read_si(options.accuracy, unit_kind(variable))
         if options.accuracy is not None
@@ -288,15 +296,45 @@ def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySerie
     )
 
 
-def _refuse_too_few(name: str, metric: str, size: int) -> None:
-    """Refuse an efficiency of one observation: it compares with a spread that is zero."""
-    row = metric_row(metric)
+def _refuse_too_few(
+    name: str, options: SeriesTarget, places: list[Place], observed: list[Observed]
+) -> None:
+    """Refuse records that are too short on the steps of the run, before any trial.
+
+    An efficiency of one observation compares with a spread that is zero.
+    """
+    row = metric_row(options.metric)
+    size = sum(one.size for one in observed)
     if row is not None and row.dimensionless and size < 2:
         raise CalibrationError(
-            f"target {name}: {metric} needs several observations and the run has {size} on its "
-            "steps, use rmse, or a step that keeps more of them",
+            f"target {name}: {options.metric} needs several observations and the run has {size} on "
+            "its steps, use rmse, or a step that keeps more of them",
             code="E601",
         )
+    for place, one in zip(places, observed, strict=True):
+        if one.size < options.min_samples:
+            raise CalibrationError(
+                f"target {name}: {place.name} has {one.size} observations on the steps of the run "
+                f"and min_samples asks for {options.min_samples}, lower it or leave the station out",
+                code="E601",
+            )
+
+
+def _refuse_lost_dates(ready: ReadySeries, pairs: list[Pairs]) -> None:
+    """Refuse a trial that gives no value where most of a record was measured.
+
+    A head has no value in a dry cell, except with Newton, which keeps one. The dates left are
+    often the easy ones: a well that dries in summer keeps its winters, and its score gets better
+    as the model gets worse.
+    """
+    for place, one, pair in zip(ready.places, ready.observed, pairs, strict=True):
+        if pair.size < ready.options.min_samples:
+            raise CalibrationError(
+                f"the model gives a {ready.variable} for {pair.size} of the {one.size} observations "
+                f"of {place.name}, and min_samples asks for {ready.options.min_samples}: its cell "
+                "is dry on the others",
+                code="E600",
+            )
 
 
 def _spread(values: np.ndarray) -> float:
@@ -397,16 +435,19 @@ def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
     if ready.written:
         values = [_steps_meant(ready, values[0], outputs)]
     pairs = [o.against(v) for o, v in zip(ready.observed, values, strict=True)]
-    parts = {}
+    _refuse_lost_dates(ready, pairs)
+    parts, sizes = {}, {}
     cost = _cost_of_pairs(metric, pairs)
     if ready.checked is not None:
         checks = [o.against(v) for o, v in zip(ready.checked, values, strict=True)]
         parts["check"] = _cost_of_pairs(metric, checks)
+        sizes["check"] = sum(pair.size for pair in checks)
     if len(pairs) > 1:
         parts |= {
             place.name: _cost_of_pairs(metric, [pair])
             for place, pair in zip(ready.places, pairs, strict=True)
         }
+        sizes |= {place.name: pair.size for place, pair in zip(ready.places, pairs, strict=True)}
     likelihood = None
     if ready.known_accuracy:
         likelihood = sum(_log_likelihood(metric, pair, ready.accuracy) for pair in pairs)
@@ -417,6 +458,8 @@ def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
         ),
         parts=parts,
         log_likelihood=likelihood,
+        size=sum(pair.size for pair in pairs),
+        sizes=sizes,
     )
 
 
@@ -930,18 +973,22 @@ def score(ready: Ready, model: Model, outputs: Outputs | None) -> Score:
         | {f"{name}.{k}": v for name, misfit in misfits.items() for k, v in misfit.parts.items()},
         {name: misfit.simulated for name, misfit in misfits.items()},
         None if None in likelihoods else sum(likelihoods),
+        {name: misfit.size for name, misfit in misfits.items() if misfit.size is not None}
+        | {f"{name}.{k}": n for name, misfit in misfits.items() for k, n in misfit.sizes.items()},
     )
 
 
-def score_rows(ready: Ready, parts: Mapping[str, float]) -> Any:
+def score_rows(ready: Ready, parts: Mapping[str, float], sizes: Mapping[str, int]) -> Any:
     """The scores of a trial as rows of the table `metrics`, from the parts of its cost.
+
+    `sizes` holds, for each part, the number of observations the model gave a value for.
 
     A target has one row for the days it was fitted on, one per station when it has several, and
     one for its `check_period`. The value is the metric itself, an NSE of 0.8 and not its cost.
     """
     import pandas as pd
 
-    def row(name: str, part: str, station: str, days: tuple | None, observed: list) -> dict:
+    def row(name: str, part: str, station: str, days: tuple | None) -> dict:
         target = ready.targets[name]
         metric, cost = target.options.metric, parts[part]
         checked = part == f"{name}.check"
@@ -955,7 +1002,7 @@ def score_rows(ready: Ready, parts: Mapping[str, float]) -> Any:
             "window_role": "check" if checked else "calibration",
             "window_start": first,
             "window_end": last,
-            "n_samples": sum(int(np.isfinite(one.values).sum()) for one in observed) or None,
+            "n_samples": sizes.get(part),
             "metric_rule_version": METRIC_RULE_VERSION,
         }
 
@@ -964,16 +1011,13 @@ def score_rows(ready: Ready, parts: Mapping[str, float]) -> Any:
         if name not in parts:
             continue
         if not isinstance(target, ReadySeries):
-            rows.append(row(name, name, "catchment", None, []))
+            rows.append(row(name, name, "catchment", None))
             continue
         stations = [place.name for place in target.places]
         whole = stations[0] if len(stations) == 1 else ALL_STATIONS
-        rows.append(row(name, name, whole, target.period, target.observed))
+        rows.append(row(name, name, whole, target.period))
         if len(stations) > 1:
-            rows += [
-                row(name, f"{name}.{station}", station, target.period, [one])
-                for station, one in zip(stations, target.observed, strict=True)
-            ]
+            rows += [row(name, f"{name}.{station}", station, target.period) for station in stations]
         if target.checked is not None:
-            rows.append(row(name, f"{name}.check", whole, target.check_period, target.checked))
+            rows.append(row(name, f"{name}.check", whole, target.check_period))
     return pd.DataFrame(rows)

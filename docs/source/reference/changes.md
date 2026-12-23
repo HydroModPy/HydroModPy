@@ -53,6 +53,7 @@ it runs in steps, its phases ({doc}`/how-to/write-calibration-phases`).
 | `calibration.window` | {toml}`calibration.period` |
 | `calibration.validation_window` | {toml}`calibration.check_period` |
 | `calibration.protocol` | {toml}`calibration.phases` |
+| `calibration.aggregate.min_samples` | {toml}`calibration.targets.<name>.min_samples`, for each station of the target |
 | `calibration.method_options` | the options go in the table of {toml}`calibration.method` |
 
 ## Many catchments

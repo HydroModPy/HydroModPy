@@ -20,7 +20,7 @@ point already solved is never solved again.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -379,6 +379,7 @@ class _Play:
                 *self.doubts,
                 *moved_recharge(lines_of(self.journal.path)),
                 *far_streams(rows, lines_of(self.journal.path)),
+                *lost_dates(rows, lines_of(self.journal.path)),
             ],
             fixed=fixed_values(next(iter(self.cases.values())).project, fitted),
         )
@@ -738,22 +739,30 @@ def moved_recharge(lines: Iterable[Mapping[str, Any]]) -> list[str]:
     ]
 
 
+def lines_of_the_answers(
+    rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]
+) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """What each search found, with the line its best trial has in the journal."""
+    searches = {
+        (row["name"], site): one
+        for row in rows
+        if row["status"] != "skipped"
+        for site, one in (row.get("sites") or {None: row}).items()
+    }
+    for line in lines:
+        searched = searches.get((line["phase"], line["site"]))
+        if searched and line["trial"] is not None and searched["best"]["trial"] == line["trial"]:
+            yield searched, line
+
+
 def far_streams(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]) -> list[str]:
     """A sentence for each answer whose streams lie further from the map than the map can tell.
 
     The rule is the Eq. 4 of Abherve et al. (2023), read at the answer alone: a trial on the way
     there may be anywhere.
     """
-    answers = {
-        (row["name"], site): one["best"]["trial"]
-        for row in rows
-        if row["status"] != "skipped"
-        for site, one in (row.get("sites") or {None: row}).items()
-    }
     out = {}
-    for line in lines:
-        if line["trial"] is None or answers.get((line["phase"], line["site"])) != line["trial"]:
-            continue
+    for _, line in lines_of_the_answers(rows, lines):
         for site, case in line["cases"].items():
             parts = case["parts"] or {}
             for name in [part.removesuffix(".D_optim") for part in parts if ".D_optim" in part]:
@@ -765,6 +774,23 @@ def far_streams(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, 
                         "can tell: the value may hold for a network that is not the real one"
                     )
     return list(out.values())
+
+
+def lost_dates(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]) -> list[str]:
+    """A sentence for each answer whose cost leaves observations out, for want of a model value."""
+    out = []
+    for searched, line in lines_of_the_answers(rows, lines):
+        for site, case in line["cases"].items():
+            for name, size in searched["targets"][site].items():
+                kept = (case["sizes"] or {}).get(name, size)
+                if kept < size:
+                    out.append(
+                        f"at the answer of {line['phase']} at {site}, the model gives a value for "
+                        f"{kept} of the {size} observations of {name}, the others fall on a dry cell "
+                        "and the cost leaves them out: read it with care, or refuse such a trial "
+                        f"with [calibration.targets.{name}] min_samples"
+                    )
+    return out
 
 
 def _write_report(journal: Journal) -> None:

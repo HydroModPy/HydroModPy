@@ -426,13 +426,13 @@ class Trials:
         else:
             facts = {"trial": about}
         values = self.group.shared.on(site, trial.values)
-        parts = self.scores[mark_of(trial.values)][site].parts
+        score = self.scores[mark_of(trial.values)][site]
         workers = session.workers
-        found = [n for n in workers.each(record_trial, place, values, name, facts, parts) if n]
+        found = [n for n in workers.each(record_trial, place, values, name, facts, score) if n]
         if found:
             return found[0]
         again = partial(record_trial, solve_again=True)
-        return workers.call(again, place, values, name, facts, parts, near=place)
+        return workers.call(again, place, values, name, facts, score, near=place)
 
 
 # -- how sure ---------------------------------------------------------------------------------------

@@ -362,3 +362,66 @@ def test_a_figure_that_fails_leaves_the_session_and_its_run_complete(made):
     again = calibrate(project(root))
     assert again.path == session.path
     assert (root / "runs" / "cal" / "figures" / "hydrograph.png").is_file()
+
+
+# -- the dates a dry cell loses -------------------------------------------------------------------
+
+WELL = pd.Series(23.2 + 0.1 * np.sin(np.arange(365) / 29), DAYS)
+DRYING = """
+[solver]
+newton = false
+[data.groundwater_level]
+sources=[{ source = "file", path = "groundwater_level", unit = "m" }]
+[calibration]
+name="cal"
+method={ name = "grid", points = 2 }
+max_trials=2
+uncertainty=false
+[calibration.parameters.K]
+bounds=["1e-5 m/s","1e-3 m/s"]
+scale="log"
+[calibration.targets.h]
+observed="data.groundwater_level"
+metric="rmse"
+"""
+
+
+def drying(root: Path, target: str = "") -> Path:
+    """An aquifer of 2 m with a well at its top: at the high K the well dries in May."""
+    small_file(root, TEXT.replace('thickness = "30 m"', 'thickness = "2 m"'))
+    write_record(root, "groundwater_level", "m", {"W1": (50.0, 500.0, WELL)})
+    file = root / "project.toml"
+    file.write_text(file.read_text() + DRYING + target)
+    return root
+
+
+def test_the_dates_a_dry_cell_loses_are_counted_and_said(tmp_path):
+    session = calibrate(project(drying(tmp_path)), parallel=1)
+    (low, high) = [line["cases"]["site"]["sizes"]["h"] for line in lines_of(session.path)]
+    assert (low, high) == (12, 4)
+    # the wet months left at the high K fit the record better than the whole year at the low one
+    assert session.document["phases"][0]["best"]["trial"] == 2
+    assert any("4 of the 12 observations of h" in text for text in session.document["warnings"])
+    kept = run_of(tmp_path / "runs" / next(iter(session.runs()))).table("metrics")
+    assert kept["n_samples"].tolist() == [4]
+
+
+def test_a_trial_that_loses_too_many_dates_fails_and_the_search_goes_on(tmp_path):
+    session = calibrate(project(drying(tmp_path, "min_samples=6\n")), parallel=1)
+    phase = session.document["phases"][0]
+    assert phase["best"]["trial"] == 1
+    assert list(phase["failed"]) == ["2"]
+    assert "for 4 of the 12 observations of W1, and min_samples asks for 6" in phase["failed"]["2"]
+
+
+def test_a_record_shorter_than_the_minimum_is_refused_before_any_trial(tmp_path):
+    with pytest.raises(CalibrationError, match="W1 has 12 observations .* asks for 13"):
+        calibrate(project(drying(tmp_path, "min_samples=13\n")), parallel=1)
+
+
+def test_the_score_of_a_run_says_the_steps_it_leaves_out(tmp_path):
+    root = drying(tmp_path)
+    file = root / "project.toml"
+    file.write_text(file.read_text().split("[calibration]")[0].replace("1e-4 m/s", "1e-3 m/s"))
+    with pytest.warns(UserWarning, match="gives no head on 8 of the 12 observed steps"):
+        run(project(root)).score("head", metric="rmse", station="W1")

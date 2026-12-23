@@ -50,7 +50,8 @@ def test_a_score_is_the_metric_and_not_its_cost():
     }
     parts = {"q": 0.2, "q.check": 0.5, "q.Q1": 0.1, "q.Q2": 0.3, "low": 0.04, "streams": 12.0}
     parts["streams.mean_recharge"] = 1e-9
-    rows = conform("metrics", score_rows(Ready(targets, {}, {}), parts))
+    sizes = {"q": 12, "q.check": 5, "q.Q1": 5, "q.Q2": 7, "low": 3}
+    rows = conform("metrics", score_rows(Ready(targets, {}, {}), parts, sizes))
     keys = ["window_name", "window_role", "station_id", "variable", "metric"]
     assert rows[keys].agg(" ".join, axis=1).tolist() == [
         "q calibration all discharge nse",
@@ -61,6 +62,6 @@ def test_a_score_is_the_metric_and_not_its_cost():
         "streams calibration catchment network distance_gap",
     ]
     assert rows["value"].tolist() == pytest.approx([0.8, 0.9, 0.7, 0.5, 0.04, 12.0])
-    assert rows["n_samples"].tolist()[:5] == [12, 5, 7, 5, 4]
+    assert rows["n_samples"].tolist()[:5] == [12, 5, 7, 5, 3]  # one date of `low` lost
     assert rows["n_samples"].isna().tolist() == [False] * 5 + [True]
     assert [str(day) for day in rows["window_start"][:5]] == [FIT[0]] * 3 + [CHECK[0], FIT[0]]

@@ -18,6 +18,7 @@ drain to it, plus its share of the runoff of the land. Units: heads and stages i
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -297,8 +298,13 @@ class Observed:
     days: np.ndarray
     step_days: float | None
 
+    @property
+    def size(self) -> int:
+        """The number of observations."""
+        return int(np.isfinite(self.values).sum())
+
     def against(self, values: np.ndarray) -> Pairs:
-        """The pairs with a simulated series."""
+        """The pairs with a simulated series. A step the model gives no value for makes none."""
         kept = np.isfinite(self.values) & np.isfinite(values)
         days = self.days[kept]
         return Pairs(
@@ -485,7 +491,14 @@ def score_run(
     """The score of a run on one variable, see `Run.score`."""
     measured, values = compared(run, variable, station, observed, period, at, snap)
     refuse_metric(metric, variable, measured.step_days)
-    return score_pairs(metric, measured.against(values))
+    pairs = measured.against(values)
+    if pairs.size < measured.size:
+        warnings.warn(
+            f"{run.name} gives no {variable} on {measured.size - pairs.size} of the "
+            f"{measured.size} observed steps, as in a dry cell, and the score leaves them out",
+            stacklevel=3,
+        )
+    return score_pairs(metric, pairs)
 
 
 def _stations(run: Run) -> list[str]:

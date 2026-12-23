@@ -234,6 +234,7 @@ class Journal:
             case["parts"] or {},
             simulated,
             case["log_likelihood"],
+            case["sizes"] or {},
         )
 
     def add(self, line: dict) -> None:
@@ -342,6 +343,7 @@ def case_line(
         "cost": None if score is None else score.cost,
         "signed": None if score is None else score.signed,
         "parts": None if score is None else score.parts,
+        "sizes": None if score is None else score.sizes,
         "log_likelihood": None if score is None else score.log_likelihood,
         "series": series,
         "error": error,

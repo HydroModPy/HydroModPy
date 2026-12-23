@@ -75,6 +75,7 @@ class Score:
     parts: dict[str, float] = field(default_factory=dict)  # what the cost is made of
     simulated: dict[str, np.ndarray] = field(default_factory=dict)  # at the observations, by target
     log_likelihood: float | None = None  # of the observations, when their accuracy is known
+    sizes: dict[str, int] = field(default_factory=dict)  # observations behind each part
 
 
 @dataclass(frozen=True)
