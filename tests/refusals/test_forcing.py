@@ -13,7 +13,7 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.solvers import forcing
 from hydromodpy.solvers.modflow6 import flow as mf6
-from hydromodpy.solvers.modflow6 import program
+from hydromodpy.solvers.modflow6 import run_modflow
 from tests.unit.test_forcing import lake_model, session_of
 from tests.unit.test_mf6_build import built, small_model, time_axis
 
@@ -78,7 +78,7 @@ def test_the_runoff_of_a_lake_with_an_exposed_band_is_refused_E407(scratch):
 def test_the_subprocess_runner_is_refused_E407(scratch):
     sim = built(small_model(), scratch, runner="subprocess")
     with pytest.raises(SolverError, match='runner = "subprocess"') as refusal:
-        program.open_forcing(sim, lambda step: None, sim.folder)
+        run_modflow.open_forcing(sim, lambda step: None, sim.folder)
     assert refusal.value.code == "E407"
 
 
@@ -86,14 +86,14 @@ def test_a_lake_forcing_as_a_ts6_series_is_refused_E407(scratch):
     options = mf6.Options(lak_forcing_mode="ts6")
     sim = mf6.build(lake_model(), options, Call.local(scratch))
     with pytest.raises(SolverError, match="TS6 time series") as refusal:
-        program.open_forcing(sim, lambda step: None, sim.folder)
+        run_modflow.open_forcing(sim, lambda step: None, sim.folder)
     assert refusal.value.code == "E407"
 
 
 def test_a_forcing_that_is_not_callable_is_refused_E405(scratch):
     sim = built(small_model(), scratch)
     with pytest.raises(SolverError, match="not a function") as refusal:
-        program.open_forcing(sim, "recharge", sim.folder)
+        run_modflow.open_forcing(sim, "recharge", sim.folder)
     assert refusal.value.code == "E405"
 
 

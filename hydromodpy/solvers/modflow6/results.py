@@ -470,7 +470,7 @@ def on_saved_times(
     return values[stops - 1], np.array(means)
 
 
-# --- lakes and reaches ----------------------------------------------------------------------
+# --- the observations of the lakes and the rivers --------------------------------------------
 
 
 def read_obs(path: Path) -> tuple[list[str], np.ndarray]:
@@ -482,18 +482,13 @@ def read_obs(path: Path) -> tuple[list[str], np.ndarray]:
     return header, np.column_stack([rows[name] for name in rows.dtype.names])
 
 
-def _record(sim: Sim, package: str) -> dict | None:
-    """What the build noted of its LAK or SFR package, None without the package."""
-    return sim.native["lak_sfr"]["meta"].get(f"{sim.native['name']}.{package}.meta.json")
-
-
 def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
-    """The values (T,) of each observation of the LAK or SFR package, with its entry.
+    """The values (T,) of each observation of the `lakes` or the `streams`, with its entry.
 
     A state is taken at the end of the period and a flow is averaged. A flow without
     observation is zero (a dry connection), a state without observation is NaN.
     """
-    record = _record(sim, package)
+    record = sim.native[package]
     if record is None:
         return []
     header, rows = read_obs(Path(sim.folder) / record["obs_file"])
@@ -505,84 +500,6 @@ def _observed(sim: Sim, package: str) -> list[tuple[dict, np.ndarray]]:
     at_end, mean = on_saved_times(rows[:, 0], rows, sim.native["times"])
     values = np.where(is_state, at_end, mean)
     return [(e, values[:, column[e["obsname"].upper()]]) for e in record["entries"]]
-
-
-def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
-    """The water balance of each lake, (station, variable) -> (T,), station `lake:<id>`.
-
-    `aquifer_to_lake` is what the aquifer gives to the lake, summed over its connections, and
-    `lake_bed_vertical_exchange` the part that crosses the bed. `cutoff_wall_flow` is the flow
-    under or through the wall of the dam, from the lake side outwards, total and per 0-based layer.
-    """
-    record = _record(sim, "lak") or {}
-    series: dict[tuple[str, str], np.ndarray] = {}
-
-    def add(station: str, variable: str, values: np.ndarray) -> None:
-        series[station, variable] = series.get((station, variable), 0.0) + values
-
-    for entry, values in _observed(sim, "lak"):
-        name = LAK_SERIES_NAMES.get(entry["quantity"], entry["quantity"])
-        leaves = entry["quantity"] in LEAVES_THE_LAKE
-        add(f"lake:{entry['lake_id']}", name, -values if leaves else values)
-    if record:
-        # Not the `lak` observations: they count too much inflow through a side connection above
-        # the stage (MODFLOW 6 issue 3323). The flows of the budget are right.
-        into_lake = -mean_of(sim, LAKE_CONNECTION_FLOW)
-        for lake_id, vertical in record["connections"].items():
-            rows, into_lake = np.split(into_lake, [len(vertical)], axis=1)
-            add(f"lake:{lake_id}", "aquifer_to_lake", rows.sum(axis=1))
-            add(f"lake:{lake_id}", "lake_bed_vertical_exchange", rows[:, vertical].sum(axis=1))
-    if record.get("cutoff_walls") and "connection_flow" in sim.native["means"].shapes:
-        flow, faces = mean_of(sim, "connection_flow"), sim.native["means"].connections
-        nlay, n = sim.model.column.botm.shape
-        slot_of = {(int(a), int(b)): slot for slot, (a, b) in enumerate(faces)}
-        for lake_id, wall in record["cutoff_walls"].items():
-            for layer in range(nlay):
-                for inside, outside in wall:
-                    a, b = layer * n + inside, layer * n + outside
-                    slot = slot_of.get((min(a, b), max(a, b)))
-                    if slot is not None:  # an inactive cell has no face
-                        outwards = flow[:, slot] if a < b else -flow[:, slot]
-                        add(f"lake:{lake_id}", "cutoff_wall_flow", outwards)
-                        add(f"lake:{lake_id}:layer{layer}", "cutoff_wall_flow", outwards)
-    return series
-
-
-def final_lake_stages(sim: Sim) -> dict[str, float]:
-    """The stage of each lake at the end of the run, m."""
-    return {
-        entry["lake_id"]: float(values[-1])
-        for entry, values in _observed(sim, "lak")
-        if entry["quantity"] == "stage"
-    }
-
-
-def final_reach_stages(sim: Sim) -> dict[str, float]:
-    """The stage of each reach at the end of the run, m, the top of its bed when it is dry."""
-    beds = [float(bed) for river in sim.model.rivers for bed in river.rtp]
-    ends = {
-        f"{entry['network_id']}:{entry['reach']}": float(values[-1])
-        for entry, values in _observed(sim, "sfr")
-        if entry["quantity"] == "stage"
-    }
-    return {
-        reach: max(stage, bed) if np.isfinite(stage) else bed
-        for (reach, stage), bed in zip(ends.items(), beds, strict=True)
-    }
-
-
-def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
-    """The observations of each reach, (station, variable) -> (T,), station `<network>:<n>`.
-
-    n counts from 0. `aquifer_to_stream` is positive when the aquifer feeds the reach.
-    """
-    return {
-        (
-            f"{entry['network_id']}:{entry['reach']}",
-            SFR_SERIES_NAMES.get(entry["quantity"], entry["quantity"]),
-        ): (-values if entry["quantity"] in LEAVES_THE_REACH else values)
-        for entry, values in _observed(sim, "sfr")
-    }
 
 
 def _series_table(series: dict[tuple[str, str], np.ndarray], dates: np.ndarray | None):
@@ -621,11 +538,81 @@ def _exchange(zone: str, term: str, flow: np.ndarray):
     )
 
 
+# --- the lakes (LAK) -------------------------------------------------------------------------
+
+
+def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
+    """The water balance of each lake, (station, variable) -> (T,), station `lake:<id>`.
+
+    `aquifer_to_lake` is what the aquifer gives to the lake, summed over its connections, and
+    `lake_bed_vertical_exchange` the part that crosses the bed. `cutoff_wall_flow` is the flow
+    under or through the wall of the dam, from the lake side outwards, total and per 0-based layer.
+    """
+    record = sim.native["lakes"] or {}
+    series: dict[tuple[str, str], np.ndarray] = {}
+
+    def add(station: str, variable: str, values: np.ndarray) -> None:
+        series[station, variable] = series.get((station, variable), 0.0) + values
+
+    for entry, values in _observed(sim, "lakes"):
+        name = LAK_SERIES_NAMES.get(entry["quantity"], entry["quantity"])
+        leaves = entry["quantity"] in LEAVES_THE_LAKE
+        add(f"lake:{entry['lake_id']}", name, -values if leaves else values)
+    if record:
+        # Not the `lak` observations: they count too much inflow through a side connection above
+        # the stage (MODFLOW 6 issue 3323). The flows of the budget are right.
+        into_lake = -mean_of(sim, LAKE_CONNECTION_FLOW)
+        for lake_id, vertical in record["connections"].items():
+            rows, into_lake = np.split(into_lake, [len(vertical)], axis=1)
+            add(f"lake:{lake_id}", "aquifer_to_lake", rows.sum(axis=1))
+            add(f"lake:{lake_id}", "lake_bed_vertical_exchange", rows[:, vertical].sum(axis=1))
+    if record.get("cutoff_walls") and "connection_flow" in sim.native["means"].shapes:
+        flow, faces = mean_of(sim, "connection_flow"), sim.native["means"].connections
+        nlay, n = sim.model.column.botm.shape
+        slot_of = {(int(a), int(b)): slot for slot, (a, b) in enumerate(faces)}
+        for lake_id, wall in record["cutoff_walls"].items():
+            for layer in range(nlay):
+                for inside, outside in wall:
+                    a, b = layer * n + inside, layer * n + outside
+                    slot = slot_of.get((min(a, b), max(a, b)))
+                    if slot is not None:  # an inactive cell has no face
+                        outwards = flow[:, slot] if a < b else -flow[:, slot]
+                        add(f"lake:{lake_id}", "cutoff_wall_flow", outwards)
+                        add(f"lake:{lake_id}:layer{layer}", "cutoff_wall_flow", outwards)
+    return series
+
+
+def final_lake_stages(sim: Sim) -> dict[str, float]:
+    """The stage of each lake at the end of the run, m."""
+    return {
+        entry["lake_id"]: float(values[-1])
+        for entry, values in _observed(sim, "lakes")
+        if entry["quantity"] == "stage"
+    }
+
+
+# --- the rivers (SFR) ------------------------------------------------------------------------
+
+
+def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
+    """The observations of each reach, (station, variable) -> (T,), station `<network>:<n>`.
+
+    n counts from 0. `aquifer_to_stream` is positive when the aquifer feeds the reach.
+    """
+    return {
+        (
+            f"{entry['network_id']}:{entry['reach']}",
+            SFR_SERIES_NAMES.get(entry["quantity"], entry["quantity"]),
+        ): (-values if entry["quantity"] in LEAVES_THE_REACH else values)
+        for entry, values in _observed(sim, "streams")
+    }
+
+
 def _reach_table(sim: Sim):
     """The geometry of each reach as MODFLOW 6 received it; reaches and layers count from 0."""
     import pandas as pd
 
-    record = _record(sim, "sfr")
+    record = sim.native["streams"]
     network = record["network_id"]
     return pd.DataFrame(
         [
@@ -639,6 +626,20 @@ def _reach_table(sim: Sim):
             for reach in record["reaches"]
         ]
     )
+
+
+def final_reach_stages(sim: Sim) -> dict[str, float]:
+    """The stage of each reach at the end of the run, m, the top of its bed when it is dry."""
+    beds = [float(bed) for river in sim.model.rivers for bed in river.rtp]
+    ends = {
+        f"{entry['network_id']}:{entry['reach']}": float(values[-1])
+        for entry, values in _observed(sim, "streams")
+        if entry["quantity"] == "stage"
+    }
+    return {
+        reach: max(stage, bed) if np.isfinite(stage) else bed
+        for (reach, stage), bed in zip(ends.items(), beds, strict=True)
+    }
 
 
 # --- the values a script asks for -----------------------------------------------------------

@@ -19,8 +19,8 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.solvers import TRANSPORTS, forcing, solve
+from hydromodpy.solvers.modflow6 import coupled_transport, run_modflow
 from hydromodpy.solvers.modflow6 import flow as mf6
-from hydromodpy.solvers.modflow6 import follow, program
 from hydromodpy.solvers.modflow6 import results as mf6_read
 from tests.unit.test_forcing import lake_model
 from tests.unit.test_mf6_build import SIDE, built, drain, small_model, time_axis
@@ -234,7 +234,7 @@ def test_a_gwt_copied_on_the_flow_and_replayed_sees_the_heads_of_the_first_run(s
     flow = mf6.run(built(model, scratch), on_step=first.append, forcing=by_depth)
     assert flow.applied_forcing is not None
 
-    with follow.followed(flow, flow.call, "gwt") as (simulation, disv):
+    with coupled_transport.followed(flow, flow.call, "gwt") as (simulation, disv):
         import flopy
 
         gwf_name = simulation.model_names[0]
@@ -267,12 +267,14 @@ def test_a_gwt_copied_on_the_flow_and_replayed_sees_the_heads_of_the_first_run(s
             filename="solute.gwfgwt",
         )
         folder = Path(simulation.simulation_data.mfpath.get_sim_path())
-        follow.write_beside(simulation, gwt, ims, exchange)
+        coupled_transport.write_beside(simulation, gwt, ims, exchange)
 
-    session = program.open_forcing(flow, forcing.replay(flow.applied_forcing), folder)
+    session = run_modflow.open_forcing(flow, forcing.replay(flow.applied_forcing), folder)
     second = []
     try:
-        for step in program.steps(flow, folder, keep=frozenset(), with_head=True, session=session):
+        for step in run_modflow.steps(
+            flow, folder, keep=frozenset(), with_head=True, session=session
+        ):
             second.append(step.head)
     finally:
         session.close()

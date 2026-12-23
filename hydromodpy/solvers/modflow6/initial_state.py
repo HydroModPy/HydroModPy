@@ -30,10 +30,11 @@ from hydromodpy.model.initial import (
 )
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, execute, time_limit
-from hydromodpy.solvers.modflow6 import lakes_streams as lak_sfr
-from hydromodpy.solvers.modflow6 import program
 from hydromodpy.solvers.modflow6 import results as out
+from hydromodpy.solvers.modflow6 import run_modflow
+from hydromodpy.solvers.modflow6.lakes import apply_lake_stages, lake_bands
 from hydromodpy.solvers.modflow6.packages import Options, assemble, write
+from hydromodpy.solvers.modflow6.streams import put_reach_stages, stores_water
 
 START_CLOSURE_M = 1.0e-3
 START_MAX_ITERATIONS = 1000
@@ -52,10 +53,10 @@ def set_start_state(sim: Sim) -> None:
         start = cyclic_start(sim)
         native["ic"].strt.set_data(start.head)
         if start.lake_stages:
-            lak_sfr.apply_lake_stages(native["gwf"].get_package("LAK"), start.lake_stages)
-    if lak_sfr.stores_water(sim.model):
+            apply_lake_stages(native["gwf"].get_package("LAK"), start.lake_stages)
+    if stores_water(sim.model):
         stages = reach_start(sim, start)
-        lak_sfr.put_reach_stages(native["gwf"].get_package("SFR"), sim.model.rivers[0], stages)
+        put_reach_stages(native["gwf"].get_package("SFR"), sim.model.rivers[0], stages)
 
 
 def reach_start(sim: Sim, start) -> dict[str, float]:
@@ -149,8 +150,8 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
     options = start
     sim = assemble(model, options, call, folder, folder.name, heads_only=True)
     write(sim)
-    if bands := lak_sfr.lake_bands(model):
-        for _ in program.library_steps(
+    if bands := lake_bands(model):
+        for _ in run_modflow.library_steps(
             folder,
             sim.native["sim_name"],
             model.column.botm.shape,

@@ -20,7 +20,6 @@ from hydromodpy.model.initial import HeadRule
 from hydromodpy.solvers import read, solve
 from hydromodpy.solvers.modflow6 import flow as mf6
 from hydromodpy.solvers.modflow6 import particles as mf6_prt
-from hydromodpy.solvers.modflow6 import release
 from hydromodpy.store import MemoryStore
 from tests.unit.test_mf6_build import built, drain, fixed_head, small_model, time_axis
 
@@ -280,7 +279,7 @@ def zoned_model():
 def cells_of(zone: str, **extra) -> set[int]:
     options = mf6_prt.Options.model_validate({"release": zone, **extra})
     return set(
-        release.release_cells(
+        mf6_prt.release_cells(
             zoned_model(),
             options.release,
             cells=options.cells,
@@ -325,11 +324,11 @@ def test_the_release_points_sit_at_the_cell_centres_in_the_top_active_layer():
     model = dataclasses.replace(model, column=dataclasses.replace(model.column, idomain=idomain))
     options = mf6_prt.Options.model_validate({"release": "custom", "cells": [0, 5, 19]})
     with pytest.raises(SolverError) as caught:
-        release.release_cells(model, options.release, cells=options.cells)  # cell 5 is inactive
+        mf6_prt.release_cells(model, options.release, cells=options.cells)  # cell 5 is inactive
     assert caught.value.code == "E405"
-    rows = release.packagedata(
+    rows = mf6_prt.release_points(
         model,
-        release.release_cells(model, "domain"),
+        mf6_prt.release_cells(model, "domain"),
         0.5,
     )
     assert len(rows) == 19
@@ -341,12 +340,12 @@ def test_the_release_points_sit_at_the_cell_centres_in_the_top_active_layer():
 
 
 def test_regular_track_times_run_from_zero_to_stop_time():
-    times = release.track_times_s(None, 10.0 * 86400.0, 25.0 * 86400.0)
+    times = mf6_prt.track_times_s(None, 10.0 * 86400.0, 25.0 * 86400.0)
     assert [round(value / 86400.0, 12) for value in times] == [0.0, 10.0, 20.0, 25.0]
     assert [
-        value / 86400.0 for value in release.track_times_s([86400.0, 3.0 * 86400.0], None, None)
+        value / 86400.0 for value in mf6_prt.track_times_s([86400.0, 3.0 * 86400.0], None, None)
     ] == [
         1.0,
         3.0,
     ]
-    assert release.track_times_s(None, None, None) is None
+    assert mf6_prt.track_times_s(None, None, None) is None

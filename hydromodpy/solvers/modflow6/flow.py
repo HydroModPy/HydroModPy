@@ -1,8 +1,9 @@
 """The MODFLOW 6 groundwater flow solver, as `solve` calls it.
 
 `build` turns the Model into the input files (`packages.py`) and computes the start state when
-the run asks for one (`start.py`). `run` plays the program (`program.py`) and averages the flows
-of its steps over each stress period (`results.py`). `read` puts the results in the store.
+the run asks for one (`initial_state.py`). `run` plays the program (`run_modflow.py`) and averages
+the flows of its steps over each stress period (`results.py`). `read` puts the results in the
+store.
 `rerun` plays the same run with a few numbers changed (`rerun.py`), for a calibration.
 
 The equation, the packages and the options are at the head of `packages.py`. What `sim.native`
@@ -22,11 +23,11 @@ from hydromodpy.model.descent import catchment_cells
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, StepView, time_limit, work_folder
 from hydromodpy.solvers.forcing import FORCING_NAMES
-from hydromodpy.solvers.modflow6 import program
 from hydromodpy.solvers.modflow6 import rerun as rerun_file
 from hydromodpy.solvers.modflow6 import results as out
+from hydromodpy.solvers.modflow6 import run_modflow
+from hydromodpy.solvers.modflow6.initial_state import set_start_state
 from hydromodpy.solvers.modflow6.packages import BOUNDARY_PACKAGES, Options, assemble, write
-from hydromodpy.solvers.modflow6.start import set_start_state
 from hydromodpy.store import mask_sentinels
 from hydromodpy.time import lengths
 
@@ -129,12 +130,14 @@ def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None
     if not native["written"]:
         write(sim)
     sim.applied_forcing = None  # the record of an earlier run is not the water of this one
-    session = program.open_forcing(sim, forcing, folder) if forcing is not None else None
+    session = run_modflow.open_forcing(sim, forcing, folder) if forcing is not None else None
     if options.runner == "api":
-        played = program.steps(sim, folder, keep, with_head=on_step is not None, session=session)
+        played = run_modflow.steps(
+            sim, folder, keep, with_head=on_step is not None, session=session
+        )
     else:
         exe = bin_dir() / binary_name("mf6")
-        played = program.binary_steps(
+        played = run_modflow.binary_steps(
             folder,
             native["name"],
             exe,
@@ -156,7 +159,7 @@ def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None
         refuse_a_short_run(sim)
         out.read_heads(sim)
         if options.profile:
-            program.add_profile(sim.call.clock, program.profile_tree(folder / "mfsim.lst"))
+            run_modflow.add_profile(sim.call.clock, run_modflow.profile_tree(folder / "mfsim.lst"))
     finally:
         if session is not None:
             session.close()

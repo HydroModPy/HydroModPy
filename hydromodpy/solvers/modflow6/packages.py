@@ -20,7 +20,9 @@ Each term is a package, a text file of its own. One function writes each, in thi
     RCHA, EVTA      the recharge and the uptake from the water table   write_recharge, write_evaporation
     CHD, DRN        the fixed heads and the drains                     write_fixed_heads, write_drains
     WEL, HFB        the wells and the walls                            write_wells, write_barriers
-    LAK, SFR, MVR   the lakes, the reaches, the water they exchange    `lakes_streams.py`
+    LAK             the lakes                                          write_lakes, in `lakes.py`
+    SFR             the rivers, reach by reach                         write_streams, in `streams.py`
+    MVR             the water moved between drains, lakes and reaches  write_transfers
     OC              what the run saves                                 write_outputs
 
 `assemble` calls them and gives the simulation in memory, `write` puts it in its folder.
@@ -70,8 +72,9 @@ from hydromodpy.platform import WINDOWS_PATH_LIMIT, bin_dir, binary_name
 from hydromodpy.solvers import (
     Sim,
 )
-from hydromodpy.solvers.modflow6 import lakes_streams as lak_sfr
 from hydromodpy.solvers.modflow6 import results as out
+from hydromodpy.solvers.modflow6.lakes import lake_bands, write_lakes
+from hydromodpy.solvers.modflow6.streams import write_streams
 from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import lengths
 
@@ -657,6 +660,45 @@ def write_barriers(gwf, model: Model) -> None:
         flopy.mf6.ModflowGwfhfb(gwf, pname="HFB", maxhfb=len(rows), stress_period_data={0: rows})
 
 
+# --- the water moved from one package to another (MVR) -----------------------------------------
+
+
+TRANSFER_PACKAGE = {"lake": "LAK", "reach": "SFR", "drain": "DRN"}
+"""Kind of a transfer of the Model -> the package that holds it."""
+
+
+def write_transfers(gwf, model: Model) -> None:
+    """MVR: a share of the water that leaves a drain, a lake outlet or a reach goes to another one.
+
+    It comes last, because it names packages that must already exist. The rows of period 0 are
+    `[pname1, id1, pname2, id2, mvrtype, value]`, with ids from 0.
+    """
+    import flopy
+
+    if not model.transfers:
+        return
+    rows = [
+        [
+            TRANSFER_PACKAGE[t.from_kind],
+            int(t.from_id),
+            TRANSFER_PACKAGE[t.to_kind],
+            int(t.to_id),
+            str(t.rule).strip().upper(),
+            float(t.value),
+        ]
+        for t in model.transfers
+    ]
+    packages = sorted({(str(row[0]),) for row in rows} | {(str(row[2]),) for row in rows})
+    flopy.mf6.ModflowGwfmvr(
+        gwf,
+        pname="MVR",
+        maxmvr=len(rows),
+        maxpackages=len(packages),
+        packages=packages,
+        perioddata={0: rows},
+    )
+
+
 # --- the whole simulation ---------------------------------------------------------------------
 
 
@@ -670,7 +712,7 @@ def assemble(
 
     - `name`, `sim_name`: the name of the run, and its form of 16 characters that MODFLOW 6 takes
     - `flopy`, `gwf`, `ic`: the flopy simulation, its flow model and its initial condition
-    - `lak_sfr`: what `lakes_streams.add_packages` noted of the lakes and the reaches
+    - `lakes`, `streams`: what `write_lakes` and `write_streams` noted of the observations, or None
     - `written`: whether the input files are on the disk
     - `cyclic_spinup`: `settled`, `cycles` and `max_head_diff_m`, when a cyclic start ran
     - after `run`, `heads` (T, nlay, n) in m, `times` (T,) in s, `stamps` the (kstp, kper) of each
@@ -688,7 +730,7 @@ def assemble(
             code="E407",
         )
     sim_name = safe_name(name)
-    if options.runner == "subprocess" and lak_sfr.lake_bands(model):
+    if options.runner == "subprocess" and lake_bands(model):
         raise SolverError(
             "exposed_band_runoff sets the lake runoff at each step, which the mf6 program cannot "
             'do; use runner = "api" or set exposed_band_runoff = false',
@@ -734,8 +776,9 @@ def assemble(
             writer(gwf, model, rows)
     write_wells(gwf, model, options, mesh["top"])
     write_barriers(gwf, model)
-    lakes_and_reaches = lak_sfr.add_packages(gwf, model, name, options)
-
+    lakes = write_lakes(gwf, model, name, options)
+    streams = write_streams(gwf, model, name, options)
+    write_transfers(gwf, model)
     write_outputs(gwf, options, name, heads_only)
     native = {
         "name": name,
@@ -743,7 +786,8 @@ def assemble(
         "flopy": sim,
         "gwf": gwf,
         "ic": ic,
-        "lak_sfr": lakes_and_reaches,
+        "lakes": lakes,
+        "streams": streams,
         "written": False,
     }
     return Sim(model, options, call, solver="modflow6", native=native, folder=folder)

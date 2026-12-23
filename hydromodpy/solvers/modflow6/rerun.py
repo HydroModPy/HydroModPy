@@ -20,7 +20,7 @@ from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.initial import HeadRule, PriorState, SteadyStart
 from hydromodpy.solvers import LABEL_FIELDS, Sim, bring, work_folder
 from hydromodpy.solvers.forcing import APPLIED_FORCING
-from hydromodpy.solvers.modflow6 import lakes_streams as lak_sfr
+from hydromodpy.solvers.modflow6.initial_state import steady_start
 from hydromodpy.solvers.modflow6.packages import (
     areal_rates,
     changing_periods,
@@ -30,7 +30,7 @@ from hydromodpy.solvers.modflow6.packages import (
     xt3d_enabled,
 )
 from hydromodpy.solvers.modflow6.results import MEANS_FOLDER
-from hydromodpy.solvers.modflow6.start import steady_start
+from hydromodpy.solvers.modflow6.streams import stores_water
 
 MUTABLE = frozenset({"K", "K33", "K22", "angles", "Sy", "Ss", "boundaries", "recharge"})
 """Model fields `rerun` can rewrite in place. NPF and STO carry the properties, DRN the
@@ -95,7 +95,7 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
             or recharge_form(sim.model.recharge) == recharge_form(model.recharge)
         )
         # the start stages of the reaches come from a steady solve that these fields reach
-        and not (lak_sfr.stores_water(model) and moved & STEADY_START_FIELDS)
+        and not (stores_water(model) and moved & STEADY_START_FIELDS)
     ):
         return None
     # from here the flopy objects of `sim` belong to the rerun, win or fail
@@ -122,7 +122,8 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
             "flopy": flopy_sim,
             "gwf": gwf,
             "ic": ic,
-            "lak_sfr": native["lak_sfr"],
+            "lakes": native["lakes"],
+            "streams": native["streams"],
             "written": True,
         }
         new = Sim(model, options, call, solver="modflow6", native=fresh, folder=folder)

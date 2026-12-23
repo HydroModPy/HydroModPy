@@ -25,7 +25,7 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, execute, forcing, time_limit, work_folder
-from hydromodpy.solvers.modflow6 import packages, program
+from hydromodpy.solvers.modflow6 import packages, run_modflow
 from hydromodpy.solvers.modflow6.rerun import OUTPUTS
 
 TOP_FACE = -1
@@ -108,9 +108,11 @@ def play_both(sim: Sim) -> None:
         return
     session = None
     if flow.applied_forcing is not None:
-        session = program.open_forcing(flow, forcing.replay(flow.applied_forcing), folder)
+        session = run_modflow.open_forcing(flow, forcing.replay(flow.applied_forcing), folder)
     try:
-        for _ in program.steps(flow, folder, keep=frozenset(), with_head=False, session=session):
+        for _ in run_modflow.steps(
+            flow, folder, keep=frozenset(), with_head=False, session=session
+        ):
             pass  # the transport writes its own files
     finally:
         if session is not None:

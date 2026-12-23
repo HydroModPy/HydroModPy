@@ -17,8 +17,8 @@ from hydromodpy.model.wells import Well
 from hydromodpy.runs.zarr_store import FolderStore
 from hydromodpy.solvers import forcing
 from hydromodpy.solvers.modflow6 import flow as mf6
-from hydromodpy.solvers.modflow6 import program
 from hydromodpy.solvers.modflow6 import results as mf6_read
+from hydromodpy.solvers.modflow6 import run_modflow
 from hydromodpy.store import MemoryStore
 from tests.unit.test_mf6_build import SIDE, built, drain, fixed_head, small_model, time_axis
 
@@ -183,7 +183,7 @@ def test_an_input_modflow_refuses_says_why(scratch):
 
 
 def test_a_missing_library_is_refused(scratch, monkeypatch):
-    monkeypatch.setattr(program, "bin_dir", lambda: scratch)
+    monkeypatch.setattr(run_modflow, "bin_dir", lambda: scratch)
     with pytest.raises(SolverError, match="is missing, run") as refusal:
         mf6.run(built(small_model(), scratch))
     assert refusal.value.code == "E403"
@@ -212,7 +212,7 @@ def test_two_runs_in_two_threads_give_what_each_gives_alone(scratch):
 def test_the_profile_of_modflow_goes_to_the_clock(scratch, runner):
     sim = built(small_model(), scratch, profile=True, runner=runner)
     sim = dataclasses.replace(sim, call=dataclasses.replace(sim.call, clock=Clock(on=True)))
-    tree = program.profile_tree(mf6.run(sim).folder / "mfsim.lst")
+    tree = run_modflow.profile_tree(mf6.run(sim).folder / "mfsim.lst")
     paths = [path for path, _, _ in tree]
     assert paths[0] == "Run" and "Run/Initialize" in paths
     assert all(path.rpartition("/")[0] in paths for path in paths[1:])
@@ -221,7 +221,7 @@ def test_the_profile_of_modflow_goes_to_the_clock(scratch, runner):
 
 def test_add_profile_hands_the_tree_to_the_clock():
     clock = Clock()
-    program.add_profile(clock, [("Run", 1.0, 1), ("Run/Solve", 0.5, 4)])
+    run_modflow.add_profile(clock, [("Run", 1.0, 1), ("Run/Solve", 0.5, 4)])
     assert clock.totals["mf6/Run/Solve"][:2] == [4, 0.5]
 
 
@@ -233,9 +233,9 @@ def test_no_process_is_left_when_the_reader_stops_early(scratch, monkeypatch):
         started.append(popen(*args, **kwargs))
         return started[-1]
 
-    monkeypatch.setattr(program.subprocess, "Popen", recorded)
+    monkeypatch.setattr(run_modflow.subprocess, "Popen", recorded)
     sim = built(small_model(time=time_axis((1.0,) * 50)), scratch)
-    steps = program.library_steps(sim.folder, "model", (1, 5), sim.call)
+    steps = run_modflow.library_steps(sim.folder, "model", (1, 5), sim.call)
     next(steps)
     steps.close()
     assert started[0].poll() is not None
@@ -297,7 +297,7 @@ def _recorded_popen(monkeypatch):
         started.append(popen(*args, **kwargs))
         return started[-1]
 
-    monkeypatch.setattr(program.subprocess, "Popen", recorded)
+    monkeypatch.setattr(run_modflow.subprocess, "Popen", recorded)
     return started
 
 
@@ -354,7 +354,7 @@ def test_a_time_limit_with_a_forcing_leaves_no_process(scratch, monkeypatch):
 def test_the_time_of_the_function_is_not_the_time_of_the_solver():
     import time
 
-    limit = program._TimeLimit(0.3, lambda: None)
+    limit = run_modflow._TimeLimit(0.3, lambda: None)
     limit.start()
     limit.pause()
     time.sleep(0.5)  # the function of the user runs
@@ -378,8 +378,8 @@ def test_a_run_replays_its_own_record_and_a_plain_run_forgets_it(scratch):
 def test_no_process_is_left_when_the_reader_stops_early_with_a_forcing(scratch, monkeypatch):
     started = _recorded_popen(monkeypatch)
     sim = built(small_model(time=time_axis((1.0,) * 50)), scratch)
-    session = program.open_forcing(sim, lambda step: None, sim.folder)
-    steps = program.library_steps(sim.folder, "model", (1, 5), sim.call, forcing=session)
+    session = run_modflow.open_forcing(sim, lambda step: None, sim.folder)
+    steps = run_modflow.library_steps(sim.folder, "model", (1, 5), sim.call, forcing=session)
     next(steps)  # one step asked, answered and solved
     steps.close()
     session.close()
@@ -404,7 +404,7 @@ def test_a_mesh_of_one_cell_has_no_face_and_its_run_is_stored(scratch):
 @pytest.mark.parametrize("runner", RUNNERS)
 def test_another_version_of_modflow_is_refused_or_named(scratch, monkeypatch, runner):
     """libmf6 of another version is refused, because its memory may differ; mf6 only warns."""
-    monkeypatch.setattr(program, "MODFLOW_VERSION", "6.0.0")
+    monkeypatch.setattr(run_modflow, "MODFLOW_VERSION", "6.0.0")
     sim = built(small_model(), scratch, runner=runner)
     if runner == "subprocess":
         with pytest.warns(UserWarning, match="is MODFLOW 6 .*, HydroModPy is tried with 6.0.0"):

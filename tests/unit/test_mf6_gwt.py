@@ -16,7 +16,6 @@ import pytest
 from pydantic import ValidationError
 
 from hydromodpy.call import Call
-from hydromodpy.errors import SolverError
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.solvers import TRANSPORTS, Sim, check, transport
@@ -24,8 +23,8 @@ from hydromodpy.solvers.modflow6 import flow as mf6
 from hydromodpy.solvers.modflow6 import solute as mf6_gwt
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import TimeAxis
+from tests.small_lakes_and_streams import sfr_model, spilling_lake_model
 from tests.unit.test_mf6_build import SIDE, built, drain, fixed_head, small_model, time_axis
-from tests.unit.test_mf6_lak_sfr import sfr_model, spilling_lake_model
 
 START = np.datetime64("2003-01-01T00:00:00", "s")
 DAY = 86400.0
