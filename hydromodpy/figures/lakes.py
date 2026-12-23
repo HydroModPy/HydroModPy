@@ -13,7 +13,7 @@ and the crest of the first outlet of the lake is drawn when the configuration of
 closure.
 
 The signs are the ones the solver writes in the table `timeseries` at the station `lake:<id>`
-(`LEAVES_THE_LAKE` in `solvers/_mf6_read.py`): `rainfall`, `runoff`, `inflow`, `outlet_inflow`,
+(`LEAVES_THE_LAKE` in `solvers/modflow6/results.py`): `rainfall`, `runoff`, `inflow`, `outlet_inflow`,
 `from_mover`, `aquifer_to_lake`, `evaporation` and `withdrawal` are positive when water enters the
 lake, `outlet_outflow` and `to_mover` are positive when water leaves it, and `lake_storage` is
 negative while the lake fills. The budget of the lake over one period is

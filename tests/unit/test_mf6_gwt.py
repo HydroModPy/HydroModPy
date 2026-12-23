@@ -19,7 +19,9 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.recharge import Evaporation
-from hydromodpy.solvers import TRANSPORTS, Sim, check, mf6, mf6_gwt, transport
+from hydromodpy.solvers import TRANSPORTS, Sim, check, transport
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import solute as mf6_gwt
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import TimeAxis
 from tests.unit.test_mf6_build import SIDE, built, drain, fixed_head, small_model, time_axis

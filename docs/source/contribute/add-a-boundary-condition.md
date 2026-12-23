@@ -2,7 +2,7 @@
 
 A boundary of the Model is a small frozen dataclass of cells and values, held in
 `model.boundaries`. A solver reads the classes it knows. For MODFLOW 6, the dict
-`BOUNDARY_PACKAGES` of `hydromodpy/solvers/mf6.py` gives the writer of each class.
+`BOUNDARY_PACKAGES` of `hydromodpy/solvers/modflow6/packages.py` gives the writer of each class.
 
 ## Try it from a script
 
@@ -16,7 +16,7 @@ import dataclasses
 import numpy as np
 
 import hydromodpy as hmp
-from hydromodpy.solvers import mf6
+from hydromodpy.solvers.modflow6 import packages
 
 
 @dataclasses.dataclass(frozen=True)
@@ -36,7 +36,7 @@ def write_general_heads(gwf, model, rows) -> None:
     flopy.mf6.ModflowGwfghb(gwf, stress_period_data=data)
 
 
-mf6.BOUNDARY_PACKAGES[GeneralHead] = write_general_heads  # one line in mf6.py for good
+packages.BOUNDARY_PACKAGES[GeneralHead] = write_general_heads  # one line in packages.py for good
 
 project = hmp.config.from_dict(
     {
@@ -66,7 +66,7 @@ in the run folder.
 ## Make it part of the library
 
 1. Put the class in `hydromodpy/model/boundaries.py`, beside `FixedHead` and `Drain`.
-2. Put the writer in `solvers/mf6.py` and add its line to `BOUNDARY_PACKAGES`.
+2. Put the writer in `solvers/modflow6/packages.py` and add its line to `BOUNDARY_PACKAGES`.
 3. So that a project file can write it, give it an options class in `model/boundaries.py` and
    make `build_boundaries` turn it into rows.
 

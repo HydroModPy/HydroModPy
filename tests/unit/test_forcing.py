@@ -20,8 +20,10 @@ from hydromodpy.model.lake_bed import LakeBed
 from hydromodpy.model.lakes import Lake, lake_connections
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import forcing, mf6
+from hydromodpy.solvers import forcing
 from hydromodpy.solvers.forcing import StepStart
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import program
 from tests.unit.test_mf6_build import built, small_model, time_axis
 
 CELLS = [3, 4, 5]
@@ -124,7 +126,7 @@ def session_of(
 ) -> forcing.Forcing:
     """The `Forcing` of a built simulation, without running it."""
     sim = built(model, scratch, **runtime)
-    return forcing.begin(sim, function, sim.folder)
+    return program.open_forcing(sim, function, sim.folder)
 
 
 def ask_of(session: forcing.Forcing, model: Model, returned=None, period: int = 0):

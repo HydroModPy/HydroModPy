@@ -25,7 +25,7 @@ Sy = 1e-10, which plays no part.
 
 Both cases are played on a telescoping quad grid (modflow6) and on geometrically graded
 radial triangle and Voronoi discs (modflow6_irregular_tri, modflow6_voronoi). MODFLOW-NWT
-is omitted because hydromodpy/solvers/nwt.py assumes uniform column widths and clamps all
+is omitted because hydromodpy/solvers/modflow_nwt/flow.py assumes uniform column widths and clamps all
 layers of a static FixedHead cell.
 Reference: Theis (1935), Trans. AGU, 16(2), 519-524; Hantush and Jacob (1955), Trans.
 AGU, 36(1), 95-100.

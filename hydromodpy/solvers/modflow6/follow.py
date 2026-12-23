@@ -25,7 +25,8 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, execute, forcing, time_limit, work_folder
-from hydromodpy.solvers import mf6 as flow_solver
+from hydromodpy.solvers.modflow6 import packages, program
+from hydromodpy.solvers.modflow6.rerun import OUTPUTS
 
 TOP_FACE = -1
 """IFLOWFACE of the top face of a cell (MODFLOW 6 input guide, PRT)."""
@@ -47,13 +48,13 @@ def followed(flow: Sim, call: Call, tag: str) -> Iterator[tuple[object, dict]]:
             code="E406",
         )
     with work_folder(call, f"{flow.native['name']}_{tag}") as folder:
-        shutil.copytree(flow.folder, folder, ignore=flow_solver.OUTPUTS, dirs_exist_ok=True)
-        with flow_solver.STRUCTURE_LOCK:
+        shutil.copytree(flow.folder, folder, ignore=OUTPUTS, dirs_exist_ok=True)
+        with packages.STRUCTURE_LOCK:
             simulation = flopy.mf6.MFSimulation.load(
                 sim_ws=str(folder), verbosity_level=0, load_only=["disv"]
             )
-        flow_solver.write_all_digits(simulation)
-        yield simulation, flow_solver.disv_arguments(flow.model)
+        packages.write_all_digits(simulation)
+        yield simulation, packages.disv_arguments(flow.model)
 
 
 def cross_the_top_face(folder: Path) -> None:
@@ -87,7 +88,7 @@ def cross_the_top_face(folder: Path) -> None:
 
 def write_beside(simulation, model, solution, exchange) -> None:
     """Write the files of a transport beside those of its flow, and name them in `mfsim.nam`."""
-    flow_solver.refuse_long_paths(simulation)
+    packages.refuse_long_paths(simulation)
     for part in (model, solution, exchange, simulation.name_file):
         part.write()
 
@@ -107,11 +108,9 @@ def play_both(sim: Sim) -> None:
         return
     session = None
     if flow.applied_forcing is not None:
-        session = forcing.begin(flow, forcing.replay(flow.applied_forcing), folder)
+        session = program.open_forcing(flow, forcing.replay(flow.applied_forcing), folder)
     try:
-        for _ in flow_solver.steps(
-            flow, folder, keep=frozenset(), with_head=False, session=session
-        ):
+        for _ in program.steps(flow, folder, keep=frozenset(), with_head=False, session=session):
             pass  # the transport writes its own files
     finally:
         if session is not None:

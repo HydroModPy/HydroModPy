@@ -19,7 +19,7 @@ hydromodpy/
   mesh/         mesh engines that return a Grid
   data/         data sources, one function per source
   model/        Model (frozen, read-only arrays, SI units) and its options
-  solvers/      the contract, solve, and one module per solver
+  solvers/      the contract, solve, and one folder per family of solvers
   runs/         the run folder: record, Zarr fields, Parquet tables, DuckDB index
   calibration/  figures/
   config/       load, schema and checks of a project file

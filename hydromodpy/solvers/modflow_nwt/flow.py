@@ -49,10 +49,10 @@ from hydromodpy.solvers import (
     Sim,
     StepView,
     execute,
+    modflow_files,
     time_limit,
     work_folder,
 )
-from hydromodpy.solvers import _mf6_read as mf6_read
 from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s, lengths
 
@@ -97,6 +97,45 @@ NOT_A_FLUX_RECORDS = frozenset(
     )
 )
 """Budget records that are intercell flows or diagnostics, not a volumetric stress flux."""
+
+# --- the options ------------------------------------------------------------------------------
+
+
+class Options(OptionsBase):
+    """[solver] with name = "modflow_nwt": MODFLOW-NWT on a regular grid, flat.
+
+    The words are the ones of the MODFLOW-NWT input files, lower case, one per package where
+    two packages share no word: the NWT package (`headtol`, `fluxtol`, `complexity` for its
+    OPTIONS keyword, ...), BAS6 (`hnoflo`), UPW (`hdry`, `iphdry`), EVT (`nevtop`, `ievt`), OC
+    (`compact`) and the LMT link file MT3D-USGS reads (`link`).
+    """
+
+    name: Literal["modflow_nwt"] = "modflow_nwt"
+    version: str = Field("mfnwt", description="Program version flopy writes.")
+    headtol: float = Field(1e-4, gt=0, description="NWT head closure of the outer loop, m.")
+    fluxtol: float = Field(FLUXTOL_M3_S, gt=0, description="NWT flux closure, m3/s.")
+    maxiterout: int = Field(5000, gt=0, description="NWT outer iterations.")
+    thickfact: float = Field(1e-5, ge=0, lt=0.5, description="NWT thickness factor for a dry cell.")
+    linmeth: Literal[1, 2] = Field(2, description="NWT linear method: 1 GMRES, 2 chi-MD.")
+    ibotav: Literal[0, 1] = Field(1, description="NWT averages the bottom of a cell.")
+    complexity: Literal["simple", "moderate", "complex"] = Field(
+        "moderate", description="NWT OPTIONS keyword: SIMPLE, MODERATE or COMPLEX."
+    )
+    continue_run: bool = Field(False, description="NWT CONTINUE: start from the last heads.")
+    backflag: int = Field(0, description="NWT BACKFLAG.")
+    stoptol: float = Field(1e-10, description="NWT stop tolerance of the nonlinear loop.")
+    hnoflo: float = Field(-9999.0, description="BAS6 head of an inactive cell, m.")
+    iphdry: Literal[0, 1] = Field(1, description="UPW writes HDRY in a dry cell.")
+    hdry: float = Field(-100.0, description="UPW head of a dry cell, m.")
+    nevtop: int = Field(3, description="EVT reads the surface from the layer tops.")
+    ievt: int = Field(1, description="EVT extinction depth in the top layer.")
+    compact: bool = Field(True, description="OC writes its budget in the compact form.")
+    link: str | None = Field(
+        None, description='Path of the LMT link file to write for MT3D-USGS, e.g. "mt3d_link.ftl".'
+    )
+    time_limit: Duration | None = Field(
+        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    )
 
 
 def safe_name(name: str) -> str:
@@ -425,7 +464,7 @@ def saved_heads(sim: Sim) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]
     which are no water level.
     """
     file = sim.folder / f"{sim.native['sim_name']}.hds"
-    heads, times, stamps = mf6_read.heads(file, *sim.model.column.botm.shape)
+    heads, times, stamps = modflow_files.saved_heads(file, *sim.model.column.botm.shape)
     for mark in (sim.options.hdry, sim.options.hnoflo):
         heads[np.isclose(heads, mark, atol=1.0)] = np.nan
     return heads, times, stamps
@@ -547,7 +586,7 @@ def budget(cbc: Path, stamps: list, nlay: int, n: int) -> tuple[dict[str, np.nda
     terms: dict[str, np.ndarray] = {}
     order = []
     for text in texts:
-        term = mf6_read.component(text)
+        term = modflow_files.component(text)
         stack = np.full((len(groups), nlay, n), np.nan)
         for g, steps in enumerate(groups):
             found: list[tuple[float, np.ndarray]] = []
@@ -684,7 +723,7 @@ def read(sim: Sim, store, keep=None) -> None:
     lst = folder / f"{name}.list"
     if lst.is_file():
         store.write_table("mass_balance", listing_balance(lst, stamps))
-        found = mf6_read.listing_discrepancies(lst)
+        found = modflow_files.listing_discrepancies(lst)
         if found:
             checks = pd.DataFrame(
                 {
@@ -808,40 +847,3 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
             return None
         cell = col
     return max(int(layers[cell]), 0)
-
-
-class Options(OptionsBase):
-    """[solver] with name = "modflow_nwt": MODFLOW-NWT on a regular grid, flat.
-
-    The words are the ones of the MODFLOW-NWT input files, lower case, one per package where
-    two packages share no word: the NWT package (`headtol`, `fluxtol`, `complexity` for its
-    OPTIONS keyword, ...), BAS6 (`hnoflo`), UPW (`hdry`, `iphdry`), EVT (`nevtop`, `ievt`), OC
-    (`compact`) and the LMT link file MT3D-USGS reads (`link`).
-    """
-
-    name: Literal["modflow_nwt"] = "modflow_nwt"
-    version: str = Field("mfnwt", description="Program version flopy writes.")
-    headtol: float = Field(1e-4, gt=0, description="NWT head closure of the outer loop, m.")
-    fluxtol: float = Field(FLUXTOL_M3_S, gt=0, description="NWT flux closure, m3/s.")
-    maxiterout: int = Field(5000, gt=0, description="NWT outer iterations.")
-    thickfact: float = Field(1e-5, ge=0, lt=0.5, description="NWT thickness factor for a dry cell.")
-    linmeth: Literal[1, 2] = Field(2, description="NWT linear method: 1 GMRES, 2 chi-MD.")
-    ibotav: Literal[0, 1] = Field(1, description="NWT averages the bottom of a cell.")
-    complexity: Literal["simple", "moderate", "complex"] = Field(
-        "moderate", description="NWT OPTIONS keyword: SIMPLE, MODERATE or COMPLEX."
-    )
-    continue_run: bool = Field(False, description="NWT CONTINUE: start from the last heads.")
-    backflag: int = Field(0, description="NWT BACKFLAG.")
-    stoptol: float = Field(1e-10, description="NWT stop tolerance of the nonlinear loop.")
-    hnoflo: float = Field(-9999.0, description="BAS6 head of an inactive cell, m.")
-    iphdry: Literal[0, 1] = Field(1, description="UPW writes HDRY in a dry cell.")
-    hdry: float = Field(-100.0, description="UPW head of a dry cell, m.")
-    nevtop: int = Field(3, description="EVT reads the surface from the layer tops.")
-    ievt: int = Field(1, description="EVT extinction depth in the top layer.")
-    compact: bool = Field(True, description="OC writes its budget in the compact form.")
-    link: str | None = Field(
-        None, description='Path of the LMT link file to write for MT3D-USGS, e.g. "mt3d_link.ftl".'
-    )
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
-    )

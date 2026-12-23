@@ -25,7 +25,9 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.pipeline.run import run
 from hydromodpy.runs.run import Run
-from hydromodpy.solvers import modpath, nwt, read, solve
+from hydromodpy.solvers import read, solve
+from hydromodpy.solvers.modflow_nwt import flow as nwt
+from hydromodpy.solvers.modflow_nwt import particles as modpath
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import TimeAxis
 from tests.unit.test_mf6_build import small_model, time_axis

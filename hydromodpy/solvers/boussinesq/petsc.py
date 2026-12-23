@@ -1,4 +1,4 @@
-"""PETSc engines of the Boussinesq balance F(h) of `_boussinesq_jacobian`, four surface closures.
+"""PETSc engines of the Boussinesq balance F(h) of `balance.py`, four surface closures.
 
 The closures differ in how the ground stops the water table:
 
@@ -24,7 +24,7 @@ import threading
 import numpy as np
 
 from hydromodpy.errors import SolverError
-from hydromodpy.solvers._boussinesq_jacobian import (
+from hydromodpy.solvers.boussinesq.balance import (
     Assembly,
     Mesh,
     SolveResult,

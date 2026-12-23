@@ -9,8 +9,10 @@ import pytest
 
 from hydromodpy.errors import SolverError
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import Request, _mf6_read, mf6
-from hydromodpy.solvers._mf6_read import mean_of
+from hydromodpy.solvers import Request
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import results as mf6_read
+from hydromodpy.solvers.modflow6.results import mean_of
 from hydromodpy.store import MemoryStore
 from tests.unit.test_mf6_build import SIDE, built, drain, fixed_head, small_model, time_axis
 
@@ -145,7 +147,7 @@ def test_a_field_written_by_blocks_is_the_whole_field(scratch, monkeypatch):
     whole, blocks = MemoryStore(precision="exact"), MemoryStore(precision="exact")
     mf6.read(sim, whole)
     two_periods = 2 * 8 * 2 * 18  # bytes of a flow on 2 layers of 18 cells
-    monkeypatch.setattr(_mf6_read, "BLOCK_BYTES", two_periods)
+    monkeypatch.setattr(mf6_read, "BLOCK_BYTES", two_periods)
     mf6.read(sim, blocks)
     assert whole.fields["budget_drain"].any()
     for name, values in whole.fields.items():
@@ -158,12 +160,12 @@ def test_a_dry_well_pumps_less_than_it_asks_for(scratch):
         time=time_axis((5.0, 5.0), nstp=5), wells=(Well("w", 0, 2, np.full(2, asked)),)
     )
     sim = mf6.run(built(model, scratch))
-    percent = _mf6_read.wells_pumped_percent(sim)
+    percent = mf6_read.wells_pumped_percent(sim)
     assert 0.0 < percent < 100.0
     assert percent == pytest.approx(100.0 * mean_of(sim, "budget_well")[:, 0, 2].mean() / asked)
     model = dataclasses.replace(model, wells=(Well("w", 0, 2, np.full(2, -1e-6)),))
     gentle = mf6.run(built(model, scratch))
-    assert _mf6_read.wells_pumped_percent(gentle) == pytest.approx(100.0)
+    assert mf6_read.wells_pumped_percent(gentle) == pytest.approx(100.0)
 
 
 def test_the_observations_are_the_results_of_the_run(scratch):
@@ -201,16 +203,16 @@ def test_a_point_is_in_its_cell_or_in_the_near_one_when_it_is_just_out(scratch):
 
 def test_a_face_is_listed_once_from_the_smaller_cell():
     pointer, neighbours = np.array([0, 2, 5, 7]), np.array([0, 1, 1, 0, 2, 2, 1])
-    cells, slots = _mf6_read.connection_pairs(pointer, neighbours)
+    cells, slots = mf6_read.connection_pairs(pointer, neighbours)
     assert cells.tolist() == [[0, 1], [1, 2]]
     assert slots.tolist() == [3, 6]
 
 
 def test_the_steps_are_averaged_up_to_each_saved_time():
     ends, values = np.array([1.0, 3.0, 4.0, 6.0]), np.array([[1.0], [4.0], [2.0], [5.0]])
-    at_end, mean = _mf6_read.on_saved_times(ends, values, np.array([3.0, 6.0]))
+    at_end, mean = mf6_read.on_saved_times(ends, values, np.array([3.0, 6.0]))
     assert at_end.ravel().tolist() == [4.0, 5.0]
     np.testing.assert_allclose(mean.ravel(), [(1.0 + 2 * 4.0) / 3, (2.0 + 2 * 5.0) / 3])
     with pytest.raises(SolverError) as refusal:
-        _mf6_read.on_saved_times(ends, values, np.array([3.0, 9.0]))
+        mf6_read.on_saved_times(ends, values, np.array([3.0, 9.0]))
     assert refusal.value.code == "E406"

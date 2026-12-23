@@ -49,7 +49,8 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.options import Options as OptionsBase
-from hydromodpy.solvers import Sim, _mf6_follow, _release, mf6, transport
+from hydromodpy.solvers import Sim, transport
+from hydromodpy.solvers.modflow6 import follow, packages, release
 from hydromodpy.solvers.transport import Duration
 
 KIND = "transport"
@@ -146,7 +147,7 @@ class Options(OptionsBase):
 
 def _release_cells(model: Model, options: Options) -> np.ndarray:
     """The release cells the section asks for."""
-    return _release.release_cells(
+    return release.release_cells(
         model,
         options.release,
         cells=options.cells,
@@ -164,7 +165,7 @@ def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:
     """Refuse, before the flow is solved, a porosity, a zone or a release time PRT cannot take."""
     transport.require_porosity(options.porosity, model, label)
     _release_cells(model, options)
-    _release.release_times_s(model, options.release_times)
+    release.release_times_s(model, options.release_times)
 
 
 def build(model: Model, options: Options, call: Call, upstream=(), label: str | None = None) -> Sim:
@@ -176,11 +177,11 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     an EMS solution and the GWF6-PRT6 exchange.
     """
     (flow,) = upstream
-    with _mf6_follow.followed(flow, call, PRT_TAG) as (simulation, disv):
+    with follow.followed(flow, call, PRT_TAG) as (simulation, disv):
         import flopy
 
         name = f"{flow.native['name']}_{PRT_TAG}"
-        safe = mf6.safe_name(name)
+        safe = packages.safe_name(name)
         prt = flopy.mf6.ModflowPrt(simulation, modelname=safe, save_flows=True)
         flopy.mf6.ModflowPrtdisv(prt, **disv)
         flopy.mf6.ModflowPrtmip(
@@ -189,8 +190,8 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
         ems = flopy.mf6.ModflowEms(simulation, filename=f"{safe}.ems")
         simulation.register_solution_package(ems, [prt.name])
         cells = _release_cells(model, options)
-        packagedata = _release.packagedata(model, cells, options.local_z)
-        releasetimes = _release.release_times_s(model, options.release_times)
+        packagedata = release.packagedata(model, cells, options.local_z)
+        releasetimes = release.release_times_s(model, options.release_times)
         flopy.mf6.ModflowPrtprp(
             prt,
             boundnames=True,
@@ -206,7 +207,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
             releasetimes=[(time,) for time in releasetimes],
             pname="PRP",
         )
-        track_times = _release.track_times_s(
+        track_times = release.track_times_s(
             options.track_times, options.track_time_step, options.stop_time
         )
         flopy.mf6.ModflowPrtoc(
@@ -230,9 +231,9 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
             exgmnameb=prt.name,
             filename=f"{safe}.gwfprt",
         )
-        _mf6_follow.write_beside(simulation, prt, ems, exchange)
+        follow.write_beside(simulation, prt, ems, exchange)
         folder = Path(str(simulation.simulation_data.mfpath.get_sim_path()))
-        _mf6_follow.cross_the_top_face(folder)
+        follow.cross_the_top_face(folder)
         native = {
             "name": name,
             "flow": flow,
@@ -245,7 +246,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
 
 def run(sim: Sim, on_step=None) -> Sim:
     """Solve the flow again with the PRT model in it, in the folder of the transport."""
-    _mf6_follow.play_both(sim)
+    follow.play_both(sim)
     return sim
 
 

@@ -22,7 +22,9 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import Sim, mf6
+from hydromodpy.solvers import Sim
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import packages
 from hydromodpy.time import TimeAxis
 
 START = np.datetime64("2003-01-01T00:00:00", "s")
@@ -93,10 +95,10 @@ def built(model: Model, scratch: Path, **runtime) -> Sim:
 
 
 def test_a_long_name_is_cut_to_16_characters_with_a_stable_hash():
-    assert mf6.safe_name("Demo mf6") == "demo_mf6"
+    assert packages.safe_name("Demo mf6") == "demo_mf6"
     long = "a_very_long_model_name_for_modflow"
-    assert len(mf6.safe_name(long)) == 16
-    assert mf6.safe_name(long) == mf6.safe_name(long) != mf6.safe_name(long + "_2")
+    assert len(packages.safe_name(long)) == 16
+    assert packages.safe_name(long) == packages.safe_name(long) != packages.safe_name(long + "_2")
 
 
 def test_the_files_hold_every_digit_of_a_vertex_in_lambert_93(scratch):
@@ -121,7 +123,7 @@ def test_wells_walls_and_evaporation_are_read_back_as_the_model_gives_them(scrat
     gwf = flopy.mf6.MFSimulation.load(sim_ws=str(sim.folder), verbosity_level=0).get_model()
     wel = gwf.get_package("wel")
     assert [(r["cellid"], r["q"]) for r in wel.stress_period_data.get_data(0)] == [((0, 4), -1e-4)]
-    assert wel.auto_flow_reduce.get_data() == pytest.approx(mf6.WELL_FLOW_REDUCE)
+    assert wel.auto_flow_reduce.get_data() == pytest.approx(packages.WELL_FLOW_REDUCE)
     hfb = gwf.get_package("hfb").stress_period_data.get_data(0)
     assert [(r["cellid1"], r["cellid2"], r["hydchr"]) for r in hfb] == [((0, 0), (0, 1), 1e-9)]
     evta = gwf.get_package("evta")
@@ -156,25 +158,29 @@ def test_a_drain_sits_in_the_first_layer_that_has_a_thickness(scratch):
 
 def test_a_period_is_written_only_when_its_values_change():
     rates = np.array([[1.0, 1.0], [1.0, 1.0], [1.0, 2.0], [1.0, 2.0], [0.0, 0.0]])
-    assert mf6.changing_periods(rates) == [0, 2, 4]
-    written = mf6.areal_rates(rates)
+    assert packages.changing_periods(rates) == [0, 2, 4]
+    written = packages.areal_rates(rates)
     assert (written[0], written[4]) == (1.0, 0.0)
     assert written[2].tolist() == [1.0, 2.0]
 
 
 def test_the_raised_top_gives_one_thickness_and_the_well_keeps_its_threshold():
     ground, bottom = np.array([10.0, 12.0, 9.0]), np.array([5.0, 2.0, 5.0])
-    top = mf6.computational_top(ground, bottom, raised=np.array([True, True, False]))
+    top = packages.computational_top(ground, bottom, raised=np.array([True, True, False]))
     assert (top - bottom).tolist() == [10.0, 10.0, 4.0]  # the last cell is not raised
     well = Well("w", 0, 0, np.array([-1.0]))
-    fraction = mf6.well_flow_reduce_fraction([well], ground, top, bottom)
+    fraction = packages.well_flow_reduce_fraction([well], ground, top, bottom)
     # the pumping is reduced under a tenth of the 5 m of rock, whatever the raised top
     assert fraction * (top[0] - bottom[0]) == pytest.approx(0.1 * 5.0)
 
 
 def test_the_recharge_skips_a_layer_without_thickness():
-    assert mf6.recharged_layer(np.array([[1, 0], [1, 1]])) is None
-    assert mf6.recharged_layer(np.array([[1, -1, -1], [1, 1, -1], [1, 1, 1]])).tolist() == [0, 1, 2]
+    assert packages.recharged_layer(np.array([[1, 0], [1, 1]])) is None
+    assert packages.recharged_layer(np.array([[1, -1, -1], [1, 1, -1], [1, 1, 1]])).tolist() == [
+        0,
+        1,
+        2,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -189,8 +195,8 @@ def test_the_recharge_skips_a_layer_without_thickness():
 )
 def test_xt3d_is_on_when_the_tensor_is_not_along_the_faces(changes, expected):
     model = small_model(**changes)
-    assert mf6.xt3d_enabled(model, mf6.Options()) is expected
-    assert mf6.xt3d_enabled(model, mf6.Options(xt3d=not expected)) is not expected
+    assert packages.xt3d_enabled(model, mf6.Options()) is expected
+    assert packages.xt3d_enabled(model, mf6.Options(xt3d=not expected)) is not expected
 
 
 @pytest.mark.parametrize(("tilt_deg", "expected"), [(0.0, False), (20.0, False), (45.0, True)])
@@ -200,7 +206,7 @@ def test_xt3d_is_on_when_the_faces_are_crossed_far_from_the_right_angle(tilt_deg
     leaning = square.vertices + np.outer(square.vertices[:, 1], [np.tan(np.radians(tilt_deg)), 0.0])
     centres = np.array([leaning[cell].mean(axis=0) for cell in square.cells])
     grid = Grid(vertices=leaning, cells=square.cells, centres=centres, engine="msh")
-    assert mf6.xt3d_enabled(dataclasses.replace(model, grid=grid), mf6.Options()) is expected
+    assert packages.xt3d_enabled(dataclasses.replace(model, grid=grid), mf6.Options()) is expected
 
 
 def test_switching_xt3d_off_on_a_tilted_tensor_warns(scratch):
@@ -211,20 +217,20 @@ def test_switching_xt3d_off_on_a_tilted_tensor_warns(scratch):
 
 def test_the_simple_preset_is_raised_for_the_matrices_it_cannot_solve():
     simple = {"complexity": "simple"}
-    assert mf6.ims_complexity(mf6.Options(**simple), xt3d=True) == "COMPLEX"
-    assert mf6.ims_complexity(mf6.Options(**simple), xt3d=False) == "MODERATE"
-    assert mf6.ims_complexity(mf6.Options(**simple, newton=False), xt3d=False) == "SIMPLE"
+    assert packages.ims_complexity(mf6.Options(**simple), xt3d=True) == "COMPLEX"
+    assert packages.ims_complexity(mf6.Options(**simple), xt3d=False) == "MODERATE"
+    assert packages.ims_complexity(mf6.Options(**simple, newton=False), xt3d=False) == "SIMPLE"
 
 
 def test_the_adaptive_step_starts_at_the_step_of_each_transient_period():
-    rows = mf6.ats_perioddata([10.0, 600.0], [1, 3], [True, False], dtmin_s=60.0)
-    assert rows == [(1, 200.0, 60.0, 200.0, mf6.ATS_GROWTH, mf6.ATS_CUT)]
+    rows = packages.ats_perioddata([10.0, 600.0], [1, 3], [True, False], dtmin_s=60.0)
+    assert rows == [(1, 200.0, 60.0, 200.0, packages.ATS_GROWTH, packages.ATS_CUT)]
 
 
 def test_a_cell_is_written_clockwise():
     square = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
-    assert mf6.oriented(np.array([0, 1, 2, 3, -1]), square) == [0, 3, 2, 1]
-    assert mf6.oriented(np.array([0, 3, 2, 1]), square) == [0, 3, 2, 1]
+    assert packages.oriented(np.array([0, 1, 2, 3, -1]), square) == [0, 3, 2, 1]
+    assert packages.oriented(np.array([0, 3, 2, 1]), square) == [0, 3, 2, 1]
 
 
 def test_rewetting_is_written_without_newton_and_refused_with_it(scratch):
@@ -251,10 +257,10 @@ def test_a_mesh_of_one_catchment_cell_is_refused_before_writing(scratch):
 def test_a_path_too_long_for_windows_is_refused(scratch):
     short = built(small_model(), scratch).native["flopy"]
     long = built(small_model(), scratch.joinpath(*["d" * 60] * 4)).native["flopy"]
-    mf6.refuse_long_paths(short, windows=True)
-    mf6.refuse_long_paths(long, windows=False)
+    packages.refuse_long_paths(short, windows=True)
+    packages.refuse_long_paths(long, windows=False)
     with pytest.raises(SolverError, match="shorter folder") as refusal:
-        mf6.refuse_long_paths(long, windows=True)
+        packages.refuse_long_paths(long, windows=True)
     assert refusal.value.code == "E406"
 
 

@@ -26,7 +26,10 @@ from hydromodpy.errors import SolverError
 from hydromodpy.fields import DIMENSIONS, FIELDS, solute_slug
 from hydromodpy.model import Model
 from hydromodpy.pipeline.run import run
-from hydromodpy.solvers import TRANSPORTS, check, mf6, mt3dms, nwt, read, solve
+from hydromodpy.solvers import TRANSPORTS, check, read, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow_nwt import flow as nwt
+from hydromodpy.solvers.modflow_nwt import solute as mt3dms
 from hydromodpy.store import MemoryStore
 from tests.refusals.test_transports import small_model
 from tests.small_project import small

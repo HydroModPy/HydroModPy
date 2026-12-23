@@ -66,8 +66,9 @@ import numpy as np
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
-from hydromodpy.solvers import Sim, _mf6_follow, mf6, transport
-from hydromodpy.solvers import _mf6_read as out
+from hydromodpy.solvers import Sim, transport
+from hydromodpy.solvers.modflow6 import follow, packages
+from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.transport import SoluteOptions, decay_per_s
 from hydromodpy.store import mask_sentinels
 
@@ -194,17 +195,17 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     porosity = transport.porosity_of(options.porosity, model, solute)
     recharge_sconc = transport.recharge_concentration(options, model)
     flow_options = flow.options
-    with _mf6_follow.followed(flow, call, "gwt") as (simulation, disv):
+    with follow.followed(flow, call, "gwt") as (simulation, disv):
         import flopy
 
         gwf_name = simulation.model_names[0]
         # the files of the transport carry the name of the run plus the suffix, the model
         # itself takes the 16 characters MODFLOW 6 accepts
         files = f"{flow.native['name']}{SUFFIX}"
-        mt_name = mf6.safe_name(files)
+        mt_name = packages.safe_name(files)
         gwt = flopy.mf6.ModflowGwt(simulation, modelname=mt_name, save_flows=True)
         dvclose = concentration_closure(options, recharge_sconc)
-        solve = {**mf6.ims_options(flow_options), "outer_maximum": flow_options.outer_maximum}
+        solve = {**packages.ims_options(flow_options), "outer_maximum": flow_options.outer_maximum}
         solve["linear_acceleration"] = "BICGSTAB"  # CG diverges on the matrix of the advection
         if options.react_order == 0:
             solve |= ZERO_ORDER_DAMPING
@@ -267,7 +268,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
             exgmnameb=mt_name,
             filename=f"{files}.gwfgwt",
         )
-        _mf6_follow.write_beside(simulation, gwt, ims, exchange)
+        follow.write_beside(simulation, gwt, ims, exchange)
         native = {
             "name": flow.native["name"],
             "sim_name": mt_name,
@@ -288,7 +289,7 @@ def run(sim: Sim, on_step=None) -> Sim:
     `on_step` is not replayed here: the flow this transport follows already showed every
     step, and the solve is the same one again.
     """
-    _mf6_follow.play_both(sim)
+    follow.play_both(sim)
     return sim
 
 

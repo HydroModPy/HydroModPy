@@ -23,8 +23,10 @@ from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.initial import CyclicStart, SteadyStart
 from hydromodpy.model.wells import Well
 from hydromodpy.pipeline.prepare import prepare, solver_of
-from hydromodpy.solvers import LABEL_FIELDS, mf6, solve
-from hydromodpy.solvers import _mf6_read as out
+from hydromodpy.solvers import LABEL_FIELDS, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import rerun
+from hydromodpy.solvers.modflow6 import results as out
 from tests.scenarios.test_mf6_packages import built
 from tests.small_project import small
 
@@ -161,7 +163,7 @@ def test_a_rerun_of_one_change_gives_a_new_build_bit_for_bit(
     npf = again.native["gwf"].get_package("NPF").filename
     disv = again.native["gwf"].get_package("DISV").filename
     moved = changed(old.model, other) - LABEL_FIELDS
-    for pname in mf6.changed_packages(other, moved):  # each rewritten input broke its link
+    for pname in rerun.changed_packages(other, moved):  # each rewritten input broke its link
         name = again.native["gwf"].get_package(pname).filename
         assert not (again.folder / name).samefile(old.folder / name)
     assert npf  # the package names above resolve

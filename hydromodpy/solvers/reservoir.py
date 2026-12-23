@@ -54,6 +54,18 @@ BINARIES = ()
 STATION = "catchment"
 """Station of the simulated series."""
 
+# --- the options ------------------------------------------------------------------------------
+
+
+class Options(OptionsBase):
+    """[solver] with name = "linear_reservoir": the time constant of the recession."""
+
+    name: Literal["linear_reservoir"] = "linear_reservoir"
+    time_constant: Duration = Field(description='Recession time constant, e.g. "30 days".')
+    time_limit: Duration | None = Field(
+        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    )
+
 
 def advance(depth: float, rate: float, dt: float, tau: float) -> float:
     """Depth (m) after `dt` seconds at a constant recharge `rate` (m/s)."""
@@ -323,13 +335,3 @@ def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
             series = series[np.asarray(list(q.times), dtype=int)]
         out[q.id] = series
     return out
-
-
-class Options(OptionsBase):
-    """[solver] with name = "linear_reservoir": the time constant of the recession."""
-
-    name: Literal["linear_reservoir"] = "linear_reservoir"
-    time_constant: Duration = Field(description='Recession time constant, e.g. "30 days".')
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
-    )

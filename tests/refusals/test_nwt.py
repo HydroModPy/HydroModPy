@@ -21,7 +21,8 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import Request, nwt, rules
+from hydromodpy.solvers import Request, rules
+from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.solvers.rules import refuse_the_traits_the_solver_ignores
 from hydromodpy.time import TimeAxis
 

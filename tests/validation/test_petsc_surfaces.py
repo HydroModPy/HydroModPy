@@ -1,6 +1,6 @@
 """The four PETSc surface closures of the Boussinesq solver on the Dupuit fixed-head case.
 
-`hydromodpy.solvers.boussinesq.Options.surface` names four closures the PETSc engine runs:
+`hydromodpy.solvers.boussinesq.flow.Options.surface` names four closures the PETSc engine runs:
 regularized_partition, complementarity, vi_obstacle and ts_vi_obstacle (a steady step falls
 back to vi_obstacle). Each is played on dupuit_fixed_head_1d through
 `validation_cases.grid.solved`, with the options of the case replaced by engine = "petsc" and

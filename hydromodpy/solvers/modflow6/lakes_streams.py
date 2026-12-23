@@ -92,7 +92,7 @@ def safe_lake_tag(lake_id: str) -> str:
 
 
 def lake_bands(model: Model) -> list[dict]:
-    """The lakes with exposed-band runoff, as `_mf6_library.steps` reads them."""
+    """The lakes with exposed-band runoff, as `library.steps` reads them."""
     bands = []
     for index, lake in enumerate(model.lakes):
         if lake.band_runoff_rate is None:

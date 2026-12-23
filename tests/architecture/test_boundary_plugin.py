@@ -7,8 +7,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from hydromodpy.call import Call
-from hydromodpy.solvers import mf6, solve
-from hydromodpy.solvers._mf6_read import mean_of
+from hydromodpy.solvers import solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import packages
+from hydromodpy.solvers.modflow6.results import mean_of
 from hydromodpy.store import MemoryStore
 from tests.unit.test_mf6_build import fixed_head, small_model, time_axis
 
@@ -31,7 +33,7 @@ def write_general_heads(gwf, model, rows) -> None:
 
 
 def test_a_boundary_added_to_the_dict_runs_and_follows_its_law(scratch, monkeypatch):
-    monkeypatch.setitem(mf6.BOUNDARY_PACKAGES, GeneralHead, write_general_heads)
+    monkeypatch.setitem(packages.BOUNDARY_PACKAGES, GeneralHead, write_general_heads)
     far = GeneralHead(np.array([4]), head=6.0, conductance=2e-4)
     model = small_model(
         time=time_axis(steady=True), recharge=0.0, boundaries=(fixed_head([0], [9.0]), far)

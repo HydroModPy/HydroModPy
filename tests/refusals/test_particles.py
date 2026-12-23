@@ -17,7 +17,9 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import mf6, mf6_prt, solve
+from hydromodpy.solvers import solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import particles as mf6_prt
 from hydromodpy.time import TimeAxis
 
 START = np.datetime64("2003-01-01T00:00:00", "s")

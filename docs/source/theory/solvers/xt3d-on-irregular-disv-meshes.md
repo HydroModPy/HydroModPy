@@ -54,7 +54,7 @@ RMSE is 0.0057 m with the two-point flux and 3 × 10⁻⁸ m with XT3D.
 ## When HydroModPy turns it on
 
 The code decides once per run and takes the first row of this table that fits. The rule is in
-`hydromodpy/solvers/mf6.py`.
+`hydromodpy/solvers/modflow6/packages.py`.
 
 | Case | XT3D | Why |
 |---|---|---|

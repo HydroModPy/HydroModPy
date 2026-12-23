@@ -24,7 +24,8 @@ from hydromodpy.errors import SolverError
 from hydromodpy.pipeline.prepare import prepare, solver_of
 from hydromodpy.pipeline.run import run
 from hydromodpy.pipeline.spinup import spinup
-from hydromodpy.solvers import TRANSPORTS, forcing, mt3dms, read, solve
+from hydromodpy.solvers import TRANSPORTS, forcing, read, solve
+from hydromodpy.solvers.modflow_nwt import solute as mt3dms
 from hydromodpy.store import MemoryStore
 
 ISLAND = """

@@ -168,7 +168,7 @@ the columns whose top active cell is in the top layer and that are not under a l
 with a pinched first layer keeps its interfaces. This is a numerical device of HydroModPy, not
 a USGS practice. Every package elevation (drains, EVT, streambeds, lake banks, barriers, the
 ocean), the initial heads and the run store keep the ground. In the code:
-`hydromodpy/solvers/mf6.py` (`computational_top`).
+`hydromodpy/solvers/modflow6/packages.py` (`computational_top`).
 
 With two layers or more, the raised top would also lengthen the path of the vertical flow,
 because MODFLOW 6 takes the resistance between two layers from the thicknesses of the grid,
@@ -236,7 +236,7 @@ complexity, {toml}`solver.complexity`, defaults to `complex`. A configured `simp
 is promoted to `complex` when XT3D is on, and to at least `moderate` under Newton, because
 `simple` assumes a symmetric, well-conditioned matrix. One combination is refused:
 {toml}`solver.newton` with {toml}`solver.rewet` stops the run with `[HMPY.E405]`, because
-MODFLOW 6 forbids rewetting under the Newton formulation. In the code: `hydromodpy/solvers/mf6.py`.
+MODFLOW 6 forbids rewetting under the Newton formulation. In the code: `hydromodpy/solvers/modflow6/packages.py`.
 
 ## MODFLOW-NWT, package by package
 
@@ -269,7 +269,7 @@ The static ocean and side boundaries are not CHD rows. They are cells with a neg
   {toml}`solver.ievt`.
 - **No lakes, streams, barriers or soil reservoir.** The trait rule below refuses the file.
 
-In the code: `hydromodpy/solvers/nwt.py`.
+In the code: `hydromodpy/solvers/modflow_nwt/flow.py`.
 
 (solvers-wetting-drying)=
 ## Wetting and drying

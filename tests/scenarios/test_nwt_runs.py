@@ -18,7 +18,9 @@ from hydromodpy.config.load import load
 from hydromodpy.model.initial import SteadyStart
 from hydromodpy.pipeline.run import run
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import Request, mf6, nwt, solve
+from hydromodpy.solvers import Request, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.store import MemoryStore
 from tests.unit.test_mf6_build import fixed_head, small_model, time_axis
 from validation_cases.cases import dupuit_fixed_head_1d

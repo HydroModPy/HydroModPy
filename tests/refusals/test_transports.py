@@ -25,7 +25,10 @@ from hydromodpy.model import Model
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import SOLVERS, TRANSPORTS, mf6, mf6_gwt, nwt, solve
+from hydromodpy.solvers import SOLVERS, TRANSPORTS, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import solute as mf6_gwt
+from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.time import TimeAxis
 
 START = np.datetime64("2003-01-01T00:00:00", "s")

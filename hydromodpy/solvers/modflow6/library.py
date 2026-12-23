@@ -1,6 +1,6 @@
 """The process that runs MODFLOW 6 through libmf6 and hands back every time step.
 
-`_mf6_run.library_steps` starts this file as a script. It is a process of its own for three
+`program.library_steps` starts this file as a script. It is a process of its own for three
 reasons: xmipy changes the working directory around each call, a Fortran STOP on a wrong
 input ends the process that hosts the library, and a loaded libmf6 is never unloaded. So two
 runs in two threads never meet, and none of this reaches the program of the user.

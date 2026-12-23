@@ -202,8 +202,9 @@ def test_a_run_on_the_rectified_network_closes_the_stream_and_aquifer_budgets(sc
     from hydromodpy.model import Model
     from hydromodpy.model.boundaries import FixedHead
     from hydromodpy.model.initial import SolvedState
-    from hydromodpy.solvers import _mf6_read, solve
-    from hydromodpy.solvers.mf6 import Options
+    from hydromodpy.solvers import solve
+    from hydromodpy.solvers.modflow6 import results as mf6_read
+    from hydromodpy.solvers.modflow6.packages import Options
     from hydromodpy.time import TimeAxis
 
     net = resolved(rectify_on_mesh=True, bed_K=1e-5)
@@ -240,7 +241,7 @@ def test_a_run_on_the_rectified_network_closes_the_stream_and_aquifer_budgets(sc
         rivers=(replace(net, inflow=np.tile(inflow, (2, 1))),),
     )
     sim = solve(model, "modflow6", Options(), Call.local(scratch))
-    header, obs = _mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
+    header, obs = mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
     for row in obs:
         total = {
             kind: sum(float(v) for name, v in zip(header, row) if name.endswith(kind))

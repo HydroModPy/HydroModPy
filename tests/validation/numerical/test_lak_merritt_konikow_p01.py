@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hydromodpy.solvers import mf6
+from hydromodpy.solvers.modflow6 import flow as mf6
 from hydromodpy.store import MemoryStore
 
 from .lak_cases import (

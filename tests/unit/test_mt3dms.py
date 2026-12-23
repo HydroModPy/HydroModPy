@@ -21,12 +21,9 @@ from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.wells import Well
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import (
-    mt3dms,
-    nwt,
-    read,
-    solve,
-)
+from hydromodpy.solvers import read, solve
+from hydromodpy.solvers.modflow_nwt import flow as nwt
+from hydromodpy.solvers.modflow_nwt import solute as mt3dms
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import lengths
 from tests.unit.test_mf6_build import time_axis

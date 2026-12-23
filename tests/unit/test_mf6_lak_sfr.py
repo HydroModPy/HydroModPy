@@ -28,7 +28,7 @@ from hydromodpy.model.lakes import Lake, Outlet, lake_connections, release_key
 from hydromodpy.model.streams import ReachNetwork, diversion_records, resolve_network
 from hydromodpy.model.streams_options import ReachNetworkOptions
 from hydromodpy.model.transfers import Transfer
-from hydromodpy.solvers._mf6_lak_sfr import (
+from hydromodpy.solvers.modflow6.lakes_streams import (
     Ts6Series,
     add_packages,
     apply_lake_stages,
@@ -37,8 +37,8 @@ from hydromodpy.solvers._mf6_lak_sfr import (
     sfr_diversion_rows,
     sfr_period_rows,
 )
-from hydromodpy.solvers._mf6_library import band_runoff
-from hydromodpy.solvers.mf6 import Options
+from hydromodpy.solvers.modflow6.library import band_runoff
+from hydromodpy.solvers.modflow6.packages import Options
 from hydromodpy.time import TimeAxis
 
 RAIN_M_S = 1.0e-7
@@ -694,7 +694,7 @@ def test_the_budget_of_a_leaking_and_spilling_lake_closes(scratch: Path):
     """Rain, runoff, inflow and storage release equal evaporation, withdrawal, leakage and
     outflow, per step. Each forcing term is its rate, storage is the laktab volume change, and
     the leakage through the bed follows the bed in series with half the aquifer cell."""
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     model = spilling_lake_model()
     lake = model.lakes[0]
@@ -733,7 +733,7 @@ def test_the_budget_of_a_leaking_and_spilling_lake_closes(scratch: Path):
 @pytest.mark.allow_subprocess
 @pytest.mark.parametrize("runner", ["api", "subprocess"])
 def test_the_lake_solved_in_the_matrix_has_the_stage_of_the_default(scratch: Path, runner: str):
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     by_turns, in_matrix = (
         mf6_read.lake_series(
@@ -755,7 +755,7 @@ def test_the_lake_solved_in_the_matrix_has_the_stage_of_the_default(scratch: Pat
 @pytest.mark.allow_subprocess
 def test_a_step_reads_the_heads_of_the_cells_with_the_lakes_in_the_matrix(scratch: Path):
     """The matrix then holds one row per lake after the cells, which is no head of the aquifer."""
-    from hydromodpy.solvers import mf6
+    from hydromodpy.solvers.modflow6 import flow as mf6
 
     heads = []
     for implicit in (False, True):
@@ -783,7 +783,7 @@ def test_a_step_reads_the_heads_of_the_cells_with_the_lakes_in_the_matrix(scratc
 @pytest.mark.parametrize("runner", ["api", "subprocess"])
 def test_each_of_two_lakes_receives_the_flow_of_its_own_connections(scratch: Path, runner: str):
     """The names are not in the order of the lakes, and each volume closes with its own flow."""
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     grid, cells = row_grid(), {"zz": [4], "aa": [2]}
     column = apply_lake_mask(plain_column(grid), cells, occupied_layers=1)
@@ -841,7 +841,7 @@ def test_lakes_in_the_matrix_refuse_the_conjugate_gradient(scratch: Path):
 def test_the_aquifer_feeds_a_low_lake_through_banks_above_its_stage(scratch: Path, runner: str):
     """Water enters by the banks while the stage is below them: what the series say the aquifer
     gives closes the volume of the lake. The `lak` observations of MODFLOW 6 give too much."""
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     lake = one_lake()
     banks = lake.conn_kind == "HORIZONTAL"
@@ -869,7 +869,7 @@ def test_the_aquifer_feeds_a_low_lake_through_banks_above_its_stage(scratch: Pat
 def test_a_downstream_reach_receives_the_outflow_of_its_upstream_reach(scratch: Path):
     """Without a mover, what reach 0 routes downstream arrives at reach 1 (minus the reach
     leakage to the aquifer, which the gw exchange carries)."""
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     sim = solve_model(sfr_model(None), scratch)
     header, obs = mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
@@ -887,7 +887,7 @@ def test_a_downstream_reach_receives_the_outflow_of_its_upstream_reach(scratch: 
 def test_the_mover_moves_exactly_what_it_takes(scratch: Path, factor: float):
     """The receiver gets exactly the provider's to-mvr, a FACTOR share of the flow the
     provider routes downstream."""
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     sim = solve_model(sfr_model(factor), scratch)
     header, obs = mf6_read.read_obs(sim.folder / "model.sfr.obs.bin")
@@ -941,7 +941,7 @@ DIVERSIONS = [
 def test_a_diversion_splits_the_flow_and_the_stream_budget_closes(
     scratch: Path, cprior: str, divflow: float, diverted: float
 ):
-    from hydromodpy.solvers import _mf6_read as mf6_read
+    from hydromodpy.solvers.modflow6 import results as mf6_read
 
     grid = row_grid()
     model = base_model(grid, plain_column(grid), rivers=(split_network(cprior, divflow),))

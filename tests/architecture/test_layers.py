@@ -132,15 +132,19 @@ VIOLATIONS = [
         "from hydromodpy import data",
         "`from hydromodpy import data` reads 'data'",
     ),
-    ("solvers/mf6.py", "from ..runs import record", "`from ..runs import record` reads 'runs'"),
-    ("solvers/mf6.py", "from .. import config", "reads 'config'"),
+    (
+        "solvers/modflow6/flow.py",
+        "from ...runs import record",
+        "`from ...runs import record` reads 'runs'",
+    ),
+    ("solvers/modflow6/flow.py", "from ... import config", "reads 'config'"),
     ("store.py", "from hydromodpy.nowhere import x", "'nowhere', which is not in the layers"),
 ]
 ALLOWED = [
     ("store.py", "from hydromodpy.fields import FIELDS"),  # same row
     ("fields.py", "from hydromodpy.store import TABLES"),  # same row, both ways
-    ("solvers/mf6.py", "from hydromodpy.model import Model\nfrom . import _mf6_read"),
-    ("solvers/__init__.py", "from . import mf6, reservoir"),
+    ("solvers/modflow6/flow.py", "from hydromodpy.model import Model\nfrom . import results"),
+    ("solvers/__init__.py", "from . import reservoir\nfrom .modflow6 import flow"),
     ("pipeline/run.py", "from hydromodpy.runs.record import open_run"),
     ("__init__.py", "from hydromodpy.cli import main"),  # the facade reads anything
     ("__main__.py", "from hydromodpy.cli import main"),

@@ -1,10 +1,13 @@
 """Run a MODFLOW 6 simulation written on disk, and give its outputs one time step at a time.
 
 There are two runners and one result. `library_steps` (the default) runs libmf6 in a process
-of its own (`_mf6_library.py`) and receives the budget of each step from memory: MODFLOW 6
+of its own (`library.py`) and receives the budget of each step from memory: MODFLOW 6
 writes no budget file, which is most of its time on a long transient. `binary_steps` runs
 the mf6 program and reads the budget file it wrote. Both yield the same `Step`, so the
 code that averages the periods does not know which one ran.
+
+`open_forcing` opens a run whose forcings a function sets (`solvers/forcing.py`), and refuses what
+MODFLOW 6 cannot do then.
 
 A flow is in m3/s and positive when water enters the aquifer. Head is in m, time in s.
 Reference: Langevin et al. (2017), USGS Techniques and Methods 6-A55.
@@ -28,15 +31,15 @@ import numpy as np
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import SolverError
 from hydromodpy.platform import bin_dir, binary_name, group_options, kill_process_tree
-from hydromodpy.solvers import _mf6_library, execute
-from hydromodpy.solvers._mf6_read import (
-    COMPONENTS,
+from hydromodpy.solvers import Sim, execute, forcing, time_limit
+from hydromodpy.solvers.modflow6 import library as library_process
+from hydromodpy.solvers.modflow6.lakes_streams import lake_bands
+from hydromodpy.solvers.modflow6.results import (
     LAKE_CONNECTION_FLOW,
     SPECIFIC_DISCHARGE_FIELDS,
     Step,
-    component,
-    heads,
 )
+from hydromodpy.solvers.modflow_files import COMPONENTS, component, saved_heads
 from hydromodpy.store import SENTINEL
 
 FACE_FLOW = "FLOW-JA-FACE"
@@ -136,8 +139,8 @@ def library_steps(
 
     `keep` names the fields to read, None reads them all. The process ends with the
     generator: when it is closed, when the call is stopped, or after `limit_s` seconds.
-    `bands` are the lakes whose runoff is set at each step, see `_mf6_library.steps`.
-    `forcing` is a `solvers/forcing.Forcing`: before each step the child sends the head and
+    `bands` are the lakes whose runoff is set at each step, see `library.steps`.
+    `forcing` is a `forcing.Forcing`: before each step the child sends the head and
     the stages of the previous step, `forcing.ask` answers with the values to write, and
     `forcing.note` records the step once it is solved.
     """
@@ -165,7 +168,7 @@ def library_steps(
     with errors.open("wb") as stderr:
         process = subprocess.Popen(
             # -P keeps the folder of the script, which holds our solvers, out of its imports
-            [sys.executable, "-P", _mf6_library.__file__, json.dumps(job)],
+            [sys.executable, "-P", library_process.__file__, json.dumps(job)],
             cwd=folder,
             stdout=subprocess.PIPE,
             stderr=stderr,
@@ -213,13 +216,13 @@ def library_steps(
             f"MODFLOW 6 ran over {limit_s} s, raise [solver] time_limit or the seconds of the call",
             code="E402",
         )
-    if code == _mf6_library.UNTRIED:
+    if code == library_process.UNTRIED:
         raise SolverError(
             f"{library} is MODFLOW 6 {_tail(errors)}, HydroModPy reads the memory of {MODFLOW_VERSION}; "
             'run `hmp install-binaries`, or set [solver] runner = "subprocess"',
             code="E403",
         )
-    if code == _mf6_library.DIVERGED:
+    if code == library_process.DIVERGED:
         raise SolverError(
             f"MODFLOW 6 found {_tail(errors)}; read the listing in {folder}", code="E401"
         )
@@ -229,6 +232,26 @@ def library_steps(
             f"{_tail(folder / 'mfsim.stdout')} {_tail(errors)}",
             code="E405" if code == INPUT_STOP else "E403",
         )
+
+
+def steps(
+    sim: Sim, folder: Path, keep: frozenset[str] | None, with_head: bool, session=None
+) -> Iterator[Step]:
+    """The steps libmf6 plays in `folder`, which holds the simulation of `sim`, alone or with a transport.
+
+    `session` is the `forcing.Forcing` of a run with a forcing function, None without one.
+    """
+    return library_steps(
+        folder,
+        sim.native["sim_name"],
+        sim.model.column.botm.shape,
+        sim.call,
+        time_limit(sim.options, sim.call),
+        keep=keep,
+        with_head=with_head,
+        bands=lake_bands(sim.model),
+        forcing=session,
+    )
 
 
 _VERSION = re.compile(r"VERSION\s+(\d+(?:\.\d+)+)")
@@ -273,7 +296,7 @@ def binary_steps(
     n_cells = shape[0] * shape[1]
     saved = {}
     if with_head:
-        head, _, stamps = heads(folder / f"{name}.hds", *shape)
+        head, _, stamps = saved_heads(folder / f"{name}.hds", *shape)
         saved = dict(zip(stamps, np.where(np.abs(head) < SENTINEL, head, np.nan), strict=True))
     budget = flopy.utils.CellBudgetFile(folder / f"{name}.cbc", precision="double")
     try:
@@ -335,3 +358,54 @@ def add_profile(clock, tree: list[tuple[str, float, int]], prefix: str = "mf6") 
     """Add the timing tree of MODFLOW 6 to the clock of the call, under the span that runs."""
     for path, seconds, calls in tree:
         clock.add(f"{prefix}/{path}", seconds, calls)
+
+
+# --- a function that sets the forcings during the run -----------------------------------------
+
+
+def open_forcing(sim: Sim, function, folder: Path) -> forcing.Forcing:
+    """Open a run with a forcing function: refuse what this run cannot do, start the record.
+
+    The mf6 program cannot take a value during a run, and a forcing written as a TS6 time
+    series is interpolated again by MODFLOW 6 at each step, which would erase the value the
+    function sets.
+    """
+    if not callable(function):
+        raise SolverError(
+            f"the forcing is a {type(function).__name__}, not a function; "
+            "give a function of one StepStart argument, or None",
+            code="E405",
+        )
+    if sim.options.runner != "api":
+        raise SolverError(
+            'runner = "subprocess" runs the mf6 program, which cannot take a forcing '
+            'during a run; use runner = "api"',
+            code="E407",
+        )
+    refuse_ts6_lake_forcings(sim)
+    return forcing.Forcing(
+        model=sim.model,
+        call=sim.call,
+        function=function,
+        recorder=forcing.Recorder(Path(folder) / forcing.APPLIED_FORCING),
+    )
+
+
+def refuse_ts6_lake_forcings(sim: Sim) -> None:
+    """Refuse (E407) a lake runoff or withdrawal written as a TS6 series name."""
+    lak = sim.native["gwf"].get_package("LAK")
+    if lak is None:
+        return
+    data = lak.perioddata.get_data()
+    periods = data.items() if isinstance(data, dict) else [(0, data)]
+    for _, rows in periods:
+        for row in rows:
+            if len(row) < 3 or row[1] not in forcing.LAKE_KEYWORDS.values():
+                continue
+            if isinstance(row[2], str):
+                raise SolverError(
+                    f"the {row[1]} of the lakes is a TS6 time series in this run, which "
+                    "MODFLOW 6 interpolates again at each step and would erase the value "
+                    'the function sets; set lak_forcing_mode = "inline"',
+                    code="E407",
+                )

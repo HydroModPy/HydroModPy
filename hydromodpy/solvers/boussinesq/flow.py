@@ -1,7 +1,7 @@
 """Unconfined flow in one layer of triangles: the 2D Boussinesq (1904) equation.
 
-`_boussinesq_jacobian` writes the finite-volume balance of a cell and its Newton solver,
-`_boussinesq_petsc` the PETSc closures. This file turns a `Model` into the arrays of that
+`balance.py` writes the finite-volume balance of a cell and its Newton solver,
+`petsc.py` the PETSc closures. This file turns a `Model` into the arrays of that
 balance, marches the stress periods and writes the run. All quantities are SI.
 
 Each steady period is solved on its own. A transient period is cut into `nstp` equal
@@ -41,8 +41,9 @@ from hydromodpy.model.column import centre_column
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import HeadRule, SteadyStart, start_heads, steady_forcing
 from hydromodpy.options import Options as OptionsBase
-from hydromodpy.solvers import Sim, StepView, _boussinesq_petsc, time_limit
-from hydromodpy.solvers._boussinesq_jacobian import (
+from hydromodpy.solvers import Sim, StepView, time_limit
+from hydromodpy.solvers.boussinesq import petsc
+from hydromodpy.solvers.boussinesq.balance import (
     Mesh,
     SolveResult,
     Step,
@@ -116,6 +117,39 @@ MAX_ITERATIONS_SPARSE = 60
 
 SPARSE_SHIFT_ATTEMPTS = 6
 """Tries of a singular sparse solve, the diagonal shift ten times larger each time."""
+
+# --- the options ------------------------------------------------------------------------------
+
+
+class Options(OptionsBase):
+    """[solver] with name = "boussinesq": the nonlinear engine and the surface closure."""
+
+    name: Literal["boussinesq"] = "boussinesq"
+    engine: Literal["auto", "local", "scipy", "scipy_sparse", "petsc"] = Field(
+        "auto", description='"auto" is local up to 400 cells, then scipy_sparse.'
+    )
+    surface: Literal[
+        "auto", "regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle"
+    ] = Field("auto", description="Surface closure; only petsc has the last three.")
+    release_depth: Length = Field(
+        0.05, gt=0, description="Release depth of the regularized seepage, m."
+    )
+    max_iterations: int | None = Field(None, gt=0, description="Newton iteration cap.")
+    tolerance_flux: float | None = Field(None, gt=0, description="Cell balance stop, m3/s.")
+    tolerance_head: float | None = Field(None, gt=0, description="Head update stop, m.")
+    vi_substeps: int = Field(1, gt=0, description="vi_obstacle sub-steps per period.")
+    vi_retry: bool = Field(
+        False, description="Double the vi_obstacle sub-steps until the step converges."
+    )
+    vi_max_substeps: int | None = Field(None, gt=0, description="Most sub-steps of that retry.")
+    ts_steps: int = Field(4, gt=0, description="ts_vi_obstacle TS steps per period.")
+    ts_type: Literal["beuler", "cn", "theta", "bdf"] = Field("beuler", description="PETSc TS type.")
+    snes_type: Literal["vinewtonrsls", "vinewtonssls"] = Field(
+        "vinewtonrsls", description="PETSc variational solver of a TS step."
+    )
+    time_limit: Duration | None = Field(
+        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
+    )
 
 
 @dataclass(frozen=True)
@@ -674,38 +708,7 @@ def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime)
     return solve_with_continuation(sparse_newton, mesh, step, guess, direct)
 
 
-# -- options and refusals ------------------------------------------------------------------
-
-
-class Options(OptionsBase):
-    """[solver] with name = "boussinesq": the nonlinear engine and the surface closure."""
-
-    name: Literal["boussinesq"] = "boussinesq"
-    engine: Literal["auto", "local", "scipy", "scipy_sparse", "petsc"] = Field(
-        "auto", description='"auto" is local up to 400 cells, then scipy_sparse.'
-    )
-    surface: Literal[
-        "auto", "regularized_partition", "complementarity", "vi_obstacle", "ts_vi_obstacle"
-    ] = Field("auto", description="Surface closure; only petsc has the last three.")
-    release_depth: Length = Field(
-        0.05, gt=0, description="Release depth of the regularized seepage, m."
-    )
-    max_iterations: int | None = Field(None, gt=0, description="Newton iteration cap.")
-    tolerance_flux: float | None = Field(None, gt=0, description="Cell balance stop, m3/s.")
-    tolerance_head: float | None = Field(None, gt=0, description="Head update stop, m.")
-    vi_substeps: int = Field(1, gt=0, description="vi_obstacle sub-steps per period.")
-    vi_retry: bool = Field(
-        False, description="Double the vi_obstacle sub-steps until the step converges."
-    )
-    vi_max_substeps: int | None = Field(None, gt=0, description="Most sub-steps of that retry.")
-    ts_steps: int = Field(4, gt=0, description="ts_vi_obstacle TS steps per period.")
-    ts_type: Literal["beuler", "cn", "theta", "bdf"] = Field("beuler", description="PETSc TS type.")
-    snes_type: Literal["vinewtonrsls", "vinewtonssls"] = Field(
-        "vinewtonrsls", description="PETSc variational solver of a TS step."
-    )
-    time_limit: Duration | None = Field(
-        None, gt=0, description='Solve time limit, e.g. "2 h"; never above the seconds of the call.'
-    )
+# -- what the options choose, and the refusals ----------------------------------------------
 
 
 def engine_name(options: Options, n: int) -> str:
@@ -776,5 +779,5 @@ NEWTON_ENGINES = {
     "local": _engine_local,
     "scipy": _engine_scipy,
     "scipy_sparse": _engine_scipy_sparse,
-    "petsc": _boussinesq_petsc.solve_step,
+    "petsc": petsc.solve_step,
 }

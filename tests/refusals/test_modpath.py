@@ -20,8 +20,11 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain
-from hydromodpy.solvers import Sim, mf6, modpath, nwt, refuse_the_flow, solve
-from hydromodpy.solvers.modpath import Options
+from hydromodpy.solvers import Sim, refuse_the_flow, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow_nwt import flow as nwt
+from hydromodpy.solvers.modflow_nwt import particles as modpath
+from hydromodpy.solvers.modflow_nwt.particles import Options
 from tests.scenarios.test_modpath_runs import strip
 
 

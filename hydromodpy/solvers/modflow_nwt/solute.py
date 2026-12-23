@@ -44,7 +44,8 @@ from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.solvers import Sim, bring, execute, nwt, time_limit, transport, work_folder
+from hydromodpy.solvers import Sim, bring, execute, time_limit, transport, work_folder
+from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.solvers.transport import SoluteOptions, decay_per_s
 from hydromodpy.time import lengths
 

@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Polygon
 
-from hydromodpy.solvers._boussinesq_jacobian import Mesh, lateral_outflow
+from hydromodpy.solvers.boussinesq.balance import Mesh, lateral_outflow
 
 tri_a = np.array([[0.0, 0.0], [2.0, 0.0], [0.6, 1.6]])
 tri_b = np.array([[2.0, 0.0], [2.4, 1.7], [0.6, 1.6]])

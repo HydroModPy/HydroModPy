@@ -13,7 +13,8 @@ from hydromodpy.config.load import load
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.pipeline.prepare import prepare, solver_of
 from hydromodpy.pipeline.run import run
-from hydromodpy.solvers import _mf6_read, solve
+from hydromodpy.solvers import solve
+from hydromodpy.solvers.modflow6 import results as mf6_read
 
 PROJECTS = Path(__file__).parent / "projects"
 
@@ -89,7 +90,7 @@ def test_the_run_folder_is_the_same_when_the_flows_are_written_period_by_period(
         return {name: data[name].values for name in data if name.startswith("budget_")}
 
     whole = fields("whole")
-    monkeypatch.setattr(_mf6_read, "BLOCK_BYTES", 1)
+    monkeypatch.setattr(mf6_read, "BLOCK_BYTES", 1)
     by_period = fields("by_period")
     assert set(whole) == set(by_period) >= {"budget_recharge", "budget_drain"}
     for name, array in whole.items():

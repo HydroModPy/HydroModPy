@@ -1,5 +1,9 @@
 """The solver contract, `Sim`, `StepView`, `solve`, and the solvers of flow and of transport.
 
+Each family has its folder, `modflow6/`, `modflow_nwt/` and `boussinesq/`. There `flow.py` is the
+flow, `solute.py` and `particles.py` are the transports that follow it. `reservoir.py` holds the
+linear reservoir alone.
+
 A solver is a module with eight names, nine for a flow, and three to five functions:
 
     KIND = "flow"                       # or "transport"
@@ -88,7 +92,7 @@ class Sim:
     `native` is the own state of the solver, documented at the top of its module, with
     no promise from one version to the next. `folder` is where the solver writes its
     files, moved into the run folder when it is kept. `solver` is the module of the
-    solver once the Sim went through `solve`, its module name before. `applied_forcing` is the
+    solver once the Sim went through `solve`, its name or its module path before. `applied_forcing` is the
     file of the forcings a function set during the run (`solvers/forcing.py`), None without one.
     """
 
@@ -478,22 +482,20 @@ def options_class(kind: str = "flow"):
     return Annotated[Union[classes], Field(discriminator=key)] if len(classes) > 1 else classes[0]  # noqa: UP007
 
 
-from . import (  # noqa: E402  (the modules read Sim above)
-    boussinesq,
-    mf6,
-    mf6_gwt,
-    mf6_prt,
-    modpath,
-    mt3dms,
-    nwt,
-    reservoir,
-    rules,
-)
+# the modules of the solvers read Sim above, so they come last
+from . import reservoir, rules  # noqa: E402
+from .boussinesq import flow as boussinesq_flow  # noqa: E402
+from .modflow6 import flow as modflow6_flow  # noqa: E402
+from .modflow6 import particles as modflow6_particles  # noqa: E402
+from .modflow6 import solute as modflow6_solute  # noqa: E402
+from .modflow_nwt import flow as nwt_flow  # noqa: E402
+from .modflow_nwt import particles as nwt_particles  # noqa: E402
+from .modflow_nwt import solute as nwt_solute  # noqa: E402
 
 SOLVERS = {
-    "modflow6": mf6,
-    "modflow_nwt": nwt,
-    "boussinesq": boussinesq,
+    "modflow6": modflow6_flow,
+    "modflow_nwt": nwt_flow,
+    "boussinesq": boussinesq_flow,
     "linear_reservoir": reservoir,
 }
 DEFAULT_SOLVER = "modflow6"
@@ -501,9 +503,9 @@ DEFAULT_SOLVER = "modflow6"
 PACKAGES = ("flopy", "scipy")
 """The Python packages the solvers compute with. Their versions may move a number."""
 TRANSPORTS = {
-    mf6_gwt.TRANSPORT: mf6_gwt,
-    mf6_prt.TRANSPORT: mf6_prt,
-    modpath.TRANSPORT: modpath,
-    mt3dms.TRANSPORT: mt3dms,
+    modflow6_solute.TRANSPORT: modflow6_solute,
+    modflow6_particles.TRANSPORT: modflow6_particles,
+    nwt_particles.TRANSPORT: nwt_particles,
+    nwt_solute.TRANSPORT: nwt_solute,
 }
 RULES = rules.RULES

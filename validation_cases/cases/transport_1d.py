@@ -33,7 +33,10 @@ import numpy as np
 from hydromodpy.grid import locate
 from hydromodpy.model import Model
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import mf6_gwt, mf6_prt, modpath, mt3dms
+from hydromodpy.solvers.modflow6 import particles as mf6_prt
+from hydromodpy.solvers.modflow6 import solute as mf6_gwt
+from hydromodpy.solvers.modflow_nwt import particles as modpath
+from hydromodpy.solvers.modflow_nwt import solute as mt3dms
 from validation_cases.cases.patch_test_skewed_triangles import skewed_grid
 from validation_cases.grid import Case, Comparison, Played
 from validation_cases.measures import largest, rms

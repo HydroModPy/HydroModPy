@@ -1,4 +1,4 @@
-"""Property laws for `hydromodpy/solvers/`: `_mf6_read.py`, `transport.py`, and `_release.py`.
+"""Property laws for `hydromodpy/solvers/`: `modflow6/results.py`, `transport.py`, `modflow6/release.py`.
 
 Each law tests an algebraic, conservation or ordering invariant without invoking a solver binary:
 volume conservation, linearity and unit-scale invariance of `on_saved_times`, canonical undirected
@@ -14,8 +14,8 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from hydromodpy.solvers._mf6_read import connection_pairs, on_saved_times
-from hydromodpy.solvers._release import spread_over, track_times_s
+from hydromodpy.solvers.modflow6.release import spread_over, track_times_s
+from hydromodpy.solvers.modflow6.results import connection_pairs, on_saved_times
 from hydromodpy.solvers.transport import SoluteOptions, decay_per_s, tracks_of
 
 

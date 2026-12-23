@@ -20,7 +20,7 @@ from hydromodpy.model.boundaries import Drain
 from hydromodpy.model.column import Column
 from hydromodpy.model.descent import Descent, catchment_cells
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import modpath
+from hydromodpy.solvers.modflow_nwt import particles as modpath
 from hydromodpy.time import TimeAxis
 
 

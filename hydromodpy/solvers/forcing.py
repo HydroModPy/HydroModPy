@@ -52,7 +52,6 @@ import numpy as np
 from hydromodpy.call import Call, check_stop
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
-from hydromodpy.solvers import Sim
 from hydromodpy.store import mask_sentinels
 
 FORCING_NAMES = ("recharge", "evaporation", "wells", "lake_runoff", "lake_withdrawal")
@@ -176,54 +175,6 @@ class Forcing:
 
     def close(self) -> None:
         self.recorder.close()
-
-
-def begin(sim: Sim, function, folder: Path) -> Forcing:
-    """Open a run with a forcing function: refuse what this run cannot do, start the record.
-
-    The mf6 program cannot take a value during a run, and a forcing written as a TS6 time
-    series is interpolated again by MODFLOW 6 at each step, which would erase the value the
-    function sets.
-    """
-    if not callable(function):
-        raise SolverError(
-            f"the forcing is a {type(function).__name__}, not a function; "
-            "give a function of one StepStart argument, or None",
-            code="E405",
-        )
-    if sim.options.runner != "api":
-        raise SolverError(
-            'runner = "subprocess" runs the mf6 program, which cannot take a forcing '
-            'during a run; use runner = "api"',
-            code="E407",
-        )
-    refuse_ts6_lake_forcings(sim)
-    return Forcing(
-        model=sim.model,
-        call=sim.call,
-        function=function,
-        recorder=Recorder(Path(folder) / APPLIED_FORCING),
-    )
-
-
-def refuse_ts6_lake_forcings(sim: Sim) -> None:
-    """Refuse (E407) a lake runoff or withdrawal written as a TS6 series name."""
-    lak = sim.native["gwf"].get_package("LAK")
-    if lak is None:
-        return
-    data = lak.perioddata.get_data()
-    periods = data.items() if isinstance(data, dict) else [(0, data)]
-    for _, rows in periods:
-        for row in rows:
-            if len(row) < 3 or row[1] not in LAKE_KEYWORDS.values():
-                continue
-            if isinstance(row[2], str):
-                raise SolverError(
-                    f"the {row[1]} of the lakes is a TS6 time series in this run, which "
-                    "MODFLOW 6 interpolates again at each step and would erase the value "
-                    'the function sets; set lak_forcing_mode = "inline"',
-                    code="E407",
-                )
 
 
 def _rate(value, model: Model, name: str) -> np.ndarray:

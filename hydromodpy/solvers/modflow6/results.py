@@ -21,7 +21,6 @@ exchange with the aquifer). Units: m, m3, m3/s, s; specific discharge in m/s.
 from __future__ import annotations
 
 import itertools
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +37,7 @@ from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import top_active_layer as top_active_layers
 from hydromodpy.model.properties import k33_of
 from hydromodpy.solvers import Request, Sim
+from hydromodpy.solvers.modflow_files import listing_discrepancies, saved_heads
 from hydromodpy.store import mask_sentinels
 
 MEANS_FOLDER = "period_means"
@@ -113,12 +113,6 @@ class Step:
     head: np.ndarray | None  # (nlay, n) m, NaN where inactive, None when not read
     terms: dict[str, np.ndarray]  # budget term -> (nlay, n) m3/s
     others: dict[str, np.ndarray]  # face_flow (m,) m3/s, saturation and discharge (nlay, n)
-
-
-def component(text: str) -> str:
-    """The `FIELDS` name of a MODFLOW budget record or package type."""
-    label = " ".join(str(text).upper().split())
-    return COMPONENTS.get(label, label.lower())
 
 
 @dataclass(frozen=True)
@@ -219,18 +213,11 @@ def mean_of(sim: Sim, name: str) -> np.ndarray:
     return np.memmap(path, dtype=np.float64, mode="r", shape=shape)
 
 
-def heads(hds: Path, nlay: int, n: int) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
-    """The saved heads (T, nlay, n) in m, their times in s and their (kstp, kper) from 0."""
-    import flopy
-
-    file = flopy.utils.HeadFile(str(hds))
-    try:
-        times = np.asarray(file.get_times(), dtype=float)
-        stamps = [(int(kstp), int(kper)) for kstp, kper in file.get_kstpkper()]
-        data = np.stack([file.get_data(totim=t).reshape(nlay, n) for t in times]).astype(float)
-    finally:
-        file.close()
-    return data, times, stamps
+def read_heads(sim: Sim) -> None:
+    """Put the saved heads, their times and their stamps in `sim.native`."""
+    native = sim.native
+    heads = saved_heads(sim.folder / f"{native['name']}.hds", *sim.model.column.botm.shape)
+    native["heads"], native["times"], native["stamps"] = heads
 
 
 def grid_connections(grb: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -456,20 +443,6 @@ def listing_balance(listing: Path, step_ends: np.ndarray, saved_ends: np.ndarray
             "unit": FLOW_UNIT,
         }
     )
-
-
-def listing_discrepancies(listing: Path) -> list[float]:
-    """The percent discrepancy of the volume budget of the whole model, at each print."""
-    found: list[float] = []
-    whole_model = True
-    for line in Path(listing).read_text(encoding="utf-8", errors="replace").splitlines():
-        title = line.strip().upper()
-        if "BUDGET FOR ENTIRE MODEL" in title:
-            whole_model = title.startswith("VOLUME")  # a package prints its own budget
-        elif whole_model:
-            values = re.findall(r"PERCENT DISCREPANCY\s*=\s*(\S+)", line)
-            found += [float(value) for value in values]
-    return found
 
 
 def on_saved_times(
@@ -757,37 +730,3 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
     if not (0 <= row < nrow and 0 <= col < ncol):
         return None
     return max(int(top_active_layers(sim.model.column.idomain)[row * ncol + col]), 0)
-
-
-COMPONENTS = {
-    "RCH": "budget_recharge",
-    "RCHA": "budget_recharge",
-    "RECHARGE": "budget_recharge",
-    "DRN": "budget_drain",
-    "DRAIN": "budget_drain",
-    "DRAINS": "budget_drain",
-    "DRAINS (DRT)": "budget_drain",
-    "DRN-TO-MVR": "budget_drain_to_mover",
-    "LAK-TO-MVR": "transfer_lake",
-    "SFR-TO-MVR": "transfer_stream",
-    "MVR": "transfer_mover",
-    "WEL": "budget_well",
-    "WELLS": "budget_well",
-    "RIV": "budget_river",
-    "RIVER LEAKAGE": "budget_river",
-    "STREAM LEAKAGE": "budget_stream",
-    "SFR": "budget_stream",
-    "LAK": "budget_lake",
-    "LAKE SEEPAGE": "budget_lake",
-    "CHD": "budget_constant_head",
-    "CONSTANT HEAD": "budget_constant_head",
-    "EVT": "budget_evapotranspiration",
-    "EVTA": "budget_evapotranspiration",
-    "ET": "budget_evapotranspiration",
-    "GHB": "budget_general_head",
-    "HEAD DEP BOUNDS": "budget_general_head",
-    "STORAGE": "budget_storage",
-    "STO-SS": "budget_storage_elastic",
-    "STO-SY": "budget_storage_yield",
-}
-"""Budget record of MODFLOW 6 or MODFLOW-NWT -> its name in `FIELDS`."""

@@ -156,8 +156,9 @@ print(np.abs(heads[0] - heads[1]).max())  # 0.00024 m
 
 ## Make it a solver of the library
 
-1. Move the file to `hydromodpy/solvers/toy_darcy.py`.
-2. In `solvers/__init__.py`, add it to the `from . import` block and give it a line in
+1. Move the file to `hydromodpy/solvers/toy_darcy.py`. A solver of several files takes a folder,
+   with `flow.py` for the flow and `solute.py` or `particles.py` for a transport that follows it.
+2. In `solvers/__init__.py`, import it with the other solvers at the end and give it a line in
    `SOLVERS`: `"toy_darcy": toy_darcy`. A transport goes in `TRANSPORTS`.
 3. Run the port tests: `python -m pytest tests/ports/test_solvers.py tests/architecture -q`.
 

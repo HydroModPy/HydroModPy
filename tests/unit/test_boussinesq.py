@@ -28,9 +28,9 @@ from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule, SteadyStart, SteadyStateStrategy
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import boussinesq as bq
 from hydromodpy.solvers import solve
-from hydromodpy.solvers._boussinesq_jacobian import Step, jacobian, residual
+from hydromodpy.solvers.boussinesq import flow as bq
+from hydromodpy.solvers.boussinesq.balance import Step, jacobian, residual
 from hydromodpy.time import TimeAxis
 
 DAY_S = 86400.0

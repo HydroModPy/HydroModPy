@@ -17,7 +17,8 @@ from hydromodpy.grid import Grid
 from hydromodpy.model import Model
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import mf6, solve
+from hydromodpy.solvers import solve
+from hydromodpy.solvers.modflow6 import flow as mf6
 from tests.unit.test_mf6_build import fixed_head, time_axis
 from validation_cases.meshes import box_grid
 

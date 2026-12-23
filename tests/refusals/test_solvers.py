@@ -19,7 +19,9 @@ from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import CyclicStart, HeadRule
 from hydromodpy.pipeline.prepare import prepare
-from hydromodpy.solvers import SOLVERS, mf6, nwt, rules, solve
+from hydromodpy.solvers import SOLVERS, rules, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.time import TimeAxis
 from tests.small_project import small_file
 

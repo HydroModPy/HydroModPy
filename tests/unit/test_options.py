@@ -15,7 +15,7 @@ from hydromodpy.config.schema import json_schema
 from hydromodpy.options import Options
 from hydromodpy.runs.formats import _short_names
 from hydromodpy.runs.identity import files_named
-from hydromodpy.solvers import modpath
+from hydromodpy.solvers.modflow_nwt import particles as modpath
 from hydromodpy.units import Length
 
 

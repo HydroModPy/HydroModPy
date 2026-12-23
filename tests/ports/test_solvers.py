@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
+import inspect
 import logging
 import os
 import signal
@@ -54,6 +56,15 @@ def test_options_is_a_pydantic_class_that_forbids_extra_keys(name):
     for field_name, info in options.model_fields.items():
         if field_name != "name":
             assert info.description and info.description.strip(), f"{name}.{field_name}"
+
+
+@pytest.mark.parametrize("name", [*NAMES, *TRANSPORTS])
+def test_options_come_before_the_first_function(name):
+    """A reader finds the options at the same place in every file, just after the constants."""
+    options = {**SOLVERS, **TRANSPORTS}[name].Options
+    tree = ast.parse(Path(inspect.getfile(options)).read_text(encoding="utf-8"))
+    first = next(node for node in tree.body if isinstance(node, ast.FunctionDef | ast.ClassDef))
+    assert first.name == "Options"
 
 
 @pytest.mark.parametrize("name", NAMES)

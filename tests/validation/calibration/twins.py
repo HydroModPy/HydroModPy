@@ -30,11 +30,8 @@ from hydromodpy.calibration.search import Result
 from hydromodpy.call import Call
 from hydromodpy.model import Model
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import (
-    Request,
-    mf6,
-    solve,
-)
+from hydromodpy.solvers import Request, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
 from validation_cases.meshes import boundary_sides, box_grid
 from validation_cases.models import fixed_head, one_layer_model, steady_time, stepped_time
 

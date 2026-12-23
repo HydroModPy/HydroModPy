@@ -18,7 +18,10 @@ import pytest
 from hydromodpy.errors import SolverError
 from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.initial import HeadRule
-from hydromodpy.solvers import TRANSPORTS, _mf6_follow, _mf6_read, forcing, mf6, solve
+from hydromodpy.solvers import TRANSPORTS, forcing, solve
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import follow, program
+from hydromodpy.solvers.modflow6 import results as mf6_read
 from tests.unit.test_forcing import lake_model
 from tests.unit.test_mf6_build import SIDE, built, drain, small_model, time_axis
 
@@ -48,7 +51,7 @@ def test_the_water_budget_closes_step_by_step_and_its_recharge_term_is_the_appli
         )
     # the recharge term of each solved step is the applied one, m3/s = m/s * the cell area
     # (cell 0 is the fixed head: MODFLOW 6 counts no recharge term on a constant-head cell)
-    recharge = _mf6_read.mean_of(sim, "budget_recharge")
+    recharge = mf6_read.mean_of(sim, "budget_recharge")
     for k in range(4):
         np.testing.assert_allclose(recharge[k, 0, 1:], applied[k] * SIDE**2, rtol=1e-9)
 
@@ -106,7 +109,7 @@ def test_a_well_by_name_and_a_lake_runoff_by_id(scratch):
     sim = mf6.run(built(model, scratch, every_step=True), forcing=change)
     steps = sim.native["means"].seconds.size
     assert steps == len(applied) == 15  # 3 periods of 5 steps
-    well = _mf6_read.mean_of(sim, "budget_well")
+    well = mf6_read.mean_of(sim, "budget_well")
     for k in range(steps):
         np.testing.assert_allclose(well[k, 1, 4], applied[k][0], rtol=1e-9)
     # the lake budget of each step closes with the runoff that was applied
@@ -142,7 +145,7 @@ def test_two_layers_with_an_inactive_cell_in_the_top_one(scratch):
     sim = mf6.run(built(model, scratch, every_step=True), forcing=per_cell)
     assert np.isnan(seen[0][0, 2]) and np.isfinite(seen[0][1, 2])  # NaN where inactive
     assert not seen[0].flags.writeable
-    recharge = _mf6_read.mean_of(sim, "budget_recharge")
+    recharge = mf6_read.mean_of(sim, "budget_recharge")
     values = np.linspace(1e-8, 5e-8, 5) * SIDE**2
     for k in range(3):
         np.testing.assert_allclose(recharge[k, 1, 2], values[2], rtol=1e-9)  # layer below
@@ -171,7 +174,7 @@ def test_an_adaptive_step_that_is_cut_keeps_the_applied_values(scratch):
     solved = np.diff(np.concatenate(([0.0], means.step_ends)))
     assert len(solved) > 3  # the adaptive step cut some steps
     assert np.any(np.array(planned[: len(solved)]) > solved)  # a planned step was cut
-    recharge = _mf6_read.mean_of(sim, "budget_recharge")
+    recharge = mf6_read.mean_of(sim, "budget_recharge")
     for k in range(len(solved)):  # the value survives the retries of the adaptive step
         np.testing.assert_allclose(recharge[k, 0, 1:], marker * SIDE**2, rtol=1e-9)
     record = forcing.read_record(sim.applied_forcing)
@@ -231,7 +234,7 @@ def test_a_gwt_copied_on_the_flow_and_replayed_sees_the_heads_of_the_first_run(s
     flow = mf6.run(built(model, scratch), on_step=first.append, forcing=by_depth)
     assert flow.applied_forcing is not None
 
-    with _mf6_follow.followed(flow, flow.call, "gwt") as (simulation, disv):
+    with follow.followed(flow, flow.call, "gwt") as (simulation, disv):
         import flopy
 
         gwf_name = simulation.model_names[0]
@@ -264,12 +267,12 @@ def test_a_gwt_copied_on_the_flow_and_replayed_sees_the_heads_of_the_first_run(s
             filename="solute.gwfgwt",
         )
         folder = Path(simulation.simulation_data.mfpath.get_sim_path())
-        _mf6_follow.write_beside(simulation, gwt, ims, exchange)
+        follow.write_beside(simulation, gwt, ims, exchange)
 
-    session = forcing.begin(flow, forcing.replay(flow.applied_forcing), folder)
+    session = program.open_forcing(flow, forcing.replay(flow.applied_forcing), folder)
     second = []
     try:
-        for step in mf6.steps(flow, folder, keep=frozenset(), with_head=True, session=session):
+        for step in program.steps(flow, folder, keep=frozenset(), with_head=True, session=session):
             second.append(step.head)
     finally:
         session.close()

@@ -22,7 +22,8 @@ from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.recharge import Evaporation
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import check, nwt, solve
+from hydromodpy.solvers import check, solve
+from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.time import TimeAxis
 
 SUPPORTED_TRAITS = (

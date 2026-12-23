@@ -7,8 +7,8 @@ of eq-bq-partition itself.
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hydromodpy.solvers._boussinesq_jacobian import Mesh, seepage_share
-from hydromodpy.solvers.boussinesq import Options
+from hydromodpy.solvers.boussinesq.balance import Mesh, seepage_share
+from hydromodpy.solvers.boussinesq.flow import Options
 
 depth = np.linspace(0.0, 1.2, 1201)
 mesh = Mesh(

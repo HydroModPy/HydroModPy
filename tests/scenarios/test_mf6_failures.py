@@ -17,7 +17,8 @@ import pytest
 from hydromodpy.errors import SolverError
 from hydromodpy.pipeline.run import run
 from hydromodpy.runs.folder import outcome_of, sealed, status_of
-from hydromodpy.solvers import mf6
+from hydromodpy.solvers.modflow6 import flow as mf6
+from hydromodpy.solvers.modflow6 import packages
 from tests.small_project import small
 
 pytestmark = pytest.mark.parametrize("runner", ["api", "subprocess"])

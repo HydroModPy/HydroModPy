@@ -2,7 +2,7 @@
 
 import matplotlib.pyplot as plt
 import numpy as np
-from hydromodpy.solvers._boussinesq_jacobian import Mesh, Step, assemble
+from hydromodpy.solvers.boussinesq.balance import Mesh, Step, assemble
 
 mesh = Mesh(
     area=np.array([1.0]),

@@ -105,6 +105,62 @@ LOC_DTYPE = [
 """One release row: layer, row, column and the position within the cell, 0 to 1 from the
 lower-left corner and from the bottom of the cell."""
 
+# --- the options ------------------------------------------------------------------------------
+
+
+class Options(OptionsBase):
+    """[transport.<label>] with solver = "modpath": the release of the particles and the direction."""
+
+    solver: Literal["modpath"] = "modpath"
+    release: Literal["domain", "seepage_clip"] | Path = Field(
+        "domain",
+        description="Where particles are released: 'domain', 'seepage_clip', or the path of "
+        "a raster that marks the release cells.",
+    )
+    direction: Literal["forward", "backward"] = Field(
+        "forward", description="Tracking direction: with the flow, or against it."
+    )
+    bore_depth: list[Length] | None = Field(
+        None, description="Depths under the ground where the particles are released, m."
+    )
+    cell_div: int = Field(1, ge=1, description="Particles per cell axis in each cell.")
+    zloc_div: bool = Field(
+        False, description="Divide the water of the release layer by cell_div as well."
+    )
+    draw: int | None = Field(
+        None, ge=1, description="Draw this many released particles at random, without replacement."
+    )
+    every: int | None = Field(
+        None, ge=1, description="Keep one released particle of every this many, in release order."
+    )
+    porosity: float | None = Field(None, gt=0, le=1, description="Effective porosity, -.")
+
+    @field_validator("direction", mode="before")
+    @classmethod
+    def _refuse_custom(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() == "custom":
+            raise ValueError(
+                "direction = 'custom' gives MODPATH no starting location, so no particle would "
+                "be released; write 'forward' or 'backward'"
+            )
+        return value
+
+    @field_validator("bore_depth")
+    @classmethod
+    def _depths_are_positive(cls, value: list[float] | None) -> list[float] | None:
+        if value is not None and any(d <= 0.0 for d in value):
+            raise ValueError("bore_depth holds depths under the ground in m, all above zero")
+        return value
+
+    @model_validator(mode="after")
+    def _zloc_div_needs_a_free_layer(self) -> Options:
+        if self.bore_depth is not None and self.zloc_div:
+            raise ValueError(
+                "bore_depth sets the release depth of every particle, so zloc_div has no layer "
+                "left to divide; drop one of them"
+            )
+        return self
+
 
 # --- the release and stop cells -----------------------------------------------------------
 
@@ -361,60 +417,6 @@ def drain_and_recharge(cbc: Path, nlay: int, n: int) -> tuple[np.ndarray, np.nda
 
 
 # --- the solver ----------------------------------------------------------------------------
-
-
-class Options(OptionsBase):
-    """[transport.<label>] with solver = "modpath": the release of the particles and the direction."""
-
-    solver: Literal["modpath"] = "modpath"
-    release: Literal["domain", "seepage_clip"] | Path = Field(
-        "domain",
-        description="Where particles are released: 'domain', 'seepage_clip', or the path of "
-        "a raster that marks the release cells.",
-    )
-    direction: Literal["forward", "backward"] = Field(
-        "forward", description="Tracking direction: with the flow, or against it."
-    )
-    bore_depth: list[Length] | None = Field(
-        None, description="Depths under the ground where the particles are released, m."
-    )
-    cell_div: int = Field(1, ge=1, description="Particles per cell axis in each cell.")
-    zloc_div: bool = Field(
-        False, description="Divide the water of the release layer by cell_div as well."
-    )
-    draw: int | None = Field(
-        None, ge=1, description="Draw this many released particles at random, without replacement."
-    )
-    every: int | None = Field(
-        None, ge=1, description="Keep one released particle of every this many, in release order."
-    )
-    porosity: float | None = Field(None, gt=0, le=1, description="Effective porosity, -.")
-
-    @field_validator("direction", mode="before")
-    @classmethod
-    def _refuse_custom(cls, value: object) -> object:
-        if isinstance(value, str) and value.strip().lower() == "custom":
-            raise ValueError(
-                "direction = 'custom' gives MODPATH no starting location, so no particle would "
-                "be released; write 'forward' or 'backward'"
-            )
-        return value
-
-    @field_validator("bore_depth")
-    @classmethod
-    def _depths_are_positive(cls, value: list[float] | None) -> list[float] | None:
-        if value is not None and any(d <= 0.0 for d in value):
-            raise ValueError("bore_depth holds depths under the ground in m, all above zero")
-        return value
-
-    @model_validator(mode="after")
-    def _zloc_div_needs_a_free_layer(self) -> Options:
-        if self.bore_depth is not None and self.zloc_div:
-            raise ValueError(
-                "bore_depth sets the release depth of every particle, so zloc_div has no layer "
-                "left to divide; drop one of them"
-            )
-        return self
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:

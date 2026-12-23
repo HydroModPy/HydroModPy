@@ -27,10 +27,10 @@ from hydromodpy.model.boundaries import FixedHead
 from hydromodpy.model.column import Column
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.wells import Well
-from hydromodpy.solvers import _boussinesq_petsc as bp
-from hydromodpy.solvers import boussinesq as bq
 from hydromodpy.solvers import solve
-from hydromodpy.solvers._boussinesq_jacobian import Mesh, Step
+from hydromodpy.solvers.boussinesq import flow as bq
+from hydromodpy.solvers.boussinesq import petsc as bp
+from hydromodpy.solvers.boussinesq.balance import Mesh, Step
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import TimeAxis
 

@@ -26,7 +26,8 @@ from hydromodpy.model.lakes import Lake, lake_connections
 from hydromodpy.model.model import frozen
 from hydromodpy.model.streams import ReachNetwork
 from hydromodpy.model.transfers import Transfer
-from hydromodpy.solvers import mf6, solve
+from hydromodpy.solvers import solve
+from hydromodpy.solvers.modflow6 import flow as mf6
 from hydromodpy.time import TimeAxis
 
 DATA_ROOT = Path(__file__).with_name("data")

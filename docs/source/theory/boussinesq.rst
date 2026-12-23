@@ -39,7 +39,7 @@ From the Boussinesq equation to one residual per cell
 The solver does not discretize the differential form of the equation. It integrates the balance
 over each triangle and writes the flux through each edge with a two-point formula between the
 centroids. This is a cell-centered finite-volume scheme with one head per cell. The code is
-``hydromodpy/solvers/boussinesq.py`` and the two modules beside it.
+``hydromodpy/solvers/boussinesq/``, from ``flow.py`` to ``balance.py`` and ``petsc.py``.
 
 The sign convention is the one of the code. A residual term that is positive removes
 water from the cell. Recharge and injection therefore enter with a minus sign. A
