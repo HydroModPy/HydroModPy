@@ -184,7 +184,7 @@ def _say_a_warning(message, category, filename, lineno, file=None, line=None) ->
 def main(argv: list[str] | None = None) -> int:
     """Run the command line and give its exit code."""
     from hydromodpy.api.verbs import VERBS
-    from hydromodpy.platform import bootstrap_proj, terminate_as_interrupt
+    from hydromodpy.platform import terminate_as_interrupt
 
     known = parser(VERBS)
     try:
@@ -205,7 +205,6 @@ def main(argv: list[str] | None = None) -> int:
         verb = VERBS[args.verb]
         given = {k: getattr(args, k) for k in inspect.signature(verb).parameters if k != "call"}
         given = {k: v for k, v in given.items() if v is not None}
-        bootstrap_proj()  # the one write of the environment, before any run starts
         if "call" in inspect.signature(verb).parameters:
             given["call"] = _call_of(args)
         with terminate_as_interrupt():

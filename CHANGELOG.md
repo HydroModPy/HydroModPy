@@ -72,6 +72,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- `import hydromodpy` chooses a PROJ database that reads when `PROJ_DATA` or `PROJ_LIB` names the one of another program. Only the `hmp` command did it, so a script stopped on an unknown EPSG code.
 - A negative recharge is refused with a solver that has no evapotranspiration, `boussinesq` or `linear_reservoir`. The model turns it into an uptake, which these solvers dropped without a word.
 - A search of K on the mapped streams is refused when an exit of the aquifer keeps its own conductance, a drain with a written `conductance`, a routed stream or a lake. The streams give the ratio of K to the recharge only while the exits follow K. When another parameter moves, the session warns.
 - With `drawn_by = "heads"`, the cell under each dam starts a stream again. The heads of the map that land on no cell are counted in the score, and the run says that K reads too high.

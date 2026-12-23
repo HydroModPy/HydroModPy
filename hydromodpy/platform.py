@@ -3,8 +3,8 @@
 Every Windows branch of the library lives here, with the one function that reads the
 environment. `env(name, default)` reads a variable, and `ENVIRONMENT` at the end of the
 file lists every name the library reads and what it does. A name that is not listed is
-refused. Nothing here writes the environment except `bootstrap_proj`, which the command
-line calls once before any run starts.
+refused. Nothing here writes the environment except `bootstrap_proj`, which `import hydromodpy`
+calls once, before any run starts.
 
 A function that has a Windows branch takes `windows=None`, so a test plays the branch on
 any machine. `None` means the system the code runs on.
@@ -489,9 +489,10 @@ def _bundled_proj_dirs() -> list[Path]:
 def bootstrap_proj() -> Path | None:
     """Point PROJ_DATA and PROJ_LIB at a database every PROJ of the environment reads.
 
-    The command line calls it once, before any run, because it writes the environment.
-    A PROJ_DATA that already points inside the environment, with a recent enough layout,
-    stays. Returns the folder chosen, or None when pyproj is absent or nothing fits.
+    `import hydromodpy` calls it once, when one of the two is set: without them each library reads
+    the database it came with. A PROJ_DATA that already points inside the environment, with a
+    recent enough layout, stays. Returns the folder chosen, or None when pyproj is absent or
+    nothing fits.
     """
     import warnings
 

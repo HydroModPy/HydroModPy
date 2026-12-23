@@ -285,6 +285,21 @@ def test_bootstrap_proj_sets_the_environment_to_a_database_that_reads(monkeypatc
     assert os.environ["PROJ_DATA"] == str(chosen) == os.environ["PROJ_LIB"]
 
 
+@pytest.mark.allow_subprocess
+@pytest.mark.parametrize("name", ["PROJ_DATA", "PROJ_LIB"])
+def test_a_script_reads_a_crs_with_a_foreign_proj_folder(name):
+    script = "import hydromodpy; from rasterio.crs import CRS; print(CRS.from_epsg(2154).to_epsg())"
+    clean = {k: v for k, v in os.environ.items() if k not in ("PROJ_DATA", "PROJ_LIB")}
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        env=clean | {name: "/nonexistent/proj"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.stdout.strip() == "2154", done.stderr
+
+
 # -- Windows only ----------------------------------------------------------------
 
 

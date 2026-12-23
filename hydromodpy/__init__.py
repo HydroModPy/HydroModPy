@@ -19,7 +19,15 @@ The names below are loaded on first use, so `import hydromodpy` stays fast.
 
 from __future__ import annotations
 
+import os
 from importlib import import_module
+
+# A PROJ_DATA left by conda, QGIS or a database can name a folder that rasterio does not read, and
+# every CRS then fails. It is set once here, for `hmp` and for a script, before a library loads PROJ.
+if "PROJ_DATA" in os.environ or "PROJ_LIB" in os.environ:
+    from hydromodpy.platform import bootstrap_proj
+
+    bootstrap_proj()
 
 FACADE = {
     "run": "hydromodpy.pipeline.run",

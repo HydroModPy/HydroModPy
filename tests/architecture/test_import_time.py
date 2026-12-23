@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -13,11 +14,14 @@ LIMIT_S = 0.5
 
 def import_times() -> dict[str, float]:
     """Cumulative import time in seconds of each module, from `python -X importtime`."""
+    # a PROJ_DATA of the machine makes the import choose a database, which loads pyproj
+    clean = {k: v for k, v in os.environ.items() if k not in ("PROJ_DATA", "PROJ_LIB")}
     proc = subprocess.run(
         [sys.executable, "-X", "importtime", "-c", "import hydromodpy"],
         capture_output=True,
         text=True,
         check=True,
+        env=clean,
         timeout=120,
     )
     times = {}
