@@ -105,6 +105,18 @@ def test_a_signal_during_the_solve_stops_the_run(scratch, sig):
         assert not _alive(child), f"the solver process {child} is still alive"
 
 
+def test_a_stop_before_the_first_step_ends_the_run_too(scratch, monkeypatch):
+    # the first line of the log asks the system its name, after the run is said to be running
+    def stopped_there() -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("hydromodpy.events.platform.platform", stopped_there)
+    monkeypatch.chdir(scratch)
+    small_file(scratch, TEXT)
+    assert main(["run", "project.toml"]) == 130
+    assert _outcome_of(scratch)["status"] == "stopped"
+
+
 def test_the_stop_verb_stops_a_running_solve(scratch, monkeypatch):
     monkeypatch.chdir(scratch)
     process = _start(scratch)

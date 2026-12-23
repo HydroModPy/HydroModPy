@@ -90,6 +90,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- A run stopped just after its folder was made no longer stays marked `running`. It ends `stopped`, as at any other moment.
 - The menu of the versions of the documentation site works again, each version knows its name, and 66 pages that are online keep their address. `docs/publish.py` writes the root of the site and names a page that a build would lose. The Python blocks of the pages are played by `tests/scenarios/test_doc_pages.py`.
 - `import hydromodpy` chooses a PROJ database that reads when `PROJ_DATA` or `PROJ_LIB` names the one of another program. Only the `hmp` command did it, so a script stopped on an unknown EPSG code.
 - A negative recharge is refused with a solver that has no evapotranspiration, `boussinesq` or `linear_reservoir`. The model turns it into an uptake, which these solvers dropped without a word.

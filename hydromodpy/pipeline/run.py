@@ -59,6 +59,7 @@ from hydromodpy.runs.folder import (
     reopen,
     same_solution,
     seal,
+    status_of,
     unfinished,
     withdraw,
     write_outcome,
@@ -251,11 +252,17 @@ def _play(
     """One run folder, from its claim to its seal. Give the run, and what was prepared."""
     root = Path(call.root)
     folder = reopen(root, name) if asked.resume else open_run(root, name)
-    with logged(call, log_of(folder.path)) as call:
-        part = "" if window is None else f", window {window.index} of {window.count}"
-        note(f"run {folder.name}{part}")
-        detail(f"run_id {folder.run_id}, attempt {folder.attempt}, in {folder.path}")
-        return _fill(folder, project, call, asked, window, prepared)
+    try:
+        with logged(call, log_of(folder.path)) as call:
+            part = "" if window is None else f", window {window.index} of {window.count}"
+            note(f"run {folder.name}{part}")
+            detail(f"run_id {folder.run_id}, attempt {folder.attempt}, in {folder.path}")
+            return _fill(folder, project, call, asked, window, prepared)
+    except BaseException as error:
+        # a stop that falls between the claim and `_fill` ends the run too
+        if folder.path.is_dir() and status_of(folder.path) == "running":
+            fail(folder, error)
+        raise
 
 
 def _fill(
