@@ -6,7 +6,8 @@ refused with the nearest one.
 ## Units
 
 A bare number is in SI units, so metres, seconds, m/s and m3/s. A text carries its own unit, and
-it is converted to SI.
+it is converted to SI. `m/day`, `m.day-1` and `m day-1` are the same unit, capitals and spaces do not
+count, and an unknown unit is refused with the list of the ones the key takes.
 
 ```toml
 [site]

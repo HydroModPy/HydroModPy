@@ -48,6 +48,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `[figures.style]` sets the colours, the sizes, the fonts and the resolution of every figure, and `hmp figure` and `hmp report` follow the one of the run they draw. `[figures.overview]` sets the overview.
 - `[[sites.windows]]` scores each site on other periods or months, `Run.score(months = [6, 7, 8, 9])` does it for one run. Nothing is solved again.
 - `[calibration.targets.<name>.scoring]` holds the numbers a metric reads beside the two series, such as the floor of the logarithm.
+- A unit takes negative powers whatever the time unit: `mm.d-1`, `mm day-1` and `mm·d⁻¹` read as `mm/d`. Only the second did.
 - `hmp explain <key>` gives the level, an example line and the rules that tie a key to the others.
 - Every destination of `deliver_to` is checked before the first step of a run, a calibration or a campaign, and by `hmp check`: the host is allowed, the password is known, the server answers and enters the folder. A folder that is not on the server is refused, where it was made after the solve.
 - `hmp export <run> --deliver` sends again the exports that did not arrive or changed since. `published.jsonl` also holds the deliveries that failed.

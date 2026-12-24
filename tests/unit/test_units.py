@@ -72,6 +72,32 @@ def test_a_bare_number_is_already_si(unit):
     assert units.to_si(3, unit, "velocity") == 3.0
 
 
+@pytest.mark.parametrize(
+    ("unit", "same"),
+    [
+        ("m.d-1", "m/d"),
+        ("mm day-1", "mm/day"),
+        ("mm.d**-1", "mm/d"),
+        ("m·s⁻¹", "m/s"),
+        ("m³·day⁻¹", "m3/day"),
+        ("L min^-1", "l/min"),
+        ("m2 d-1", "m2/d"),
+        ("MJ m-2 d-1", "mj/m2/d"),
+        ("W.m⁻²", "w/m2"),
+        ("m−1", "1/m"),
+    ],
+)
+def test_a_negative_power_is_a_division(unit, same):
+    kind = units.kind_of(same)
+    assert units.to_si(1.0, unit, kind) == units.to_si(1.0, same, kind)
+
+
+@pytest.mark.parametrize("unit", ["m-d-1", "mm d-2", "m d -1 s", "md-1"])
+def test_a_power_that_is_no_unit_stays_refused(unit):
+    with pytest.raises(ValueError, match="unknown"):
+        units.kind_of(unit)
+
+
 @pytest.mark.parametrize("unit", ["M/S", " m / s ", "m*s^-1", "m.s-1", "M/Day"])
 def test_a_spelling_reads_as_its_unit(unit):
     assert units.kind_of(unit) == "velocity"

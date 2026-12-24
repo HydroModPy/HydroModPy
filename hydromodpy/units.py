@@ -6,8 +6,9 @@ number in the TOML is SI. A string with a unit (``"0.8 mm/day"``) is converted h
 once, when the config is read.
 
 A unit text is matched after it is lower-cased and stripped of spaces, ``^``, ``*``
-and ``.``, so ``"m^2/s"``, ``"M2/S"`` and ``"m2 / s"`` are one spelling. A year is
-365.25 days and a month is a twelfth of it.
+and ``.``, so ``"m^2/s"``, ``"M2/S"`` and ``"m2 / s"`` are one spelling. A negative
+power is a division, so ``"mm d-1"``, ``"mm.d-1"`` and ``"mm·d⁻¹"`` read as ``"mm/d"``.
+A year is 365.25 days and a month is a twelfth of it.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ _YEAR = 365.25 * _DAY
 _MONTH = _YEAR / 12.0
 
 _NUMBER = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(.*?)\s*$")
-_SUPERSCRIPT = str.maketrans({"²": "2", "³": "3"})
+_SUPERSCRIPT = str.maketrans({"¹": "1", "²": "2", "³": "3", "⁻": "-", "−": "-", "·": ".", "⋅": "."})
+_NEGATIVE_POWER = re.compile(r"(?:^|[\s.*]+)([a-z]+)\s*(?:\^|\*\*)?\s*-(\d)")
 
 
 def _spelling(unit: str) -> str:
@@ -37,12 +39,32 @@ def _spelling(unit: str) -> str:
     Returns
     -------
     str
-        Lower-case text without spaces, `^`, `*` and `.`.
+        Lower-case text without spaces, `^`, `*` and `.`, a negative power written as a division.
     """
-    text = unit.strip().lower().translate(_SUPERSCRIPT)
-    for dropped in (" ", "\t", "^", "*", "."):
-        text = text.replace(dropped, "")
-    return text
+    written = unit.strip().lower().translate(_SUPERSCRIPT)
+    text = _packed(written)
+    if text in UNITS or "-" not in text:
+        return text
+    divided = _NEGATIVE_POWER.sub(
+        lambda found: f"/{found[1]}{found[2] if found[2] != '1' else ''}", written
+    )
+    return _packed(f"1{divided}" if divided.startswith("/") else divided)
+
+
+def _packed(text: str) -> str:
+    """Drop the signs that do not change what a unit text means.
+
+    Parameters
+    ----------
+    text : str
+        Lower-case unit text.
+
+    Returns
+    -------
+    str
+        Text without spaces, `^`, `*` and `.`.
+    """
+    return re.sub(r"[\s^*.]", "", text)
 
 
 def _kind_units(kind: str) -> str:
