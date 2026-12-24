@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -1432,11 +1433,97 @@ def _url_hosts(spec: Any) -> tuple[str, ...]:
     return (host.lower(),) if host else ()
 
 
+NO_SUFFIX = ".bin"
+"""Suffix of a download that neither its address nor the server names."""
+
+PROGRAM_SUFFIXES = ("", ".asp", ".ashx", ".aspx", ".cgi", ".dll", ".exe", ".fcgi", ".jsp", ".php")
+"""Suffixes of an address that names a program of the server, `/wcs` or `/mapserv.fcgi`, no file."""
+
+SUFFIX_OF_CONTENT_TYPE = {
+    "image/tiff": ".tif",
+    "image/geotiff": ".tif",
+    "application/geotiff": ".tif",
+    "application/netcdf": ".nc",
+    "application/x-netcdf": ".nc",
+    "application/geo+json": ".geojson",
+    "application/gml+xml": ".gml",
+    "application/xml": ".gml",
+    "text/xml": ".gml",
+    "application/json": ".geojson",
+    "application/geopackage+sqlite3": ".gpkg",
+    "text/csv": ".csv",
+}
+"""Suffix of a file whose address has none, by the type the server says it has."""
+
+
+def _suffix_of_answer(got: http.Fetched) -> str | None:
+    """Give the suffix of a downloaded file, from what the server said of it.
+
+    A WCS answers from an address such as `https://host/wcs?request=GetCoverage`, which has no
+    suffix, and the readers choose how to open a file by its suffix. The name of
+    `Content-Disposition` comes first, then `Content-Type`. Of the name, only the suffix is taken.
+
+    Parameters
+    ----------
+    got : http.Fetched
+        File downloaded, with the headers of the answer. From `data.http.download`.
+
+    Returns
+    -------
+    str | None
+        Suffix of a data file, None when the server says nothing of it.
+    """
+    named = Path(got.filename or "").suffix.lower()
+    if named in cache.SIDECAR_DATA_SUFFIXES - {".json"}:
+        return named
+    said = (got.content_type or "").split(";")[0].strip().lower()
+    return SUFFIX_OF_CONTENT_TYPE.get(said)
+
+
+def _refuse_a_message(got: http.Fetched, url: str, bare: bool) -> None:
+    """Refuse an answer that is a page or an error message in place of a file.
+
+    A map service says its errors in XML, in HTML, in JSON or in plain text, with the status of a
+    success. GML and GeoJSON are data and pass.
+
+    Parameters
+    ----------
+    got : http.Fetched
+        File downloaded, deleted when it is a message. From `data.http.download`.
+    url : str
+        Address asked. From `UrlOptions.url`.
+    bare : bool
+        True when the address names no format, so a plain text can only be a message.
+
+    Raises
+    ------
+    DataError
+        When the answer is a message, with its first words.
+    """
+    said = (got.content_type or "").split(";")[0].strip().lower()
+    if said.endswith(("html", "xml")):
+        with got.path.open(encoding="utf-8", errors="replace") as handle:
+            root = re.search(r"<([\w.-]+:)?([A-Za-z][\w.-]*)", handle.read(http.HEAD_CHARS))
+        name = root[2].lower() if root else "html"
+        is_message = said.endswith("html") or "exception" in name or name in ("html", "error")
+    elif said.endswith("json") and bare:
+        text = got.path.read_text(encoding="utf-8", errors="replace")
+        is_message = '"features"' not in text and '"coordinates"' not in text
+    else:
+        is_message = said == "text/plain" and bare and got.filename is None
+    if not is_message:
+        return
+    words = http.first_words(got.path, said)
+    got.path.unlink()
+    raise DataError(f"{url} answers with a message ({said}), not with a file: {words}", code="E205")
+
+
 def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> Path:
     """Fill the data cache from the URL of `spec` and return the cached file.
 
     A pinned digest finds its file by name. Without a pin, the cached file is revalidated
     by its ETag or Last-Modified and downloaded again when the server says it changed.
+    An address without the suffix of a data file, a WCS for instance, takes the one of the answer.
 
     Parameters
     ----------
@@ -1459,13 +1546,13 @@ def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> 
     folder.mkdir(parents=True, exist_ok=True)
     parts = urlsplit(spec.url)
     host = (parts.hostname or "unknown").lower().replace(".", "-")[:32]
-    suffix = Path(parts.path).suffix or ".bin"
+    suffix = Path(parts.path).suffix.lower()
     digest = spec.sha256.strip().lower() if spec.sha256 else None
     if digest:
         for path in folder.glob(f"{variable}_url_*_{digest[:8]}.*"):
             if (
                 path.is_file()
-                and not path.name.endswith((".json", ".part"))
+                and not path.name.endswith((".json", ".part", NO_SUFFIX))
                 and sha256_file(path) == digest
             ):
                 return path
@@ -1506,8 +1593,15 @@ def fetch_url(variable: str, spec: UrlOptions, request: Request, call: Call) -> 
         locked, f"forbids a download: {key_of(variable, 'url', None)} is not cached ({spec.url})"
     )
     token = digest[:8] if digest else hashlib.sha256(spec.url.encode()).hexdigest()[:8]
-    dest = folder / f"{variable}_url_{host}_{token}{suffix}"
+    dest = (
+        folder
+        / f"{variable}_url_{host}_{token}{NO_SUFFIX if suffix in PROGRAM_SUFFIXES else suffix}"
+    )
     got = http.download(call, spec.url, dest, digest)
+    bare = suffix in PROGRAM_SUFFIXES
+    _refuse_a_message(got, spec.url, bare)
+    if bare and (found := _suffix_of_answer(got)) is not None:
+        dest = dest.replace(dest.with_suffix(found))
     cache.record(
         call.data_root,
         dest,

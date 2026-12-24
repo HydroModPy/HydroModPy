@@ -83,6 +83,15 @@ as a DEM, a geology map or a stream network.
 dem = { sources = [{ source = "url", url = "https://example.org/dem.tif", sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", license = "CC-BY-4.0" }] }
 ```
 
+The address may be the one of a map service. A WCS answers from an address with no `.tif`, so the
+format is the one its answer names. A service that answers with an error message instead of a file
+is refused, and the message is shown.
+
+```toml
+[data]
+dem = { sources = [{ source = "url", url = "https://example.org/wcs?service=WCS&version=2.0.1&request=GetCoverage&coverageId=dem_25m&format=image/tiff&subset=E(380000,400000)&subset=N(6800000,6830000)" }] }
+```
+
 The file is downloaded into the data cache and read from there afterwards. HTTPS is accepted as
 it is. Plain HTTP needs the `sha256` of the file. Give a `license` if you want
 {doc}`hmp publish <../share/share-a-simulation>` to copy the file.
@@ -90,4 +99,5 @@ it is. Plain HTTP needs the `sha256` of the file. Give a `license` if you want
 ## Check what was read
 
 `hmp run project.toml --until data` loads the sources and stops before the mesh, so a wrong path
-or column shows in a few seconds. `hmp overview project.toml` draws what was loaded.
+or column shows in a few seconds. The run keeps the records it read. `hmp overview project.toml`
+draws what was loaded.

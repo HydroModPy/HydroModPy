@@ -117,7 +117,8 @@ site        my_catchment, 64.7 km2
 
 Compare the area with the one you know. An area near zero means that the outlet is beside the
 river. Move the point, or give a larger {toml}`site.snap_window`. `hmp overview project.toml`
-draws the catchment on its DEM.
+draws the catchment on its DEM. This run keeps the outline and the DEM of the catchment, and
+{doc}`/guides/build/cut-a-catchment` says how to write them in files.
 
 ## Run it
 

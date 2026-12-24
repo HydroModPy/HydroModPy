@@ -23,10 +23,10 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from typing import Any, NoReturn, Union, get_args, get_origin, get_type_hints
 
 from hydromodpy.call import LOCKFILE_NAME, MAX_DOWNLOAD_BYTES, Bounds, Call, Clock, profile_table
-from hydromodpy.errors import HmpError, exit_code_for
+from hydromodpy.errors import HmpError, UsageError, exit_code_for
 from hydromodpy.events import heard, tell
 from hydromodpy.screen import Screen, display, print_error, print_facts
 
@@ -99,7 +99,10 @@ def _add_argument(parser: argparse.ArgumentParser, parameter: inspect.Parameter,
     elif several:
         parser.add_argument(flag, dest=name, action="append", type=kind, default=None, help=text)
     else:
-        parser.add_argument(flag, dest=name, nargs=count, type=kind, default=default, help=text)
+        shown = {} if count is None else {"metavar": ("FIRST", "LAST")}
+        parser.add_argument(
+            flag, dest=name, nargs=count, type=kind, default=default, help=text, **shown
+        )
 
 
 def _add_common(parser: argparse.ArgumentParser, takes_call: bool) -> None:
@@ -137,6 +140,26 @@ def _add_common(parser: argparse.ArgumentParser, takes_call: bool) -> None:
     bounds.add_argument("--profile", action="store_true", help="print the time of each step")
 
 
+class _Parser(argparse.ArgumentParser):
+    """The parser of argparse, whose refusals are errors of HydroModPy, so `-o json` shows them."""
+
+    def error(self, message: str) -> NoReturn:
+        """Refuse a command line, its usage first.
+
+        Parameters
+        ----------
+        message : str
+            What is wrong, in the words of argparse.
+
+        Raises
+        ------
+        UsageError
+            Always.
+        """
+        self.print_usage(sys.stderr)
+        raise UsageError(f"{self.prog}: {message}", code="E001")
+
+
 def parser(verbs: dict[str, Callable]) -> argparse.ArgumentParser:
     """The parser of the command line, one command per verb.
 
@@ -152,7 +175,7 @@ def parser(verbs: dict[str, Callable]) -> argparse.ArgumentParser:
     """
     from importlib.metadata import version
 
-    top = argparse.ArgumentParser(prog="hmp", description="Catchment-scale groundwater models.")
+    top = _Parser(prog="hmp", description="Catchment-scale groundwater models.")
     top.add_argument(
         "-V", "--version", action="version", version=f"hydromodpy {version('hydromodpy')}"
     )
@@ -344,13 +367,15 @@ def main(argv: list[str] | None = None) -> int:
         pass  # completion is an extra of the shell, not of the models
     argv = list(sys.argv[1:] if argv is None else argv)
     warnings.showwarning = _say_a_warning
-    debug = False
+    debug = "--debug" in argv
+    # read before the parser, because a command line it refuses is told in JSON too
+    as_json = re.search(r"(^|\n)(-o|--output)[\n=]?json(\n|$)", "\n".join(argv)) is not None
     try:
         try:
             args = known.parse_args(argv)
-        except SystemExit as exit_request:  # `-V` and a bad usage print themselves
+        except SystemExit as exit_request:  # `-V` and `--help` print themselves
             return int(exit_request.code or 0)
-        debug = args.debug
+        debug, as_json = args.debug, args.output == "json"
         listening = nullcontext()
         if args.quiet:
             warnings.showwarning = partial(_say_a_warning, quiet=True)
@@ -375,6 +400,9 @@ def main(argv: list[str] | None = None) -> int:
     except (HmpError, KeyboardInterrupt, OSError) as error:
         if debug:
             raise
+        if as_json:  # the program that asked for JSON reads the standard output
+            said = {"error": str(error) or "stopped", "exit_code": exit_code_for(error)}
+            print(json.dumps(said, indent=2, ensure_ascii=False))
         print_error(str(error) or "stopped", tuple(getattr(error, "__notes__", ())))
         return exit_code_for(error)
 

@@ -32,7 +32,8 @@ print(model.ground.min(), model.ground.max())
 
 `prepared.site` holds the DEM and the catchment, `prepared.step` what the sources loaded,
 `prepared.grid` the mesh and `prepared.model` the {class}`hydromodpy.Model`. From a terminal,
-`hmp run project.toml --until mesh` plays the same steps and prints how many cells there are.
+`hmp run project.toml --until mesh` plays the same steps and keeps what they made in a run
+folder, see {doc}`cut-a-catchment`.
 
 ## Change the model, then run it
 

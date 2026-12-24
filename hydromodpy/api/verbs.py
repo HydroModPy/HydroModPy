@@ -22,6 +22,7 @@ from hydromodpy.config.load import load, read_assignments, value_of
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.errors import (
     CalibrationError,
+    DataError,
     HmpError,
     NotFoundError,
     PipelineError,
@@ -34,11 +35,12 @@ from hydromodpy.runs import run as reader
 from hydromodpy.runs.folder import now
 from hydromodpy.runs.run import Run
 
-PROJECT_FILE = "project.toml"
+PROJECT_FILES = ("project.toml", "project.json")
+"""Names of the project file of a folder, the first one found."""
 
-Project = Annotated[str, "project file, or the folder that holds project.toml"]
+Project = Annotated[str, "project file, TOML or JSON, or the folder that holds project.toml"]
 RunPath = Annotated[str, "folder of a run, or its name in the current folder for its last version"]
-Overlays = Annotated[list[str], "file laid over the project, may be repeated"]
+Overlays = Annotated[list[str], "TOML or JSON file laid over the project, may be repeated"]
 Sets = Annotated[list[str], "key.path=value laid over the project, may be repeated"]
 
 
@@ -64,7 +66,9 @@ def project_file(path: str | Path) -> Path:
         When there is no project file at this place.
     """
     file = Path(path).expanduser()
-    file = file / PROJECT_FILE if file.is_dir() else file
+    if file.is_dir():
+        there = [file / name for name in PROJECT_FILES if (file / name).is_file()]
+        file = there[0] if there else file / PROJECT_FILES[0]
     if not file.is_file():
         raise NotFoundError(f"no project file at {file}, `hmp init` writes one", code="E823")
     return file.resolve()
@@ -149,7 +153,7 @@ def run(
     set: Sets = (),  # noqa: A002
     force: Annotated[bool, "compute again even when the same solution is there"] = False,
     resume: Annotated[bool, "take the last failed or stopped run of this name again"] = False,
-    until: Annotated[str | None, "stop after this step: site, data, mesh, model"] = None,
+    until: Annotated[str | None, "solve nothing, stop after site, data, mesh or model"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
     """Run a project file and give its run.
@@ -167,7 +171,8 @@ def run(
     resume : bool, optional
         Take the last failed or stopped run of this name again.
     until : str | None, optional
-        Step to stop after: site, data, mesh or model. None plays the whole run.
+        Step to stop after, without a solve: site, data, mesh or model. It is `[run] until`, and
+        None leaves the one of the project.
     call : Call | None, optional
         Bounds, data root, stop flag and clock of the work, None for a local call that allows every
         host and path.
@@ -175,24 +180,20 @@ def run(
     Returns
     -------
     dict[str, Any]
-        Description of the run, or with `until` the keys `prepared`, `cells` and `root`.
+        Description of the run.
 
     Raises
     ------
     UsageError
         When the project has a `[sites]` table.
     """
-    from hydromodpy.pipeline.prepare import prepare
     from hydromodpy.pipeline.run import run as play
 
+    set = [*set, f'run.until="{until}"'] if until is not None else set  # noqa: A001
     loaded = project_of(project, overlay, set)
     call = loaded.call(call)
     if loaded.sites is not None:
         raise UsageError(f"{project} has a [sites] table, play it with `hmp campaign`", code="E001")
-    if until is not None:
-        prepared = prepare(loaded, call, until=until)
-        cells = prepared.grid.n_cells if prepared.grid is not None else None
-        return {"prepared": until, "cells": cells, "root": str(call.root)}
     return described(play(loaded, call, force=force, resume=resume))
 
 
@@ -226,15 +227,19 @@ def check(
         Keys `project`, `run` and `valid`, with `faces` and `periods` when `inputs` is True.
     """
     from hydromodpy.pipeline.site import check_dem_file
+    from hydromodpy.runs.export import check_destinations, targets_of
 
     loaded = project_of(project, overlay, set)
-    check_dem_file(loaded, loaded.call(call))
+    call = loaded.call(call)
+    check_dem_file(loaded, call)
+    check_destinations(targets_of(loaded.export), call.root, call)
     said = {"project": str(project_file(project)), "run": loaded.run.name, "valid": True}
     if inputs:
         from hydromodpy.pipeline.prepare import prepare
 
-        model = prepare(loaded, call).model
-        said |= {"faces": model.ground.size, "periods": model.time.ends.size}
+        made = prepare(loaded, call, until=loaded.run.until or "model")
+        said |= {} if made.grid is None else {"faces": made.grid.n_cells}
+        said |= {} if made.model is None else {"periods": made.model.time.ends.size}
     return said
 
 
@@ -591,6 +596,7 @@ def described(run: Run) -> dict[str, Any]:
     from hydromodpy.runs.label import label
 
     outcome, judged = run.outcome(), label(run)
+    facts = run.manifest()["facts"] if run.status == "completed" else {}
     return {
         "run": str(run.path),
         "run_id": run.run_id,
@@ -600,6 +606,7 @@ def described(run: Run) -> dict[str, Any]:
         "started": outcome["started_at"],
         "ended": outcome["ended_at"],
         "error": outcome["error"],
+        **{key: facts[key] for key in ("until", "area_km2", "cells") if facts.get("until")},
     }
 
 
@@ -771,6 +778,7 @@ def export(
     solute: Annotated[str | None, "solute of a concentration"] = None,
     nodata: Annotated[float | None, "value of an empty pixel"] = None,
     deliver_to: Annotated[list[str], "folder or ftp, ftps, sftp address that gets a copy"] = (),
+    deliver: Annotated[bool, "write nothing, send the exports that did not arrive"] = False,
     list: Annotated[bool, "say what the run can export, and write nothing"] = False,  # noqa: A002
     call: Call | None = None,
 ) -> Any:
@@ -812,6 +820,8 @@ def export(
         Value of an empty pixel.
     deliver_to : list[str], optional
         Folders or ftp, ftps, sftp addresses that get a copy.
+    deliver : bool, optional
+        Write nothing, and send the exports of the run that did not arrive, or changed since.
     list : bool, optional
         Say what the run can export, and write nothing.
     call : Call | None, optional
@@ -821,9 +831,23 @@ def export(
     Returns
     -------
     Any
-        Paths of the written files, or what the run can export.
+        Paths of the written files, what the run can export, or what `deliver` sent.
+
+    Raises
+    ------
+    UsageError
+        When `deliver` comes with another option.
+    DataError
+        When a file is still not delivered.
     """
-    from hydromodpy.runs.export import ExportOptions, available
+    from hydromodpy.runs.export import (
+        ExportOptions,
+        available,
+        check_destinations,
+        deliver_again,
+        options_of,
+        targets_of,
+    )
     from hydromodpy.runs.export import export as write
 
     given = {
@@ -832,8 +856,23 @@ def export(
     if zone_id is not None:
         given["space"] = {"path": space, "zone_id": zone_id}
     found = run_of(run)
+    if deliver:
+        if list or given:
+            raise UsageError("--deliver sends the exports already written, alone", code="E001")
+        sent = deliver_again(found, call)
+        failed = sent[~sent["state"].isin(["sent", "already there"])]
+        if len(failed):
+            first = failed.iloc[0]
+            raise DataError(
+                f"{len(failed)} of {len(sent)} files are not delivered. {first['file']}: "
+                f"{first['state']}",
+                code="E205",
+            )
+        return sent
     if list or not variable:
         return available(found)
+    if deliver_to:
+        check_destinations(targets_of([options_of(given)]), found.path.parent.parent, call)
     return [str(file) for file in write(found, given, call)]
 
 

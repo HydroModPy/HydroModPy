@@ -15,6 +15,7 @@ import hashlib
 import ipaddress
 import os
 import random
+import re
 import socket
 import time
 from dataclasses import dataclass
@@ -33,6 +34,10 @@ from hydromodpy.options import Numbers, dev, expert
 RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 CHUNK = 64 * 1024
+HEAD_CHARS = 4096
+"""Characters read at the head of an answer, to see whether it is a message."""
+MESSAGE_CHARS = 300
+"""Characters shown of the message a server sends in place of a file."""
 SIGNATURE_KEYS = frozenset({"x-amz-signature", "signature", "token", "sig"})
 """Query keys of a signed URL. A user URL that carries one is refused."""
 
@@ -867,6 +872,29 @@ def _disposition_name(header: str | None) -> str | None:
     return PurePosixPath(name.replace("\\", "/")).name or None if name else None
 
 
+def first_words(path: Path, content_type: str | None) -> str:
+    """The first words of a downloaded text, without its tags, empty for a binary file.
+
+    Parameters
+    ----------
+    path : Path
+        File downloaded. Set in `data.http.download` or `data.source`.
+    content_type : str | None
+        Type the server gave it.
+
+    Returns
+    -------
+    str
+        At most `MESSAGE_CHARS` characters on one line.
+    """
+    said = (content_type or "").lower()
+    if not any(word in said for word in ("text/", "xml", "json")):
+        return ""
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        text = handle.read(HEAD_CHARS)
+    return " ".join(re.sub(r"<[^>]*>", " ", text).split())[:MESSAGE_CHARS]
+
+
 def resolve(call: Call, url: str, *, pinned: bool = False) -> Resolved:
     """Follow the redirects of a HEAD request, the guards at every hop, and keep its headers.
 
@@ -1006,10 +1034,12 @@ def download(call: Call, url: str, path: Path | str, sha256: str | None = None) 
         session.close()
     found = digest.hexdigest()
     if sha256 is not None and found != sha256:
+        words = first_words(partial, headers.get("Content-Type"))
         partial.unlink(missing_ok=True)
         raise DataError(
             f"{target.name} downloaded from {url} hashes to {found}, and the config pins sha256 "
-            f"{sha256} for it. Nothing was kept. Check the pin or the URL",
+            f"{sha256} for it. Nothing was kept. Check the pin or the URL"
+            + (f". The answer starts with: {words}" if words else ""),
             code="E203",
         )
     partial.replace(target)

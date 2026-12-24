@@ -46,6 +46,36 @@ A document that names a file outside its folder is refused with `E107` before an
 run. `progress` reads the outcome of the last run of a folder, whose heartbeat tells a live run
 from a dead one.
 
+## From the command line
+
+A portal such as Galaxy or a WPS server often calls a command and not a Python function. `hmp`
+reads a `.json` file wherever it reads a `.toml` one: the project, an overlay, a base file. The
+document has the keys of a project file, a date is a text, and `null` is a field left empty, which
+counts as a key that is not written.
+
+```json
+{
+  "run": {"name": "nancon", "until": "site"},
+  "site": {"outlet": [389285.9, 6816518.7], "snap_window": "150 m", "buffer": "10 %"},
+  "data": {"dem": "inputs/dem.tif"},
+  "export": [{"variable": "catchment", "file": "nancon.gpkg"}]
+}
+```
+
+```bash
+hmp check request.json -o json
+hmp run request.json -o json --allow-host data.example.org --allow-root . --seconds 600
+hmp run template.toml --overlay form.json -o json
+```
+
+The last line keeps the choices of the portal in a template and lets the form write only its own
+keys. With `-o json` the standard output holds one JSON object, the description of the run or
+`{"error": ..., "exit_code": ...}`, and the steps go to the standard error. The exit code is 0 for a
+run that is complete.
+
+These options bound what a run may reach, they do not judge the document. When a stranger writes it
+whole, call `job`, which also refuses base files and paths out of the folder.
+
 ## What makes two runs safe
 
 Two jobs may run in two threads of one process. A run holds no global state: what bounds it is

@@ -38,7 +38,7 @@ from hydromodpy.runs.score import observed_on, record_of
 from . import theme
 from .backdrop import outline_of
 from .quantities import MM_PER_DAY, shown
-from .timeseries import catchment_recharge, record_on
+from .timeseries import catchment_recharge, record_on, saved_bounds_of
 from .zones import saturated_thickness, zone_area, zone_cells
 
 SECONDS_PER_DAY = 86_400.0
@@ -243,7 +243,7 @@ def recession_table(
     """
     if skip < 0:
         raise DisplayError(f"skip must be non-negative, got {skip}", code="E700")
-    bounds = np.asarray(run.dataset()["time_bounds"].values)
+    bounds = saved_bounds_of(run)
     if bounds.shape[0] < min_points + 1:
         raise DisplayError(
             f"{run.name} has {bounds.shape[0]} period(s), a recession needs {min_points + 1} at least",

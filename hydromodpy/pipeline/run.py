@@ -30,12 +30,12 @@ from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
 from hydromodpy.config.explain import moved_keys
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.config.write import project_text
-from hydromodpy.errors import HmpError, PipelineError, SolverError
-from hydromodpy.events import count, detail, doing, logged, note
+from hydromodpy.errors import ConfigError, HmpError, NotFoundError, PipelineError, SolverError
+from hydromodpy.events import count, detail, doing, logged, note, warn
 from hydromodpy.io import atomic_write_text, sha256_file
 from hydromodpy.model import Model, changed
 from hydromodpy.model.periods import window_of, windows
-from hydromodpy.pipeline.data import DataStep
+from hydromodpy.pipeline.data import area_of
 from hydromodpy.pipeline.estimates import recharge_reports
 from hydromodpy.pipeline.figures import draw_run
 from hydromodpy.pipeline.ground import ground_reports
@@ -47,9 +47,15 @@ from hydromodpy.pipeline.prepare import (
     time_of,
     transports_of,
 )
-from hydromodpy.pipeline.record import keep_solver, last_lines, record, write_profile
+from hydromodpy.pipeline.record import (
+    keep_solver,
+    last_lines,
+    record,
+    record_prepared,
+    write_profile,
+)
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.runs.export import export, reaches
+from hydromodpy.runs.export import check_destinations, export, reaches, targets_of
 from hydromodpy.runs.folder import (
     RunFolder,
     beat,
@@ -197,8 +203,16 @@ def run(
         window, and `Run.chain` gives them all.
     """
     call = shared_time(project.call(call, show=show))
+    if undelivered is None:  # a campaign asked the servers once, before its first case
+        check_destinations(targets_of(project.export), call.root, call)
+    if project.run.until is not None and model is not None:
+        raise ConfigError(
+            f'[run] until = "{project.run.until}" stops before the solve, and a Model is given to '
+            "be solved: remove one of the two",
+            code="E101",
+        )
     asked = Asked(model, force, resume, on_step, forcing)
-    if project.run.chunk is None:
+    if project.run.chunk is None or project.run.until is not None:
         done, _ = _play(project, call, asked, project.run.name)
     else:
         done = _play_windows(project, call, asked)
@@ -212,7 +226,12 @@ def run(
                     count(k, len(project.export), f"{k} of {len(project.export)} exports")
                     held = [p for p in done.chain() if reaches(p, request.time, request.period)]
                     for part in held or [done]:
-                        files += export(part, request, call, undelivered=failed)
+                        try:
+                            files += export(part, request, call, undelivered=failed)
+                        except NotFoundError as error:
+                            if project.run.until is None:
+                                raise
+                            warn(f"not exported, the run stops before it: {error.message}")
                 note(f"files: {len(files)}")
         if draw:
             draw_run(project.figures, done, call)
@@ -475,7 +494,9 @@ def _fill(
             note(
                 f"keys away from their default: {', '.join(f'{k} = {v}' for k, v in moved.items())}"
             )
-        prepared = dataclasses.replace(prepared or prepare_inputs(project, call), call=call)
+        until = project.run.until
+        prepared = prepared or prepare_inputs(project, call, until or "data")
+        prepared = dataclasses.replace(prepared, call=call)
         identity = Identity.of(prepared, window)
         # a changed Model is compared with the one the project gives, so that one is built first
         if asked.model is not None:
@@ -500,10 +521,17 @@ def _fill(
             withdraw(folder)
             note(f"the same solution is in {twin.name}, nothing is solved")
             return open_folder(twin), prepared
-        prepared = prepared if prepared.model is not None else prepare_model(prepared)
-        solved = dataclasses.replace(prepared, model=model_to_solve(prepared, asked, window))
-        identity.write(folder, solved, forced=asked.forcing is not None)
-        _solve_and_record(folder, solved, works, asked)
+        if until in ("mesh", "model") or (until is None and prepared.model is None):
+            prepared = prepare_model(prepared, until or "model")
+        if until is None:
+            solved = dataclasses.replace(prepared, model=model_to_solve(prepared, asked, window))
+            identity.write(folder, solved, forced=asked.forcing is not None)
+            _solve_and_record(folder, solved, works, asked)
+        else:
+            identity.write(folder, prepared, forced=False)
+            with doing(call, "record"):
+                record_prepared(folder, prepared)
+            folder.facts |= {"until": until, "area_km2": area_of(prepared.site)}
         write_readme(folder.path, folder.name, project.study)
         write_profile(folder, call.clock)
         folder.facts |= asked.facts
@@ -604,7 +632,12 @@ class Identity:
         options["data"].pop("network")  # how the files are downloaded changes no number either
         options["run"] = project.run.model_dump(mode="json", include=set(SOLUTION_RUN_KEYS))
         options["run"]["storage"] = project.run.storage.model_dump(include=STORAGE_KEYS)
-        brought = [f for loaded in prepared.step.loaded.values() for f in loaded.files]
+        until = project.run.until
+        if until is not None:  # a run that stops early is never taken for the solved one
+            options["run"]["until"] = until
+        brought = [*prepared.site.files]
+        if prepared.step is not None:
+            brought = [f for loaded in prepared.step.loaded.values() for f in loaded.files]
         named = files_named([getattr(project, name) for name in SOLUTION_SECTIONS], root)
         modules = [module_of(project.solver.name), *(m for _, m, _ in transports_of(project))]
         parents, chain = [], None
@@ -613,11 +646,14 @@ class Identity:
             chain = {"id": window.chain, "index": window.index, "count": window.count}
         if window is not None and window.previous is not None:
             parents = [parent_row(window.previous)]
-        parents += parents_named(project, root, start=not parents)
+        if until not in ("site", "data"):
+            parents += parents_named(project, root, start=not parents)
+        # nothing is solved after `until`, so no program is needed, nor written in the key
+        programs = [name for module in modules for name in binaries_of(module)]
         return cls(
             options,
             input_rows([*brought, *named], root),
-            tuple(bin_dir() / name for module in modules for name in binaries_of(module)),
+            tuple(bin_dir() / name for name in programs) if until is None else (),
             parents,
             chain,
         )
@@ -648,17 +684,18 @@ class Identity:
         lost = self.edits.lost if self.edits is not None else ()
         why = f"a script changed {', '.join(lost)}" if lost else None
         project, step = prepared.project, prepared.step
-        reports = ground_reports(prepared.ground)
-        # the reports read the records over the whole run, not over one window
-        reports |= recharge_reports(
-            project, prepared.site, step, time_of(project.run), prepared.soil
-        )
+        reports = {} if prepared.ground is None else ground_reports(prepared.ground)
+        if step is not None:
+            # the reports read the records over the whole run, not over one window
+            reports |= recharge_reports(
+                project, prepared.site, step, time_of(project.run), prepared.soil
+            )
         document = {
             "run_id": folder.run_id,
             "solution_key": folder.key,
             "origin": "project" if self.edits is None and not forced else "script",
             "replayable": {"ok": why is None, "why": why},
-            "inputs": _with_licences(self.inputs, step),
+            "inputs": _with_licences(self.inputs, prepared),
             "binaries": {b.name: sha256_file(b) for b in self.binaries if b.is_file()},
             "parents": self.parents,
             "chain": self.chain and self.chain | {"id": self.chain["id"] or folder.run_id},
@@ -747,25 +784,28 @@ def _dump(section: object) -> object:
     return section.model_dump(mode="json")
 
 
-def _with_licences(inputs: list[dict], step: DataStep) -> list[dict]:
+def _with_licences(inputs: list[dict], prepared: Prepared) -> list[dict]:
     """The input rows, with the source and the licence of the ones a data source brought.
 
     Parameters
     ----------
     inputs : list[dict]
         Input rows, from `runs.identity.input_rows`.
-    step : DataStep
-        Loaded data of the run, from `pipeline.data.data_of`.
+    prepared : Prepared
+        Site and loaded data of the run, with the provenance of their files.
 
     Returns
     -------
     list[dict]
         Rows with the source and the licence of the files a data source brought.
     """
+    brought = [prepared.site.provenance]
+    if prepared.step is not None:
+        brought += [loaded.provenance for loaded in prepared.step.loaded.values()]
     known = {
         entry.sha256: {"source": entry.source, "license": entry.license}
-        for loaded in step.loaded.values()
-        for entry in loaded.provenance
+        for entries in brought
+        for entry in entries
     }
     return [row | known.get(row["sha256"], {}) for row in inputs]
 

@@ -21,10 +21,10 @@ def _option(action: argparse.Action) -> tuple:
     else:
         name = ", ".join(action.option_strings)
         if action.nargs != 0:
-            metavar = action.metavar or action.dest.upper()
-            name += " " + (
-                " ".join([metavar] * action.nargs) if action.nargs in (2, 3) else metavar
-            )
+            shown = action.metavar or action.dest.upper()
+            if isinstance(shown, str):  # a tuple names each value, --period FIRST LAST
+                shown = [shown] * (action.nargs if isinstance(action.nargs, int) else 1)
+            name += " " + " ".join(shown)
     text = (action.help or "").replace("%(default)s", str(action.default))
     if action.choices:
         text += f" One of {', '.join(map(str, action.choices))}."

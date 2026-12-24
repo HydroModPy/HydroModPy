@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -51,7 +52,7 @@ from hydromodpy.io import read_document, sha256_file, write_document
 from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.runs import FORMATS
 from hydromodpy.runs.changes import Changes, changes
-from hydromodpy.runs.deliver import deliver, without_password
+from hydromodpy.runs.deliver import check_destination, deliver, delivered, without_password
 from hydromodpy.runs.folder import now
 from hydromodpy.runs.formats import Format, Reduced, WriteContext
 from hydromodpy.runs.run import Run
@@ -71,6 +72,7 @@ QUANTILE = re.compile(r"^p(\d+)$")  # `p10` is the 10 % quantile
 RATE = re.compile(r"^(.*\S)\s*s-1$")  # a unit per second, whose sum over time is a total
 MESH = "mesh"  # the mesh itself, for the msh format
 RUN = "run"  # the run itself, for the metadata formats of the annex
+INPUTS = "inputs"  # the files the run read, copied as they are
 RASTER_PREFIX = "terrain/"
 PATHLINES = "pathlines"
 LAYERS = (*CATCHMENT_TABLES, *NETWORK_TABLES.values(), PATHLINES)
@@ -82,6 +84,7 @@ DEFAULTS = {
     "mesh": "msh",
     "layer": "geopackage",
     "raster": "geotiff",
+    "inputs": "copy",
 }
 """The format of each kind when neither `format` nor `file` names one."""
 
@@ -106,7 +109,8 @@ class ExportOptions(Options):
 
     variable: str | list[str] = Field(
         description="What is written: a field, a series, a table, a layer, a `terrain/<name>` "
-        "raster, `mesh` for the mesh itself or `run` for the description of the run.",
+        "raster, `mesh` for the mesh itself, `run` for the description of the run, or `inputs` for a "
+        "copy of the files the run read.",
         examples=["water_table_depth", ["head", "seepage"]],
     )
     time: str | dt.date | None = user(
@@ -287,7 +291,7 @@ def variable_names(registry: Changes | None = None) -> list[str]:
     """
     registry = registry or changes()
     rasters = [f"{RASTER_PREFIX}{name}" for name in STORED_RASTERS]
-    names = [*FIELDS, *TABLES, *LAYERS, *SERIES, *rasters, MESH, RUN]
+    names = [*FIELDS, *TABLES, *LAYERS, *SERIES, *rasters, MESH, RUN, INPUTS]
     known = {*names, *(c.old for c in registry.conversions if c.new)}
     return sorted(known)
 
@@ -311,8 +315,8 @@ def kind_of(variable: str, registry: Changes | None = None) -> str:
     registry = registry or changes()
     if variable == MESH:
         return "mesh"
-    if variable == RUN:
-        return "run"
+    if variable in (RUN, INPUTS):
+        return variable
     if variable.startswith(RASTER_PREFIX):
         return "raster"
     current = registry.current("field", variable)
@@ -332,6 +336,7 @@ _REFUSED: dict[str, tuple[str, tuple[str, ...]]] = {
     "table": ("is a table and exports as it is", ("space", "every", "statistic", "layer")),
     "mesh": ("is the mesh, it has no cells to reduce", _FIXED),
     "run": ("is the run itself, it only describes it", _FIXED),
+    "inputs": ("copies whole files", (*_FIXED, "file", "crs", "resolution")),
     "layer": ("is a fixed layer of the catchment", _FIXED),
     "raster": ("is a terrain raster on its own pixels", (*_FIXED, "resolution")),
 }
@@ -650,8 +655,11 @@ def available(run: Run) -> pd.DataFrame:
         units = run.table("timeseries").groupby("variable")["unit"].first()
         rows += [(name, "series", unit, "stored", "time") for name, unit in units.items()]
     rows += [(name, "raster", "", "stored", "y, x") for name in _rasters_of(run)]
-    rows.append((MESH, "mesh", "m", "stored", "node, edge, face"))
+    if "node_x" in run.dataset():
+        rows.append((MESH, "mesh", "m", "stored", "node, edge, face"))
     rows.append((RUN, "run", "", "the run itself", "folder"))
+    if run.provenance()["inputs"]:
+        rows.append((INPUTS, "inputs", "", "the files it read", "files"))
     return pd.DataFrame(rows, columns=["name", "kind", "units", "source", "dimensions"])
 
 
@@ -958,7 +966,9 @@ def export(
     format_name = _format_of(o, run.changes)
     writer = FORMATS[format_name]
     folder, target = _destination(run, o, writer)
-    grid = run.grid()
+    # a run that stopped before its mesh still gives its layers, its rasters and its tables
+    of_cells = {kind_of(name, run.changes) for name in variables_of(o)} & {"field", "mesh"}
+    grid = run.grid() if of_cells or "node_x" in run.dataset() else None
     selection = _selection_of(run, o.time, o.period)
     conversions: list[dict[str, str]] = []
     parts = []
@@ -978,12 +988,10 @@ def export(
         written += writer.function(context)
     _record(run, o, written, conversions)
     for target in o.deliver_to or ():
-        # the windows of a chain write files of the same name, so each one has its folder there
-        place = f"{target.rstrip('/')}/{run.name}" if run.provenance()["chain"] else target
         try:
             deliver(
                 written,
-                place if "://" in place else root / Path(place).expanduser(),
+                _address_of(target, run),
                 call=call,
                 tries=o.delivery_tries,
                 wait_s=o.delivery_wait,
@@ -994,6 +1002,122 @@ def export(
             warn(str(error))  # said now, whatever fails after
             undelivered.append(error)
     return written
+
+
+def _address_of(target: str, run: Run) -> str:
+    """Give the full address of a destination for a run.
+
+    Parameters
+    ----------
+    target : str
+        Destination as written. From `ExportOptions.deliver_to`.
+    run : Run
+        Run whose files are sent.
+
+    Returns
+    -------
+    str
+        Address, a local folder being read from the root of the project.
+    """
+    # the windows of a chain write files of the same name, so each one has its folder there
+    place = f"{target.rstrip('/')}/{run.name}" if run.provenance()["chain"] else target
+    return place if "://" in place else str(run.path.parent.parent / Path(place).expanduser())
+
+
+def check_destinations(targets: Iterable[str], root: Path, call: Call | None) -> None:
+    """Refuse a destination that would not take its files, before anything is computed.
+
+    Each address is asked once: see `runs.deliver.check_destination`.
+
+    Parameters
+    ----------
+    targets : Iterable[str]
+        Destinations as written, from `runs.export.targets_of`.
+    root : Path
+        Folder of the project, where a relative folder is read from. From `Call.root`.
+    call : Call | None
+        Bounds of the delivery, None for no limit.
+    """
+    for target in dict.fromkeys(targets):
+        place = target if "://" in target else Path(root) / Path(target).expanduser()
+        check_destination(place, call=call)
+
+
+def targets_of(requests: Iterable[ExportOptions]) -> list[str]:
+    """Give the destinations of export requests, in their order.
+
+    Parameters
+    ----------
+    requests : Iterable[ExportOptions]
+        Export requests of a project. From `ProjectBase.export`.
+
+    Returns
+    -------
+    list[str]
+        Destinations as written, one twice when two requests name it.
+    """
+    return [target for request in requests for target in request.deliver_to or ()]
+
+
+def deliver_again(run: Run, call: Call | None = None) -> pd.DataFrame:
+    """Send the exports of a run that did not reach their destination, or changed since.
+
+    `exports/index.json` says what was to be sent and where, and `published.jsonl` what arrived.
+    A file that arrived and did not change is not sent.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose exports are sent.
+    call : Call | None, optional
+        Bounds of the delivery, None for no limit.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per file and address: `file`, `to` and `state`, which is `sent`, `already there` or
+        the reason of the failure.
+
+    Raises
+    ------
+    NotFoundError
+        When no export of the run names a destination.
+    """
+    index = run.path / EXPORTS_DIR / "index.json"
+    entries = read_document(index, INDEX).get("exports", []) if index.is_file() else []
+    arrived, rows, last = delivered(run.path), [], {}
+    for entry in entries:  # two files of one name overwrite each other there: the last one stays
+        for target in options_of(entry["request"]).deliver_to or ():
+            to = _address_of(target, run)
+            last |= {(Path(held["path"]).name, to): held["path"] for held in entry["files"]}
+    for entry in entries:
+        request = options_of(entry["request"])
+        for target in request.deliver_to or ():
+            to = _address_of(target, run)
+            for held in entry["files"]:
+                file = run.path / held["path"]
+                state, kept = "sent", last[file.name, to]
+                if held["path"] != kept:
+                    state = f"not sent, {kept} has the same name there"
+                elif file.is_file() and arrived.get((file.name, to)) == sha256_file(file):
+                    state = "already there"
+                else:
+                    try:
+                        deliver(
+                            file,
+                            to,
+                            call=call,
+                            tries=request.delivery_tries,
+                            wait_s=request.delivery_wait,
+                        )
+                    except (HmpError, OSError) as error:
+                        state = str(error)
+                rows.append((held["path"], to, state))
+    if not rows:
+        raise NotFoundError(
+            f"no export of {run.name} names a destination, give one with --deliver-to", code="E002"
+        )
+    return pd.DataFrame(rows, columns=["file", "to", "state"])
 
 
 def reaches(run: Run, time: Any = None, period: Any = None) -> bool:
@@ -1015,7 +1139,7 @@ def reaches(run: Run, time: Any = None, period: Any = None) -> bool:
     """
     try:
         _selection_of(run, time, period)
-    except ConfigError:
+    except (ConfigError, NotFoundError):
         return False
     return True
 
@@ -1037,7 +1161,12 @@ def _selection_of(run: Run, time: Any, period: Any) -> Selection:
     Selection
         Selected periods, every one when neither is given.
     """
-    bounds = _epoch(run.dataset()["time_bounds"].values)
+    data = run.dataset()
+    if "time_bounds" not in data:
+        if time is not None or period is not None:
+            raise NotFoundError(f"{run.name} has no date, nothing was solved", code="E002")
+        return Selection(np.arange(0), np.empty((0, 2), dtype=np.int64))
+    bounds = _epoch(data["time_bounds"].values)
     ends = bounds[:, 1].astype("datetime64[s]")
     indices = np.arange(len(ends))
     if time is not None:
@@ -1130,6 +1259,8 @@ def _reduce_one(
         return Reduced("mesh", MESH, units="m")
     if kind == "run":
         return Reduced("run", RUN, name=run.name)
+    if kind == "inputs":
+        return Reduced("inputs", INPUTS)
     if kind == "raster":
         return _read_raster(run, name)
     if kind == "layer":
@@ -1326,7 +1457,7 @@ def _reduce_field(
         if options.statistic == "sum" and options.space is None:
             raise _refused(f"{name} does not vary in time, it has no sum over time: use mean")
         # one nominal period of one second, so the reductions run unchanged
-        last = selection.bounds[-1, 1]
+        last = selection.bounds[-1, 1] if len(selection.bounds) else 1  # nothing was solved
         selection = Selection(np.asarray([0]), np.asarray([[last - 1, last]]))
         field = field.expand_dims(time=selection.ends)
     if "layer" in field.dims:

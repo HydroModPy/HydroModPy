@@ -193,9 +193,10 @@ def _project(root: Path) -> dict:
     dict
         Row of the check, `ko` when the file is refused.
     """
+    from hydromodpy.api.verbs import project_file
     from hydromodpy.config.load import load
 
-    file = root / "project.toml"
+    file = project_file(root)
     if not file.is_file():
         return _row("project", "ok", f"no project.toml in {root}", "`hmp init` writes one")
     try:

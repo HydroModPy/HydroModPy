@@ -45,6 +45,12 @@ SECRET = re.compile(
 )
 """A `password = ...` style assignment whose value is a secret."""
 
+QUERY_SECRET = re.compile(
+    r"(?i)([?&][\w-]*(?:key|token|auth|sig|signature|pass|passwd|password|pwd|secret)=)"
+    r"(?!<)[^&\s\"']+"
+)
+"""A key inside the query of an address, `?apikey=...`. It ends at the next `&`."""
+
 URL_SECRET = re.compile(r"(\w+://[^\s/:@\"']+:)(?!<)[^\s/@\"']+(?=@)")
 """The password inside an address, `ftp://user:password@host`."""
 
@@ -82,7 +88,7 @@ def privacy(folder: Path | str) -> list[str]:
                 found.append(f"{where}: a host, user or pid key")
             for mail in EMAIL.findall(line):
                 found.append(f"{where}: the e-mail {mail}")
-            if SECRET.search(line) or URL_SECRET.search(line):
+            if any(one.search(line) for one in (SECRET, URL_SECRET, QUERY_SECRET)):
                 found.append(f"{where}: a secret")
     return found
 
@@ -151,6 +157,24 @@ def text_files(folder: Path) -> list[Path]:
         for p in sorted(Path(folder).rglob("*"))
         if p.is_file() and p.suffix.lower() in TEXT_SUFFIXES
     ]
+
+
+def without_secrets(text: str) -> str:
+    """The same text with the passwords and the keys of its addresses taken out.
+
+    Parameters
+    ----------
+    text : str
+        Text of a document that leaves the machine. Set in
+        `runs.formats.copy_inputs` or `runs.privacy._redact_text`.
+
+    Returns
+    -------
+    str
+        Text with `<secret>` in the place of each one.
+    """
+    text = QUERY_SECRET.sub(rf"\1{REDACTED_SECRET}", text)
+    return URL_SECRET.sub(rf"\1{REDACTED_SECRET}", text)
 
 
 def _redact_document(path: Path, text: str, root: Path) -> str:
@@ -253,7 +277,7 @@ def _redact_text(text: str, root: Path) -> str:
         text = re.sub(rf"\b{re.escape(host)}\b", "<host>", text)
     if user:
         text = re.sub(rf"\b{re.escape(user)}\b", "<user>", text)
-    text = URL_SECRET.sub(rf"\1{REDACTED_SECRET}", text)
+    text = without_secrets(text)
     text = WINDOWS_PATH.sub(relative, text)
     text = POSIX_PATH.sub(relative, text)
     text = EMAIL.sub(REDACTED_MAIL, text)

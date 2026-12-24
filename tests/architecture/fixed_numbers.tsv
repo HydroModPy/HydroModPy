@@ -34,6 +34,8 @@ data/dem.py	RGE_ALTI_WATER_M	code	The altitude the IGN layer draws over the sea 
 data/dem.py	_NODATA	code	The value that marks a missing pixel in the DEM files written by HydroModPy.
 data/dem.py	_STRIP_ROWS	machine	Rows of the RGE ALTI masked at a time to spare memory, the result is the same for any value.
 data/http.py	CHUNK	machine	Bytes of a download read at a time.
+data/http.py	HEAD_CHARS	code	Enough of an answer to tell a message from a file. It moves no number.
+data/http.py	MESSAGE_CHARS	code	How much of the message of a map service a refusal shows. It moves no number.
 data/landcover.py	BUILT_UP_CLASS	code	The WorldCover class number of built-up land.
 data/landcover.py	CCI_CURVE_NUMBERS	law	Curve numbers of the GCN250 table (Jaafar et al. 2019), the key curve_number_table replaces it.
 data/landcover.py	CLC_TO_CCI	code	Correspondence of the CORINE Land Cover classes with the ESA CCI classes of the curve number table, the key classes changes any line.

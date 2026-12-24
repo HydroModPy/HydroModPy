@@ -70,6 +70,7 @@ from hydromodpy.pipeline.trial import (
     with_values,
     written_value,
 )
+from hydromodpy.runs.export import check_destinations, targets_of
 from hydromodpy.runs.folder import log_of, now, stem_of
 from hydromodpy.runs.identity import packages, source_digest
 from hydromodpy.runs.run import Run
@@ -171,10 +172,19 @@ def calibrate(
     }
     given = {name: value for name, value in given.items() if value is not None}
     options, steps = asked_of(project, until, given)
+    if project.run.until is not None:
+        raise ConfigError(
+            f'[run] until = "{project.run.until}" solves nothing, and a calibration solves every '
+            "trial: take it out",
+            code="E101",
+        )
     cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
     _check_every_phase(options, steps, cases)
     name = options.name or f"{project.run.name}_calibration"
     question = _asked(options, steps, cases, Path(call.root))
+    check_destinations(
+        targets_of(project.export), call.root, call
+    )  # the runs it keeps deliver their exports
     journal = open_journal(Path(call.root), name, question, force=force)
     if isinstance(journal, Session):
         if _same_files(journal.document):

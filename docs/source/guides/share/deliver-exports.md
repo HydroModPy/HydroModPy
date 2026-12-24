@@ -18,8 +18,8 @@ deliver_to = ["deliveries"]
 ```
 
 The files of the block go into the destination under their names. A relative local path is read
-from the project folder, and a local folder that does not exist is created. A typo in a path is
-therefore not an error. A run cut in windows with {toml}`run.chunk` delivers each window in a
+from the project folder, and a local folder that does not exist is created. The folder of a server
+must exist. A run cut in windows with {toml}`run.chunk` delivers each window in a
 folder of its own.
 
 The same from a terminal, on a run that is done:
@@ -29,7 +29,15 @@ hmp export runs/demo head --time last --file head_last.tif --deliver-to deliveri
 ```
 
 Each delivery is a line of `published.jsonl` in the run folder, with the file, the destination,
-its digest, its size and the number of attempts.
+its state, its digest, its size and the number of attempts.
+
+## The check before the run
+
+Every destination is checked before the first step, so a wrong one costs a second and not a night.
+A local folder must be one you can write in. A server must be allowed by `--allow-host` when the
+command names hosts, have its password in the credentials file, answer, accept the login and enter
+the folder. Nothing is written there. `hmp check project.toml` does the same check alone, and
+`hmp calibrate` and `hmp campaign` do it before their first run.
 
 ## Passwords
 
@@ -60,5 +68,15 @@ its block. `ftps://` is explicit TLS on port 21, unless the address names a port
 Each file is pushed under a `.part` name, renamed once whole, and its size checked. A failed
 attempt is retried twice. After the third one the delivery has failed. The other exports and the
 figures are still written, then `hmp run` stops with `HMPY.E205` and a non zero exit. The run
-itself is completed and stays so. Run the same command again. The run is given back without a new
-solve and its exports are written and sent again.
+itself is completed and stays so.
+
+Send again what did not arrive:
+
+```bash
+hmp export runs/demo --deliver
+```
+
+The command writes no export. It reads which files the run had to send, sends the ones whose last
+line is not `delivered` and the ones that changed since, and leaves the others. It prints one line
+per file and destination, and ends with an error while one is missing. Two exports with one file name
+and one destination overwrite each other there, so give each its own {toml}`export.file`.

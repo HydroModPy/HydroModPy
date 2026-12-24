@@ -15,6 +15,7 @@ because a GIS would read NaN as a value.
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,9 +23,11 @@ from typing import Any
 
 import numpy as np
 
-from hydromodpy.errors import ConfigError
+from hydromodpy.errors import ConfigError, StoreError
 from hydromodpy.fields import FIELDS, cf_attributes
 from hydromodpy.grid import Grid, locate
+from hydromodpy.io import sha256_file
+from hydromodpy.runs.privacy import without_secrets
 from hydromodpy.runs.run import Run
 
 SHAPEFILE_NAME = 10
@@ -721,6 +724,48 @@ def write_msh(ctx: WriteContext) -> list[Path]:
     return [write_msh(path_of(ctx), triangulation)]
 
 
+def copy_inputs(ctx: WriteContext) -> list[Path]:
+    """Copy the files the run read to `inputs/`, each with the note of the data cache beside it.
+
+    The note, `<file>.json`, gives the source, the licence and the unit of a downloaded file.
+
+    Parameters
+    ----------
+    ctx : WriteContext
+        Run and folder of the request.
+
+    Returns
+    -------
+    list[Path]
+        Copies written.
+
+    Raises
+    ------
+    StoreError
+        When a file is gone, or is no more the one the run read.
+    """
+    root, folder = ctx.run.path.parent.parent, ctx.folder / "inputs"
+    written: list[Path] = []
+    for row in ctx.run.provenance()["inputs"]:
+        source = root / row["path"]  # an absolute path stays itself
+        if not source.is_file() or sha256_file(source) != row["sha256"]:
+            why = "changed since" if source.is_file() else "is gone"
+            raise StoreError(f"{source} {why}, {ctx.run.name} read another file", code="E800")
+        target = folder / source.name
+        if target in written:  # two sources may give the same name
+            target = folder / f"{row['sha256'][:8]}_{source.name}"
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        written.append(target)
+        note = source.with_name(source.name + ".json")
+        if note.is_file():
+            beside = target.with_name(target.name + ".json")
+            # the address of the source may hold the key of an account, and exports are sent
+            beside.write_text(without_secrets(note.read_text(encoding="utf-8")), encoding="utf-8")
+            written.append(beside)
+    return written
+
+
 FORMATS: dict[str, Format] = {
     "netcdf": Format(
         ".nc",
@@ -793,6 +838,15 @@ FORMATS: dict[str, Format] = {
         False,
         write_msh,
         'The mesh as a gmsh 2.2 triangulation, for `variable = "mesh"`.',
+    ),
+    "copy": Format(
+        "",
+        ("inputs",),
+        "one",
+        (),
+        False,
+        copy_inputs,
+        'The files the run read, as they are, for `variable = "inputs"`.',
     ),
 }
 """The export formats, by name. Opened to the entry points of `export.format` by the

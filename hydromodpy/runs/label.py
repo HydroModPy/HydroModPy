@@ -104,6 +104,8 @@ def _from_calibration(run: Run) -> Label:
         Label given by the calibration of its parameters and by its scores.
     """
     facts = run.manifest()["facts"]
+    if (step := facts.get("until")) is not None:
+        return Label("exploratory", f"it stopped after the step {step}, nothing was solved")
     made = facts.get("calibration")
     if made is None and "trial" in facts:
         one = facts["trial"]

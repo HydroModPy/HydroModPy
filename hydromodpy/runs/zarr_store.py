@@ -286,11 +286,15 @@ class FolderStore:
                 }
             )
         )
+        if self.n_cells == 0:  # the run stopped before its mesh, it has no axis yet
+            return group
         face = group.create_array(
             "face", shape=(self.n_cells,), dtype="int32", dimension_names=["face"]
         )
         face[:] = np.arange(self.n_cells, dtype=np.int32)
         face.attrs.update(FACE_ATTRS)
+        if self.n_layers == 0:  # a mesh without its layers
+            return group
         layer = group.create_array(
             "layer", shape=(self.n_layers,), dtype="int32", dimension_names=["layer"]
         )

@@ -1160,7 +1160,10 @@ def assemble(
     from flopy.mf6.data.mfstructure import MFStructure
 
     if model.K is None or not np.all(np.isfinite(model.K)):
-        raise SolverError("modflow6 reads K on every cell, set [model.K]", code="E405")
+        raise SolverError(
+            "modflow6 reads K on every cell, set [model.K], or stop before the solve with [run] until",
+            code="E405",
+        )
     if model.grid.engine == "catchment":
         raise SolverError(
             "modflow6 needs a mesh of several cells, not catchment; use linear_reservoir",

@@ -7,5 +7,6 @@ Bring your own data, look at each step before the solve, and change what the mod
 :glob:
 
 use-your-own-files
+cut-a-catchment
 *
 ```

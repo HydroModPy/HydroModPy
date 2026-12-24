@@ -61,36 +61,69 @@ def record(
     FolderStore
         Store of the run, open for the transports.
     """
-    refuse_a_sealed_run(folder.path)
     project, model = prepared.project, prepared.model
-    folder.facts |= {"solver": project.solver.name, "cells": int(model.grid.n_cells)}
-    store = FolderStore(
-        folder.path,
-        folder.run_id,
-        n_cells=model.grid.n_cells,
-        n_layers=int(np.asarray(model.column.botm).shape[0]),
-        precision=project.run.precision,
-        storage=project.run.storage,
-        study=project.study.model_copy(update={"site": project.study.site or project.site.name}),
-        footer={"run": folder.name, "solver": project.solver.name},
-    )
+    folder.facts |= {"solver": project.solver.name}
     # The generic writer runs first, so a solver that rewrites a field from its own files
     # (a text grid file carries fewer digits than the model) has the last word on it.
-    write_fields(store, prepared.site, model.grid, model)
+    store = record_prepared(folder, prepared, fitted)
     if project.model.drain is not None:
         # where a cell seeps depends on it, see `runs/derive.py`
         band = {"drain_band_depth": project.model.drain.band_depth}
         store.root()["ground_altitude"].attrs.update(band)
     read(sim, store, kept_fields(project.run.fields, sim))
-    store.write_table("parameters", parameters(model, project.model, fitted))
-    if model.grid.faces is not None:
-        store.write_table("line_edges", face_family_rows(model.grid))
-    if model.grid.chains:
-        store.write_table("line_cells", cell_family_rows(model.grid))
-    write_layers(folder, prepared)
-    write_inputs(store, prepared.step.loaded, prepared.soil, prepared.site)
     write_catchment_series(folder, store, model)
     write_points(store, prepared, sim)
+    return store
+
+
+def record_prepared(
+    folder: RunFolder, prepared: Prepared, fitted: Collection[str] = ()
+) -> FolderStore:
+    """Write what the steps before the solve made: the catchment, the data, the mesh, the model.
+
+    A step that `[run] until` left out leaves nothing: after `site` the run holds the terrain and the
+    layers of the catchment, and no cell.
+
+    Parameters
+    ----------
+    folder : RunFolder
+        Folder of the run, which must not be sealed.
+    prepared : Prepared
+        Project and what its steps made.
+    fitted : Collection[str], optional
+        Dotted keys a calibration found, for the table `parameters`.
+
+    Returns
+    -------
+    FolderStore
+        Store of the run, open for the results.
+    """
+    refuse_a_sealed_run(folder.path)
+    project, grid, model = prepared.project, prepared.grid, prepared.model
+    if model is not None:
+        grid = model.grid
+    n_cells = 0 if grid is None else int(grid.n_cells)
+    folder.facts |= {"cells": n_cells or None}
+    store = FolderStore(
+        folder.path,
+        folder.run_id,
+        n_cells=n_cells,
+        n_layers=0 if model is None else int(np.asarray(model.column.botm).shape[0]),
+        precision=project.run.precision,
+        storage=project.run.storage,
+        study=project.study.model_copy(update={"site": project.study.site or project.site.name}),
+        footer={"run": folder.name} | ({} if model is None else {"solver": project.solver.name}),
+    )
+    write_fields(store, prepared.site, grid, model)
+    if model is not None:
+        store.write_table("parameters", parameters(model, project.model, fitted))
+    if grid is not None and grid.faces is not None:
+        store.write_table("line_edges", face_family_rows(grid))
+    if grid is not None and grid.chains:
+        store.write_table("line_cells", cell_family_rows(grid))
+    write_layers(folder, prepared)
+    if prepared.step is not None:
+        write_inputs(store, prepared.step.loaded, prepared.soil, prepared.site)
     return store
 
 
@@ -201,7 +234,7 @@ def write_layers(folder: RunFolder, prepared: Prepared) -> None:
     site = prepared.site
     layers = geographic_tables(site)
     layers[table_name("generated")] = network_table(site)
-    observed = prepared.step.loaded.get("hydrography")
+    observed = None if prepared.step is None else prepared.step.loaded.get("hydrography")
     if observed is not None and observed.features is not None and site.crs:
         layers[table_name("reference")] = network_in_crs(observed.features, site.crs)
     for name, frame in layers.items():

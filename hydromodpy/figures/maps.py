@@ -27,6 +27,7 @@ from hydromodpy.runs.run import Run
 from . import theme
 from .backdrop import KNOWN_OVERLAYS, Backdrop, backdrop_at, backdrop_of, overlay
 from .quantities import KNOWN, Shown, colour_map, norm_of, shown
+from .timeseries import saved_bounds_of
 
 Overlays = Annotated[
     Sequence[str],
@@ -340,7 +341,7 @@ def _lengths(run: Run) -> Any:
     """
     import xarray as xr
 
-    bounds = run.dataset()["time_bounds"].values
+    bounds = saved_bounds_of(run)
     lengths = (
         (bounds[:, 1] - bounds[:, 0]) / np.timedelta64(1, "s")
         if bounds.dtype.kind == "M"

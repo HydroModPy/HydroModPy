@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
 from hydromodpy.config.check import rules_between_sections
-from hydromodpy.config.load import document_at, read_toml
+from hydromodpy.config.load import document_at, read_tables
 from hydromodpy.config.schema import ProjectBase, project_class
 from hydromodpy.config.write import line_of, toml_text
 from hydromodpy.errors import NotFoundError, nearest
@@ -531,7 +531,7 @@ def upgrade(path: Path | str, registry: Changes | None = None) -> tuple[str, lis
         One sentence per change.
     """
     registry = registry or changes()
-    tables = read_toml(Path(path))
+    tables = read_tables(Path(path))
     said = []
     for change in sorted(registry.conversions, key=lambda c: c.format):
         if change.document != "key":
@@ -556,7 +556,7 @@ def _taken(tables: dict, keys: list[str]) -> Any:
     Parameters
     ----------
     tables : dict
-        Tables of a project file, changed in place. From `config.load.read_toml`.
+        Tables of a project file, changed in place. From `config.load.read_tables`.
     keys : list[str]
         Parts of the dotted key. Set in `config.explain.upgrade`.
 
@@ -578,7 +578,7 @@ def _put(tables: dict, keys: list[str], value: Any) -> None:
     Parameters
     ----------
     tables : dict
-        Tables of a project file, changed in place. From `config.load.read_toml`.
+        Tables of a project file, changed in place. From `config.load.read_tables`.
     keys : list[str]
         Parts of the dotted key. Set in `config.explain.upgrade`.
     value : Any

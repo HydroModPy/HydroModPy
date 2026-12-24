@@ -17,6 +17,7 @@ from hydromodpy.call import Call
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.errors import UsageError
 from hydromodpy.io import atomic_write_text
+from hydromodpy.runs.export import check_destinations, targets_of
 
 from .case import play, record_of
 from .run import campaign_of, scored, written
@@ -113,7 +114,9 @@ def one(project: ProjectBase, index: int, call: Call | None = None) -> dict:
     UsageError
         When there is no case of this index.
     """
-    campaign = campaign_of(project, project.call(call))
+    call = project.call(call)
+    check_destinations(targets_of(project.export), call.root, call)
+    campaign = campaign_of(project, call)
     last = len(campaign.jobs) - 1
     if not 0 <= index <= last:
         raise UsageError(

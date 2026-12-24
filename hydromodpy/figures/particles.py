@@ -40,6 +40,7 @@ from . import theme
 from .backdrop import KNOWN_OVERLAYS, backdrop_at, overlay
 from .maps import USUAL, cell_values, draw_cells, in_shown_unit
 from .quantities import KNOWN, SHOWN, colour_map, norm_of, shown
+from .timeseries import saved_bounds_of
 from .zones import saturated_thickness, zone_cells
 
 Transport = Annotated[
@@ -226,7 +227,7 @@ def _period_lengths(run: Run) -> np.ndarray:
     np.ndarray
         Length of each saved period, in s.
     """
-    bounds = np.asarray(run.dataset()["time_bounds"].values)
+    bounds = saved_bounds_of(run)
     if bounds.dtype.kind == "M":
         bounds = bounds.astype("datetime64[s]").astype("int64")
     return np.diff(bounds, axis=1)[:, 0].astype(float)

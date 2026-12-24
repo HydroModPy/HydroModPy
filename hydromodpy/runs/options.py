@@ -47,6 +47,15 @@ class RunOptions(TimeOptions):
         description="Name of the run and of its folder under `runs/`: letters, digits, `_ . -`. "
         "A run with the same name is kept, the new one ends with `_v2`.",
     )
+    until: Literal["site", "data", "mesh", "model"] | None = user(
+        None,
+        unset="the run is solved",
+        description="Stop after this step and solve nothing. `site` cuts the catchment out of the "
+        "DEM, `data` also loads the records and the maps, `mesh` also makes the cells, `model` also "
+        "builds what the solver reads. The run keeps what these steps made, and [[export]] writes "
+        "it. After `site` or `data` no key of [model] is needed.",
+        words="catchment only delineate watershed prepare cut without solve",
+    )
     precision: Literal["compact", "exact"] = Field(
         "compact",
         description="How the fields are stored. `compact` rounds them to about 5 digits, which "

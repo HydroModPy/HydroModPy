@@ -10,12 +10,14 @@ Each layer is laid over the one below it with the options classes in hand:
 - `unset = ["data.runoff"]` at the top of a file takes keys of the layers below away first;
 - a relative path is read from the folder of the file that writes it.
 
-Every key keeps the name of the layer that wrote it, so a refusal says where to look.
+Every key keeps the name of the layer that wrote it, so a refusal says where to look. A file whose
+name ends in `.json` holds the same tables in JSON.
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import os
 import tomllib
 from collections.abc import Mapping
@@ -50,8 +52,10 @@ OLD_SECTIONS = {
     "observation": "[run] points",
     "display": "[figures]",
     "workflow": "nothing, delete it",
+    "schema": "nothing, delete it",
+    "config": "the top of the file, a JSON request is the project itself",
 }
-"""Root section of a HydroModPy 2 project -> where its keys went."""
+"""Root section of a HydroModPy 2 project, or of its JSON request -> where its keys went."""
 
 SELECTORS = ("name", "solver")
 """Keys that pick the class of a table in a union, see `solvers.options_class`."""
@@ -335,13 +339,16 @@ def _laid_value(
 # -- reading the layers -----------------------------------------------------------------------
 
 
-def read_toml(path: Path) -> dict:
-    """A TOML file as a dict, refused with E101 when it does not parse.
+def read_tables(path: Path) -> dict:
+    """The tables of a project file, TOML, or JSON when its name ends in `.json`.
+
+    A form, a portal or another program writes JSON more easily than TOML. The two hold the same
+    tables under the same names, and a date is a text in JSON.
 
     Parameters
     ----------
     path : Path
-        TOML file. From `api.verbs.project_file` or set in `config.load.laid_over`.
+        TOML or JSON file. From `api.verbs.project_file` or set in `config.load.laid_over`.
 
     Returns
     -------
@@ -351,16 +358,75 @@ def read_toml(path: Path) -> dict:
     Raises
     ------
     ConfigError
-        When the file is missing or is not valid TOML.
+        When the file is missing or does not parse.
     """
+    path = Path(path)
+    kind = "JSON" if path.suffix.lower() == ".json" else "TOML"
     try:
-        return tomllib.loads(Path(path).read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        return tables_of_json(text) if kind == "JSON" else tomllib.loads(text)
     except FileNotFoundError:
         raise ConfigError(f"no project file at {path}, check the path", code="E102") from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+    except (ValueError, RecursionError) as error:  # both parsers and the encoding raise it
         raise ConfigError(
-            f"{path} is not valid TOML ({error}), fix the line it names", code="E101"
+            f"{path} is not valid {kind} ({error}), correct it", code="E101"
         ) from None
+
+
+def tables_of_json(text: str) -> dict:
+    """The tables a JSON text holds.
+
+    `null` is a key that is not written, because a form sends its empty fields that way.
+
+    Parameters
+    ----------
+    text : str
+        JSON text. Set in `config.load.read_tables`.
+
+    Returns
+    -------
+    dict
+        Tables, without the keys whose value is `null`.
+
+    Raises
+    ------
+    ValueError
+        When the text does not parse, holds no table, writes a key twice, or a number that is not
+        finite.
+    """
+
+    def table(pairs: list[tuple[str, Any]]) -> dict:
+        """Build one table, refused when a key comes twice.
+
+        Parameters
+        ----------
+        pairs : list[tuple[str, Any]]
+            Keys and values of the table, in the order of the text.
+
+        Returns
+        -------
+        dict
+            Table, without its empty keys.
+        """
+        names = [name for name, _ in pairs]
+        if twice := [name for name in dict.fromkeys(names) if names.count(name) > 1]:
+            raise ValueError(f"the key {twice[0]!r} is written twice")
+        return {name: value for name, value in pairs if value is not None}
+
+    def refused(word: str) -> None:
+        """Refuse NaN and the infinities, which JSON does not have.
+
+        Parameters
+        ----------
+        word : str
+            Word read, `NaN` for instance.
+        """
+        raise ValueError(f"{word} is no JSON number")
+
+    found = json.loads(text, object_pairs_hook=table, parse_constant=refused)
+    if not isinstance(found, dict):
+        raise ValueError("a project is one object, { ... }")
+    return found
 
 
 def root_of(path: Path) -> Path:
@@ -410,7 +476,7 @@ def _layers_of(path: Path, root: Path, reading: tuple[Path, ...] = ()) -> list[_
     if path in reading:
         chain = " -> ".join(p.name for p in (*reading, path))
         raise ConfigError(f"base files read each other ({chain}), remove one", code="E101")
-    values = read_toml(path)
+    values = read_tables(path)
     _refuse_the_old_form(path, values)
     bases = _texts_of(values, "base", path)
     folder = root_of(path)
@@ -430,7 +496,7 @@ def _texts_of(values: dict, key: str, path: Path) -> tuple[str, ...]:
     Parameters
     ----------
     values : dict
-        Tables of the file, from which `key` is removed. From `config.load.read_toml`.
+        Tables of the file, from which `key` is removed. From `config.load.read_tables`.
     key : str
         "base" or "unset".
     path : Path
@@ -461,7 +527,7 @@ def _refuse_the_old_form(path: Path, values: dict) -> None:
     path : Path
         File, for the refusal. Set in `config.load.laid_over`.
     values : dict
-        Tables of the file. From `config.load.read_toml`.
+        Tables of the file. From `config.load.read_tables`.
 
     Raises
     ------

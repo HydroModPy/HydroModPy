@@ -2,7 +2,9 @@
 
     deliver([published], "ftp://host/depot/", "credentials.toml", call=call)
 
-Each file goes up under a `.part` name, is renamed once whole, size-checked, retried, and recorded in `published.jsonl` of the run that holds it.
+Each file goes up under a `.part` name, is renamed once whole, size-checked, retried, and recorded in
+`published.jsonl` of the run that holds it, `delivered` or `failed`. `check_destination` asks the same
+address before a solve, so a wrong one costs a second and not a night.
 """
 
 from __future__ import annotations
@@ -10,21 +12,22 @@ from __future__ import annotations
 import contextlib
 import ftplib
 import hashlib
+import json
 import os
 import posixpath
 import shutil
 import ssl
 import time
 import tomllib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError, model_validator
 
 from hydromodpy.call import Call, OutOfBounds, require_host, require_path
-from hydromodpy.errors import ConfigError, DataError, NotFoundError, UsageError
+from hydromodpy.errors import ConfigError, DataError, HmpError, NotFoundError, UsageError
 from hydromodpy.io import canonical_json, sha256_file
 from hydromodpy.options import Options
 from hydromodpy.runs.folder import now
@@ -116,7 +119,8 @@ def deliver(
     """Send files to a local folder or an `ftp://`, `ftps://` or `sftp://` address.
 
     Give the address each file landed on. A file that fails is sent again, `tries` times in all,
-    after `wait_s`, then twice as long.
+    after `wait_s`, then twice as long. When it still fails, the files after it are not sent, and
+    each has its line `failed` in `published.jsonl`.
 
     Parameters
     ----------
@@ -144,18 +148,17 @@ def deliver(
     ------
     UsageError
         When the scheme is unknown or there is no file to deliver.
+    DataError
+        When a file is not delivered after all its attempts.
     """
     url = without_password(os.fspath(url))
-    scheme = urlsplit(url).scheme.lower()
-    if scheme not in SCHEMES:
-        msg = f"the address {url!r} is no local folder nor an ftp://, ftps:// or sftp:// one"
-        raise UsageError(msg, code="E001")
+    scheme = _scheme_of(url)
     files = _files_of(paths)
     if not files:
         raise UsageError("no file to deliver", code="E001")
     credential: HostBlock | None = None
     if scheme in ("", "file"):
-        folder = Path(urlsplit(url).path if scheme == "file" else url).expanduser()
+        folder = _folder_of(url)
         _refuse_out_of_bounds(require_path, call, folder, f"deliver to {folder}")
         if not (folder.is_file() and len(files) == 1):
             folder.mkdir(parents=True, exist_ok=True)
@@ -163,11 +166,108 @@ def deliver(
     else:
         credential = credential_for(url, credentials, call)
         dests = [f"{url.rstrip('/')}/{name}" for _, name in files]
-    for (local, name), dest in zip(files, dests, strict=True):
-        _record(
-            files[0][0], name, url, local, _push(scheme, local, dest, credential, tries, wait_s)
-        )
+    home = _home_of(files[0][0])
+    for k, ((local, name), dest) in enumerate(zip(files, dests, strict=True)):
+        try:
+            attempts = _push(scheme, local, dest, credential, tries, wait_s)
+        except HmpError as error:
+            _record(home, name, url, local, "failed", tries, str(error))
+            for other, its_name in files[k + 1 :]:
+                _record(home, its_name, url, other, "failed", 0, f"not sent, {name} failed before")
+            raise
+        _record(home, name, url, local, "delivered", attempts)
     return dests
+
+
+def check_destination(
+    url: str | Path, credentials: Path | str = CREDENTIALS, *, call: Call | None = None
+) -> None:
+    """Refuse an address that a delivery could not use, before anything is computed.
+
+    A local folder can be written, or made. A server is allowed by the bounds, has its block in the
+    credentials file, answers, accepts the login and enters the folder. Nothing is written there.
+
+    Parameters
+    ----------
+    url : str | Path
+        Local folder, or `ftp://`, `ftps://` or `sftp://` address. Set in
+        `runs.export.check_destinations`.
+    credentials : Path | str, optional
+        TOML file of the passwords, outside every project.
+    call : Call | None, optional
+        Bounds that limit the hosts and the paths, None for no limit.
+
+    Raises
+    ------
+    ConfigError
+        When the bounds, the credentials or the folder do not allow the delivery.
+    DataError
+        When the server does not answer, or does not accept the login.
+    """
+    url = without_password(os.fspath(url))
+    scheme = _scheme_of(url)
+    if scheme in ("", "file"):
+        folder = _folder_of(url)
+        _refuse_out_of_bounds(require_path, call, folder, f"deliver to {folder}")
+        # a folder that is not there yet is made by the delivery, under the first one that is
+        held = next(p for p in (folder, *folder.absolute().parents) if p.exists())
+        if not (held.is_dir() and os.access(held, os.W_OK)):
+            raise ConfigError(
+                f"deliver to {folder}: {held} cannot be written, correct the address", code="E108"
+            )
+        return
+    credential = credential_for(url, credentials, call)
+    try:
+        SCHEMES[scheme].enter(url, credential)
+    except (OSError, ftplib.Error, EOFError) as error:
+        raise DataError(
+            f"deliver to {url}: the server does not take it ({error}), correct the address or the "
+            "[[host]] block, or run without this destination",
+            code="E205",
+        ) from error
+
+
+def _scheme_of(url: str) -> str:
+    """Give the scheme of an address, refused when no sender knows it.
+
+    Parameters
+    ----------
+    url : str
+        Address to deliver to. Set in `runs.deliver.deliver` or `runs.deliver.check_destination`.
+
+    Returns
+    -------
+    str
+        Key of `SCHEMES`, empty for a local path.
+
+    Raises
+    ------
+    UsageError
+        When the scheme is unknown.
+    """
+    scheme = urlsplit(url).scheme.lower()
+    scheme = "" if len(scheme) == 1 else scheme  # the drive of a Windows path, `C:`
+    if scheme not in SCHEMES:
+        msg = f"the address {url!r} is no local folder nor an ftp://, ftps:// or sftp:// one"
+        raise UsageError(msg, code="E001")
+    return scheme
+
+
+def _folder_of(url: str) -> Path:
+    """Give the path of a local address, written as a path or as `file://`.
+
+    Parameters
+    ----------
+    url : str
+        Local address. Set in `runs.deliver.deliver` or `runs.deliver.check_destination`.
+
+    Returns
+    -------
+    Path
+        Path with its `~` expanded.
+    """
+    parts = urlsplit(url)
+    return Path(parts.path if parts.scheme.lower() == "file" else url).expanduser()
 
 
 def _files_of(paths: Path | str | Iterable) -> list[tuple[Path, str]]:
@@ -235,7 +335,7 @@ def _push(
     last: BaseException | None = None
     for attempt in range(tries):
         try:
-            size = SCHEMES[scheme](local, dest, credential)
+            size = SCHEMES[scheme].send(local, dest, credential)
             if size == local.stat().st_size:
                 return attempt + 1
             msg = f"{dest} holds {size} bytes, {local.name} holds {local.stat().st_size}"
@@ -248,29 +348,76 @@ def _push(
     raise DataError(msg, code="E205")
 
 
-def _record(source: Path, name: str, url: str, local: Path, attempts: int) -> None:
-    """Append the delivery of a file to `published.jsonl` of the run that holds the source.
+def _home_of(source: Path) -> Path:
+    """Give the folder whose `published.jsonl` receives the lines of a delivery.
 
     Parameters
     ----------
     source : Path
-        First file delivered, whose run folder receives the line. From `runs.deliver._files_of`.
+        First file delivered. From `runs.deliver._files_of`.
+
+    Returns
+    -------
+    Path
+        Run that holds the file, else the folder of the file.
+    """
+    held = (p for p in source.parents if (p / "outcome.json").is_file())
+    return next(held, source.parent)
+
+
+def _record(
+    home: Path, name: str, url: str, local: Path, state: str, attempts: int, error: str = ""
+) -> None:
+    """Append the delivery of a file to `published.jsonl`.
+
+    Parameters
+    ----------
+    home : Path
+        Folder that receives the line. From `runs.deliver._home_of`.
     name : str
         Name the file takes at the address. Set in `runs.deliver.deliver`.
     url : str
         Address of the delivery. Set in `runs.deliver.deliver`.
     local : Path
         File sent. Set in `runs.deliver.deliver`.
+    state : str
+        "delivered" or "failed". Set in `runs.deliver.deliver`.
     attempts : int
-        Number of attempts used. From `runs.deliver._push`.
+        Number of attempts used, 0 for a file that was not sent. From `runs.deliver._push`.
+    error : str, optional
+        Why the file is not delivered.
     """
-    home = source if source.is_dir() else source.parent
-    home = next((p for p in (home, *home.parents) if (p / "outcome.json").is_file()), home)
     line = {"schema": PUBLISHED_SCHEMA, "version": str(FORMAT), "kind": "delivery"}
-    line |= {"at": now(), "file": name, "to": url, "state": "delivered"}
+    line |= {"at": now(), "file": name, "to": url, "state": state}
     line |= {"sha256": sha256_file(local), "bytes": local.stat().st_size, "attempts": attempts}
+    line |= {"error": error} if error else {}
     with (home / PUBLISHED).open("a", encoding="utf-8") as handle:
         handle.write(canonical_json(line) + "\n")
+
+
+def delivered(home: Path) -> dict[tuple[str, str], str]:
+    """Read what `published.jsonl` says is delivered.
+
+    Parameters
+    ----------
+    home : Path
+        Folder of the run. From `Run.path`.
+
+    Returns
+    -------
+    dict[tuple[str, str], str]
+        SHA-256 of the file at its last delivery, by (name of the file, address). A file whose last
+        line is a failure is absent.
+    """
+    path = home / PUBLISHED
+    found: dict[tuple[str, str], str] = {}
+    for text in path.read_text(encoding="utf-8").splitlines() if path.is_file() else ():
+        line = json.loads(text)
+        if line["state"] == "delivered":
+            found[line["file"], line["to"]] = line["sha256"]
+        else:
+            found.pop((line["file"], line["to"]), None)
+    return found
 
 
 def _refuse_out_of_bounds(check: Callable, call: Call | None, what: Any, why: str) -> None:
@@ -336,7 +483,8 @@ def credential_for(url: str, credentials: Path | str, call: Call | None) -> Host
     for block in _load_credentials(credentials, call):
         p = urlsplit(block.prefix)
         prefix = f"{p.scheme.lower()}://{(p.netloc or '').lower()}{p.path}"
-        inside = key == prefix or key.startswith(prefix.rstrip("/") + "/")
+        # the last slash of a folder is written or not, on both sides
+        inside = f"{key.rstrip('/')}/".startswith(f"{prefix.rstrip('/')}/")
         if inside and len(prefix) > best_len:
             best, best_len = block, len(prefix)
     if best is None:
@@ -415,26 +563,24 @@ def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
     return dest.stat().st_size
 
 
-def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool = False) -> int:
-    """Send a file by FTP, with TLS when asked.
+@contextlib.contextmanager
+def _ftp(url: str, credential: HostBlock | None) -> Iterator[ftplib.FTP]:
+    """A client logged in on the server of an address, at the root, closed at the end.
 
     Parameters
     ----------
-    local : Path
-        File to send.
     url : str
-        Address the file takes.
+        Address in `ftp://`, or `ftps://` for explicit TLS.
     credential : HostBlock | None
         Block of the credentials file, None for an empty login.
-    tls : bool, optional
-        True for FTP with explicit TLS.
 
-    Returns
-    -------
-    int
-        Size on the server, in bytes.
+    Yields
+    ------
+    ftplib.FTP
+        Client at the root of the server.
     """
     parts = urlsplit(url)
+    tls = parts.scheme.lower() == "ftps"
     host, port = parts.hostname or "", parts.port or 21  # ftps is explicit TLS, on the same port
     client = ftplib.FTP_TLS(context=ssl.create_default_context()) if tls else ftplib.FTP()
     client.connect(host, port, timeout=30)
@@ -444,25 +590,30 @@ def _send_ftp(local: Path, url: str, credential: HostBlock | None, *, tls: bool 
         )
         if tls:
             client.prot_p()
-        remote = parts.path or "/"
         client.cwd("/")  # the folders of the address start at the root, not at the login folder
-        for part in [p for p in posixpath.dirname(remote).split("/") if p]:
-            with contextlib.suppress(ftplib.error_perm):
-                client.mkd(part)  # fails when the part exists
-            client.cwd(part)
-        with local.open("rb") as handle:
-            client.storbinary(f"STOR {remote}{PART}", handle)
-        client.rename(f"{remote}{PART}", remote)
-        size = client.size(remote)
+        yield client
     finally:
         with contextlib.suppress(OSError, ftplib.Error):
             client.quit()
         client.close()
-    return size
 
 
-def _send_ftps(local: Path, url: str, credential: HostBlock | None) -> int:
-    """Send a file by FTP with explicit TLS.
+def _enter_ftp(url: str, credential: HostBlock | None) -> None:
+    """Enter the folder of an address, in FTP or FTPS.
+
+    Parameters
+    ----------
+    url : str
+        Address of the folder. Set in `runs.deliver.check_destination`.
+    credential : HostBlock | None
+        Block of the credentials file.
+    """
+    with _ftp(url, credential) as client:
+        client.cwd(urlsplit(url).path or "/")
+
+
+def _send_ftp(local: Path, url: str, credential: HostBlock | None) -> int:
+    """Send a file by FTP, or by FTP with explicit TLS to an `ftps://` address.
 
     Parameters
     ----------
@@ -478,7 +629,16 @@ def _send_ftps(local: Path, url: str, credential: HostBlock | None) -> int:
     int
         Size on the server, in bytes.
     """
-    return _send_ftp(local, url, credential, tls=True)
+    remote = urlsplit(url).path or "/"
+    with _ftp(url, credential) as client:
+        for part in [p for p in posixpath.dirname(remote).split("/") if p]:
+            with contextlib.suppress(ftplib.error_perm):
+                client.mkd(part)  # fails when the part exists
+            client.cwd(part)
+        with local.open("rb") as handle:
+            client.storbinary(f"STOR {remote}{PART}", handle)
+        client.rename(f"{remote}{PART}", remote)
+        return client.size(remote)
 
 
 def check_host_key(credential: HostBlock | None, host: str, key: bytes) -> None:
@@ -512,22 +672,21 @@ def check_host_key(credential: HostBlock | None, host: str, key: bytes) -> None:
         )
 
 
-def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
-    """Send a file by SFTP.
+@contextlib.contextmanager
+def _sftp(url: str, credential: HostBlock | None) -> Iterator[Any]:
+    """A client logged in on the server of an `sftp://` address, closed at the end.
 
     Parameters
     ----------
-    local : Path
-        File to send.
     url : str
-        Address the file takes.
+        Address of a file or a folder.
     credential : HostBlock | None
         Block of the credentials file, None for the defaults.
 
-    Returns
-    -------
-    int
-        Size on the server, in bytes.
+    Yields
+    ------
+    paramiko.SFTPClient
+        Client at the root of the server.
 
     Raises
     ------
@@ -569,13 +728,56 @@ def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
         if credential and credential.key_file
         else {}
     )
-    client.connect(
-        parts.hostname or "", port=parts.port or 22, username=username, password=password, **keys
-    )
     try:
-        sftp = client.open_sftp()
-        remote = parts.path or "/"
-        path = ""
+        client.connect(
+            parts.hostname or "",
+            port=parts.port or 22,
+            username=username,
+            password=password,
+            timeout=30,
+            **keys,
+        )
+        yield client.open_sftp()
+    except paramiko.SSHException as error:  # a refused login too, and it is no OSError
+        raise OSError(str(error)) from error
+    finally:
+        client.close()
+
+
+def _enter_sftp(url: str, credential: HostBlock | None) -> None:
+    """Enter the folder of an `sftp://` address.
+
+    Parameters
+    ----------
+    url : str
+        Address of the folder. Set in `runs.deliver.check_destination`.
+    credential : HostBlock | None
+        Block of the credentials file.
+    """
+    with _sftp(url, credential) as sftp:
+        sftp.chdir(urlsplit(url).path or "/")
+
+
+def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
+    """Send a file by SFTP.
+
+    Parameters
+    ----------
+    local : Path
+        File to send.
+    url : str
+        Address the file takes.
+    credential : HostBlock | None
+        Block of the credentials file, None for the defaults.
+
+    Returns
+    -------
+    int
+        Size on the server, in bytes.
+    """
+    remote = urlsplit(url).path or "/"
+    path = ""
+    with _sftp(url, credential) as sftp:
         for part in [p for p in posixpath.dirname(remote).split("/") if p]:
             with contextlib.suppress(OSError):
                 sftp.mkdir(path := f"{path}/{part}")
@@ -585,15 +787,25 @@ def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
             sftp.remove(remote)  # there was nothing to replace
         sftp.rename(f"{remote}{PART}", remote)
         return sftp.stat(remote).st_size
-    finally:
-        client.close()
+
+
+class Door(NamedTuple):
+    """How one scheme is used.
+
+    `send(local, url, credential)` pushes a file to `url` under its `.part` name, renames it when
+    whole, and gives the size it holds there. `enter(url, credential)` opens the folder `url` and
+    leaves, None for a local folder, which the disk itself answers for.
+    """
+
+    send: Callable[[Path, str, HostBlock | None], int]
+    enter: Callable[[str, HostBlock | None], None] | None = None
 
 
 SCHEMES = {
-    "": _send_file,
-    "file": _send_file,
-    "ftp": _send_ftp,
-    "ftps": _send_ftps,
-    "sftp": _send_sftp,
+    "": Door(_send_file),
+    "file": Door(_send_file),
+    "ftp": Door(_send_ftp, _enter_ftp),
+    "ftps": Door(_send_ftp, _enter_ftp),
+    "sftp": Door(_send_sftp, _enter_sftp),
 }
-"""The sender of each scheme: `send(local, url, credential)` pushes the file to `url` under its `.part` name, renames it when whole, and gives the size it holds there."""
+"""The schemes an address may have. The empty one is a local path."""

@@ -905,8 +905,8 @@ key	figures.overview.max_lines
 key	figures.overview.max_units	
 key	figures.overview.scatter_gap_share	
 key	figures.overview.scatter_step	
-key	figures.report	
 key	figures.overview.smallest_unit	
+key	figures.report	
 key	figures.style	
 key	figures.style.card_beside_aspect	
 key	figures.style.card_row_height	
@@ -2063,6 +2063,7 @@ key	run.storage.chunk_bytes
 key	run.storage.compression_level	
 key	run.storage.mantissa_bits	
 key	run.substeps	
+key	run.until	
 key	site	
 key	site.bbox	
 key	site.bed	

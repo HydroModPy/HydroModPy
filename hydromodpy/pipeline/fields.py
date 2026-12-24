@@ -523,7 +523,7 @@ def _write_terrain(store: FolderStore, site: Site) -> None:
         )
 
 
-def write_fields(store: FolderStore, site: Site, grid: Grid, model: Model) -> None:
+def write_fields(store: FolderStore, site: Site, grid: Grid | None, model: Model | None) -> None:
     """Write static fields of the run: `crs`, flat UGRID mesh, column, descent, terrain rasters.
 
     Parameters
@@ -537,10 +537,12 @@ def write_fields(store: FolderStore, site: Site, grid: Grid, model: Model) -> No
     model : Model
         Model of the run. From `Prepared.model`.
     """
-    crs = site.crs or grid.crs
+    crs = site.crs or (None if grid is None else grid.crs)
     if crs:
         store.write_array("crs", np.zeros((), dtype="int32"), (), crs_attributes(str(crs)))
-    _write_mesh(store, grid, str(crs) if crs else None)
-    _write_column(store, grid, model)
-    _write_descent(store, grid, model, bool(crs))
+    if grid is not None:
+        _write_mesh(store, grid, str(crs) if crs else None)
+    if model is not None:
+        _write_column(store, grid, model)
+        _write_descent(store, grid, model, bool(crs))
     _write_terrain(store, site)

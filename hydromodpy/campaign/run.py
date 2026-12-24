@@ -43,6 +43,7 @@ from hydromodpy.events import count, doing, note, warn
 from hydromodpy.pipeline.figures import draw_asked, write_report
 from hydromodpy.pipeline.trial import with_values
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
+from hydromodpy.runs.export import check_destinations
 from hydromodpy.runs.folder import sealed
 from hydromodpy.runs.run import open as open_run
 from hydromodpy.runs.zarr_store import Study
@@ -762,6 +763,10 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
             'call of campaign.run under `if __name__ == "__main__":`',
             code="E001",
         )
+    cases = {id(job.case): job.case.project for job in campaign.jobs}
+    asked = [case.values.get("export", []) for case in cases.values() if case is not None]
+    targets = [t for tables in asked for one in tables for t in one.get("deliver_to") or ()]
+    check_destinations(targets, call.root, call)  # once, and not once per case
     records = {job.name: record_of(job) for job in campaign.jobs}
     refused: list[ConfigError] = []  # windows, raised once every case is played
 

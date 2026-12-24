@@ -542,7 +542,10 @@ class Run:
         ConfigError
             When `when` names no period of the run.
         """
-        bounds = np.asarray(self.dataset()["time_bounds"].values)
+        data = self.dataset()
+        if "time_bounds" not in data:
+            raise NotFoundError(f"{self.name} has no date, nothing was solved", code="E002")
+        bounds = np.asarray(data["time_bounds"].values)
         if np.issubdtype(bounds.dtype, np.datetime64):
             bounds = bounds.astype("datetime64[s]").astype(np.int64)
         n = len(bounds)
@@ -755,6 +758,8 @@ class Run:
             Mesh with its lines and zones.
         """
         data = self.dataset()
+        if "node_x" not in data:
+            raise NotFoundError(f"{self.name} stopped before its mesh, it has no cell", code="E002")
         xy = np.column_stack([data["node_x"].values, data["node_y"].values]).astype(float)
         cells = data["face_node_connectivity"].values.astype(np.int64)
         attrs = data.attrs
@@ -891,6 +896,8 @@ def open(path: Path | str) -> Run:  # noqa: A001  (runs.open reads like the buil
 def named(root: Path | str, name: str) -> Run:
     """The last completed run of a name in a project, or the run of this exact folder or id.
 
+    A solved run comes before one that stopped on purpose, `[run] until`, even an older one.
+
     Parameters
     ----------
     root : Path | str
@@ -915,7 +922,8 @@ def named(root: Path | str, name: str) -> Run:
         return open(exact)
     done = [p for p in known if sealed(p)]
     if done:
-        return open(done[-1])
+        found = [open(p) for p in reversed(done)]
+        return next((r for r in found if not r.manifest()["facts"].get("until")), found[0])
     if len(name) >= 8:
         for path in sorted((root / "runs").glob("*/outcome.json")):
             if str(outcome_of(path.parent).get("run_id", "")).startswith(name):

@@ -62,6 +62,30 @@ correlation, spread and mean (Gupta et al. 2009), and the error on the total vol
 # -- the time axis ----------------------------------------------------------------------------
 
 
+def saved_bounds_of(run: Run) -> np.ndarray:
+    """The start and end of every saved step, as the run stores them.
+
+    Parameters
+    ----------
+    run : Run
+        Run whose `time_bounds` are read.
+
+    Returns
+    -------
+    np.ndarray
+        Start and end of each saved step, dates or seconds, of shape (steps, 2).
+
+    Raises
+    ------
+    DisplayError
+        When the run saved no period.
+    """
+    data = run.dataset()
+    if "time_bounds" not in data:
+        raise DisplayError(f"{run.name} saved no period, it has no time bounds", code="E700")
+    return np.asarray(data["time_bounds"].values)
+
+
 def time_bounds_of(run: Run) -> tuple[np.ndarray, np.ndarray, bool]:
     """The start and end of every saved step in seconds since 1970, and whether the run is dated.
 
@@ -78,20 +102,12 @@ def time_bounds_of(run: Run) -> tuple[np.ndarray, np.ndarray, bool]:
         End of each saved step, in s since 1970.
     dated : bool
         True when the run has dates.
-
-    Raises
-    ------
-    DisplayError
-        When the run saved no period.
     """
-    data = run.dataset()
-    if "time_bounds" not in data:
-        raise DisplayError(f"{run.name} saved no period, it has no time bounds", code="E700")
-    bounds = np.asarray(data["time_bounds"].values)
+    bounds = saved_bounds_of(run)
     if bounds.dtype.kind == "M":
         bounds = bounds.astype("datetime64[s]").astype(np.int64)
     seconds = bounds.astype(np.int64)
-    return seconds[:, 0], seconds[:, 1], bool(data.attrs.get("dated", 1))
+    return seconds[:, 0], seconds[:, 1], bool(run.dataset().attrs.get("dated", 1))
 
 
 def on_axis(starts: np.ndarray, ends: np.ndarray, dated: bool) -> tuple[np.ndarray, np.ndarray]:

@@ -65,11 +65,12 @@ def test_the_registry_holds_one_format_per_name_with_str_keys():
         "shapefile",
         "vtu",
         "msh",
+        "copy",
     }
     for name, writer in FORMATS.items():
         assert isinstance(name, str) and name
         assert isinstance(writer, Format)
-        assert writer.suffix.startswith(".")
+        assert writer.suffix.startswith(".") or name == "copy"  # a copy keeps the suffix it has
         assert writer.writes and writer.instants in ("one", "many")
         assert isinstance(writer.reprojects, tuple)
         assert isinstance(writer.together, bool)
