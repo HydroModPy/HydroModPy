@@ -9,6 +9,7 @@
 #   hmp run project.toml
 
 [run]
+mode = "simulation"
 name = "gouville_example_05"
 start = 2016-01-01
 end = 2016-12-31

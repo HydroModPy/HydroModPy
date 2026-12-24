@@ -17,7 +17,7 @@ takes about 50 s, the calibration a little over a minute.
   then ten times smaller and larger, to see the seepage follow K / recharge.
 
 From this folder: `hmp run project.toml`, `python py1_run_and_plot.py`, and
-`hmp calibrate run_calibration_k.toml --dry-run` then `--parallel 4`.
+`hmp run run_calibration_k.toml`.
 
 ## The model and the recharge
 The catchment is a polygon on the Swiss grid; the domain is the box around it widened by 20 %

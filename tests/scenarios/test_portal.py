@@ -47,7 +47,11 @@ def _request(folder: Path, dem: object, **tables) -> Path:
     site = {"name": "nancon", "outlet": OUTLET, "snap_window": "150 m", "polygon": None}
     site["buffer"] = "10 %"
     site["streams"] = {"threshold": "1 km2"}
-    document = {"run": {"name": "nancon", "until": "site"}, "site": site, "data": {"dem": dem}}
+    document = {
+        "run": {"mode": "prepare", "until": "site", "name": "nancon"},
+        "site": site,
+        "data": {"dem": dem},
+    }
     file = folder / "request.json"
     file.write_text(json.dumps(document | tables))
     return file
@@ -158,6 +162,11 @@ def test_gml_and_geojson_are_no_message(scratch):
 # -- a run that stops before the solve --------------------------------------------------------
 
 
+def _up_to(step: str) -> list[str]:
+    """The mode that prepares a project and stops after a step."""
+    return ['run.mode="prepare"', f'run.until="{step}"']
+
+
 def _full(scratch: Path) -> Path:
     """A whole project, with an export of what only a solve gives."""
     return small_file(scratch, TEXT + '\n[[export]]\nvariable = "head"\ntime = "last"\n')
@@ -175,7 +184,7 @@ def _full(scratch: Path) -> Path:
 def test_a_run_keeps_what_its_steps_made(scratch, until, cells, holds):
     file = _full(scratch)
     with pytest.warns(UserWarning, match="not exported, the run stops before it"):
-        said = verbs.run(str(file), until=until)
+        said = verbs.run(str(file), set=_up_to(until))
     assert (said["status"], said["until"], said["cells"]) == ("completed", until, cells)
     assert "nothing was solved" in said["reason"]
     found = verbs.run_of(said["run"])
@@ -189,12 +198,12 @@ def test_a_run_keeps_what_its_steps_made(scratch, until, cells, holds):
 def test_the_solved_run_is_never_the_one_that_stopped(scratch):
     file = _full(scratch)
     with pytest.warns(UserWarning):
-        stopped = verbs.run(str(file), until="model")
+        stopped = verbs.run(str(file), set=_up_to("model"))
     solved = verbs.run(str(file))
     assert solved["run"] != stopped["run"] and "until" not in solved
     assert "head" in verbs.run_of(solved["run"]).dataset()
     with pytest.warns(UserWarning):
-        assert verbs.run(str(file), until="model")["run_id"] == stopped["run_id"]
+        assert verbs.run(str(file), set=_up_to("model"))["run_id"] == stopped["run_id"]
 
 
 def test_a_catchment_needs_neither_a_solver_nor_a_model(scratch, monkeypatch):
@@ -203,7 +212,7 @@ def test_a_catchment_needs_neither_a_solver_nor_a_model(scratch, monkeypatch):
     assert done.provenance()["binaries"] == {}
     with pytest.raises(NotFoundError, match="no cell"):
         done.export("head")
-    static = run(small(scratch / "m", 'run.until="model"'))
+    static = run(small(scratch / "m", *_up_to("model")))
     assert static.export("cell_area", format="geotiff")[0].is_file()
 
 
@@ -236,49 +245,41 @@ def test_a_campaign_cuts_every_catchment_of_a_table(scratch):
     request["site"]["crs"] = "EPSG:2154"
     request["sites"] = {"table": "sites.csv"}
     (scratch / "request.json").write_text(json.dumps(request))
-    (row,) = verbs.campaign(str(scratch / "request.json")).to_dict("records")
+    (row,) = verbs.run(str(scratch / "request.json")).to_dict("records")
     assert (row["status"], row["error"]) == ("completed", None)
     assert row["catchment_area"] == pytest.approx(64.7e6, abs=0.1e6)
     assert (scratch / "campaigns" / "nancon.gpkg").is_file()
 
 
 def test_a_long_run_that_stops_is_not_cut_in_windows(scratch):
-    done = run(small(scratch, 'run.chunk="4 months"', 'run.until="data"'))
+    done = run(small(scratch, 'run.chunk="4 months"', *_up_to("data")))
     assert done.name == "small" and done.chain() == [done]
 
 
 def test_a_stopped_run_does_not_hide_the_solved_one(scratch):
     solved = run(small(scratch))
-    stopped = run(small(scratch, 'run.until="model"'))
+    stopped = run(small(scratch, *_up_to("model")))
     assert stopped.name == "small_v2"
     assert verbs.run_of("small", scratch).name == solved.name
     assert run(small(scratch, 'model.initial.run="small"', 'run.name="next"')).status == "completed"
 
 
 def test_the_report_of_a_run_that_stopped_shows_its_catchment(scratch, recwarn):
-    done = run(small(scratch, 'run.until="model"', "figures.report=true"))
+    done = run(small(scratch, *_up_to("model"), "figures.report=true"))
     page = (done.path / "figures" / "report.html").read_text()
     assert "saved no period" in page and "KeyError" not in page
     assert not [w for w in recwarn if "report is not drawn" in str(w.message)]
 
 
-def test_a_calibration_solves_every_trial(scratch):
-    keys = ['run.until="model"', 'calibration.parameters.K.bounds=["1e-6 m/s", "1e-3 m/s"]']
-    target = 'calibration.targets.q={observed="data.discharge", metric="nse"}'
-    phase = 'calibration.phases=[{name="a", parameters=["K"], targets=["q"], method="bisection"}]'
-    with pytest.raises(ConfigError, match="E101.*a calibration solves every trial"):
-        calibrate(small(scratch, *keys, target, phase))
-    assert not (scratch / "sessions").exists()
-
-
 def test_a_run_starts_from_no_run_that_stopped(scratch):
-    run(small(scratch, 'run.until="model"', 'run.name="first"'))
+    run(small(scratch, *_up_to("model"), 'run.name="first"'))
     with pytest.raises((ConfigError, NotFoundError)):
         run(small(scratch, 'model.initial.run="first"'))
 
 
 def test_a_step_that_does_not_exist_is_refused(scratch, capsys):
-    assert main(["run", str(small_file(scratch)), "--until", "head", "-o", "json"]) == 14
+    keys = ["--set", "run.mode=prepare", "--set", "run.until=head"]
+    assert main(["run", str(small_file(scratch)), *keys, "-o", "json"]) == 14
     said = json.loads(capsys.readouterr().out)
     assert said["exit_code"] == 14 and "run.until" in said["error"]
 

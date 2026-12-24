@@ -228,6 +228,12 @@ class CalibrationOptions(Options):
     phases: list[PhaseOptions] = Field(
         default_factory=list, description="The steps of the search, in their order."
     )
+    last_phase: FolderName | None = user(
+        None,
+        description="End after this phase. The ones before it are read back when they were played.",
+        unset="every phase",
+        examples=["conductivity"],
+    )
     method: str | dict[str, Any] | None = expert(
         None,
         description="Search method, by name or as a table with its options.",

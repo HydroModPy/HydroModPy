@@ -3,6 +3,7 @@
 # Every key below is its shortest form; `hmp explain model.K` tells the other ones.
 
 [run]
+mode = "simulation"             # or calibration, prepare, spinup, overview
 name = "demo"
 start = 2001-01-01
 end = 2001-12-31

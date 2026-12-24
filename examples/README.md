@@ -29,7 +29,7 @@ From its folder:
 
 ```bash
 hmp check project.toml
-hmp run project.toml        # a [sites] project, example 12, is played by `hmp campaign`, see its README
+hmp run project.toml        # its key [run] mode says what is played: a simulation, a calibration...
 python py1_run_and_plot.py  # the script of the folder, played cell by cell or whole
 ```
 

@@ -10,6 +10,7 @@
 # surface, and particles. MODFLOW 6 solves the flow and its PRT tracks the particles.
 
 [run]
+mode = "simulation"
 name = "conceptual_example_02"
 
 [site]

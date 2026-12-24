@@ -131,7 +131,7 @@ def test_a_start_state_solved_again_is_another_question(made):
     )
     root = made(CAL, text)
     for depth in ("0 m", "20 m"):
-        set_ = {"run.name": "spin", "model.initial": {"depth": depth}}
+        set_ = {"run.mode": "simulation", "run.name": "spin", "model.initial": {"depth": depth}}
         run(load(root / "project.toml", set=set_), force=True)
         session = calibrate(project(root))
         if depth == "0 m":
@@ -142,7 +142,12 @@ def test_a_start_state_solved_again_is_another_question(made):
 def test_the_answer_is_a_run_of_its_own_session(made):
     """A run by hand has the solution of the answer, and says nothing of a calibration."""
     root = made()
-    run(load(root / "project.toml", set={"run.name": "mine", "model.K": 10**-4.5}))
+    run(
+        load(
+            root / "project.toml",
+            set={"run.mode": "simulation", "run.name": "mine", "model.K": 10**-4.5},
+        )
+    )
     session = calibrate(project(root))
     (name,) = session.runs()
     assert name == "cal" and session.document["best"]["cases"]["site"]["run"] == "cal"

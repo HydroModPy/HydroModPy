@@ -255,10 +255,16 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
     str
         SHA-256 digest.
     """
+    project = None
+    if case.project is not None:
+        project = dict(case.project.values)
+        run = project.get("run", {})
+        if run.get("mode") == "simulation":  # written or not, the case is the same
+            project["run"] = {k: v for k, v in run.items() if k != "mode"}
     return sha256_value(
         {
             "sources": source_digest(),
-            "project": case.project.values if case.project is not None else None,
+            "project": project,
             "function": case.function.source if case.function is not None else None,
             "row": plain(row) if case.function is not None else None,
             "values": plain(values),
@@ -268,6 +274,22 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
 
 
 # -- playing it ----------------------------------------------------------------------------------
+
+
+def project_of_job(job: Job) -> ProjectBase:
+    """The project of a job: the one of its case, with the values of its site laid over it.
+
+    Parameters
+    ----------
+    job : Job
+        Job of a project, from `campaign.run._jobs_of`.
+
+    Returns
+    -------
+    ProjectBase
+        Project of the run.
+    """
+    return project_of(laid_over(job.case.project, set=job.values))
 
 
 def _run_of(
@@ -300,7 +322,7 @@ def _run_of(
     from hydromodpy.pipeline.run import run
 
     if job.case.function is None:
-        project = project_of(laid_over(job.case.project, set=job.values))
+        project = project_of_job(job)
         while True:
             try:
                 done = run(project, call, draw=False, undelivered=undelivered)

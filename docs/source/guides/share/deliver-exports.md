@@ -36,8 +36,8 @@ its state, its digest, its size and the number of attempts.
 Every destination is checked before the first step, so a wrong one costs a second and not a night.
 A local folder must be one you can write in. A server must be allowed by `--allow-host` when the
 command names hosts, have its password in the credentials file, answer, accept the login and enter
-the folder. Nothing is written there. `hmp check project.toml` does the same check alone, and
-`hmp calibrate` and `hmp campaign` do it before their first run.
+the folder. Nothing is written there. `hmp check project.toml` does the same check alone. A
+calibration or a campaign does it once, before its first run.
 
 ## Passwords
 

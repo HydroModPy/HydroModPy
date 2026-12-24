@@ -23,8 +23,9 @@ below. `hmp init` writes an example to start from. `hmp explain <key>` and the
 | `[recharge_estimates]` | {toml}`model.recharge_estimates` |
 | `[publication]` | {toml}`study` |
 | `[display]` | {toml}`figures.draw`, one table per figure |
-| `[overview]` | `hmp overview`, which reads {toml}`site` and {toml}`run` |
-| `[workflow]`, `[workspace]`, `edition`, `simulation.process` | removed, there is nothing to write |
+| `[overview]` | {toml}`run.mode` = `"overview"` |
+| `[workflow] mode` | {toml}`run.mode` |
+| `[workspace]`, `edition`, `simulation.process` | removed, there is nothing to write |
 
 ## Data
 

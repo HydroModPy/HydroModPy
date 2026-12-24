@@ -896,7 +896,7 @@ def open(path: Path | str) -> Run:  # noqa: A001  (runs.open reads like the buil
 def named(root: Path | str, name: str) -> Run:
     """The last completed run of a name in a project, or the run of this exact folder or id.
 
-    A solved run comes before one that stopped on purpose, `[run] until`, even an older one.
+    A solved run comes before one of the mode `prepare`, even an older one.
 
     Parameters
     ----------

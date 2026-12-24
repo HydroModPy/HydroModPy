@@ -16,6 +16,9 @@ The mapped streams are a target. They score the model and never enter it as an i
 From the folder of example 13, `examples/projects/13_calibration_on_the_streams_then_the_discharge/`:
 
 ```toml
+[run]
+mode = "calibration"
+
 [calibration]
 name = "nancon_calibration"
 max_budget_error = 1.0
@@ -38,6 +41,8 @@ regime = "steady"
 method = "bisection"
 ```
 
+- {toml}`run.mode` = `"calibration"` makes `hmp run` play the search. A file made by `hmp init` says
+  `"simulation"`, so change the line there.
 - `[calibration.parameters.<name>]` declares one unknown: its {toml}`bounds|calibration.parameters.K.bounds`, the
   {toml}`scale|calibration.parameters.K.scale` of the search (`"log"` for a conductivity), and the {toml}`key|calibration.parameters.K.key` of the project
   it writes. Unset, the key is `model.<name>`, so `K` writes {toml}`model.K`.
@@ -57,12 +62,16 @@ Without `phases`, every parameter is fitted together on every target.
 ## Check it, then run it
 
 ```bash
-hmp calibrate project.toml --list-phases    # what each phase looks for, nothing is solved
-hmp calibrate project.toml --dry-run        # prepares every phase, solves nothing
-hmp calibrate project.toml --parallel 4     # a few minutes
+hmp check project.toml             # what each phase looks for, nothing is solved
+hmp check project.toml --inputs    # reads every input and prepares every phase too
+hmp run project.toml               # a few minutes
 ```
 
-A session that stopped goes on with the same command. `hmp stop <session>` asks it to stop
+{toml}`run.mode` = `"calibration"` makes `hmp run` search. To solve the model once with the values
+of `[model]`, keep the calibration in a file of its own, which starts with `base = "project.toml"`,
+or change the mode for one command with `--set run.mode=simulation`.
+
+{toml}`calibration.parallel` says how many trials are played at once. A session that stopped goes on with the same command. `hmp stop <session>` asks it to stop
 at its next trial.
 
 ## Read the result

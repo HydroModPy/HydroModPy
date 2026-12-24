@@ -10,6 +10,7 @@
 # particles.
 
 [run]
+mode = "simulation"
 name = "canut_example_01"
 # No dates: one steady state, undated.
 

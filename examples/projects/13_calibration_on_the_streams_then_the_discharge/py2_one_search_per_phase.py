@@ -24,7 +24,7 @@ PROJECT = HERE / "project.toml"
 
 def streams(values: dict[str, float]) -> Score:
     K = values["K"]
-    keys = {"run.name": f"streams_K_{K:.4g}", "run.regime": "steady", "model.K": K}
+    keys = {"run.mode": "simulation", "run.name": f"streams_K_{K:.4g}", "run.regime": "steady", "model.K": K}
     run = hmp.run(hmp.config.load(PROJECT, set=keys))
     signed = network_criterion(run)["J_signed"]  # above zero, the streams climb too far: raise K
     return Score(cost=abs(signed), signed=signed)
@@ -35,7 +35,7 @@ def streams(values: dict[str, float]) -> Score:
 
 def discharge(values: dict[str, float]) -> float:
     Sy = values["Sy"]
-    keys = {"run.name": f"discharge_Sy_{Sy:.4g}", "model.K": found["K"], "model.Sy": Sy}
+    keys = {"run.mode": "simulation", "run.name": f"discharge_Sy_{Sy:.4g}", "model.K": found["K"], "model.Sy": Sy}
     run = hmp.run(hmp.config.load(PROJECT, set=keys))
     return 1 - run.score("discharge", "nse_log", period=("2000-02-01", "2001-12-31"))
 

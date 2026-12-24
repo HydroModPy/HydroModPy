@@ -2,7 +2,7 @@
 
     python py1_play_the_project.py
 
-It is what `hmp calibrate project.toml --parallel 4` does. Asked twice, it gives the session back
+It is what `hmp run project.toml` does. Asked twice, it gives the session back
 without solving anything.
 """
 
@@ -19,7 +19,7 @@ def main() -> None:
     project = hmp.config.load(HERE / "project.toml")
 
     # %% The two phases, one after the other
-    session = hmp.calibrate(project, parallel=4)
+    session = hmp.calibrate(project)
     print(session.status, session.values)
 
     # %% Every trial, with its cost and what the cost is made of

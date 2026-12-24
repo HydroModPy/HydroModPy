@@ -1,4 +1,4 @@
-"""Refusals of `hmp spinup`, one input per row. Nothing is run."""
+"""Refusals of the mode `spinup`, one input per row. Nothing is run."""
 
 from __future__ import annotations
 

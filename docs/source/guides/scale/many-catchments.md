@@ -6,20 +6,21 @@ run: never, its runs need years of data downloaded for real gauges
 
 A model tuned on one catchment runs on a hundred with the same project. The project swaps
 `[site]` for a `[sites]` section: a table with one row per catchment, and the cases to play
-on each of them. `hmp campaign` runs one case per site, each in a process of its own, as
+on each of them. `hmp run` plays one case per site, each in a process of its own, as
 `runs/<site>/`. Example 12 of the repository does this on four catchments of Brittany.
 
 ```bash
 cd examples/projects/12_four_catchments_in_one_project
 hmp check project.toml
-hmp campaign project.toml --data-root ~/.cache/hydromodpy-cible    # one run per catchment
-hmp calibrate project.toml --data-root ~/.cache/hydromodpy-cible   # K then Sy on each one
+hmp run project.toml --data-root ~/.cache/hydromodpy-cible            # one run per catchment
+hmp run run_calibration.toml --data-root ~/.cache/hydromodpy-cible    # K then Sy on each one
 ```
 
 `--data-root` sends the downloads to the shared cache of the library
 (`~/.cache/hydromodpy-cible/data/`). Write {toml}`data.folder` in the project to give the folder once
-and drop the option. Without either the data root is the project folder. `hmp
-run` refuses a `[sites]` project, because a run is one catchment: `hmp campaign` plays it.
+and drop the option. Without either the data root is the project folder. The second
+file holds `base = "project.toml"` and {toml}`run.mode` = `"calibration"`. The modes `simulation`,
+`prepare` and `calibration` play every row of the table.
 
 ## Declare the sites
 
@@ -82,23 +83,23 @@ The same seed gives the same points. `design` and `cases` cannot both write the 
 
 ## Run it and follow it
 
-`hmp campaign project.toml` plays every case, {toml}`sites.parallel` at once (the CPUs of
+`hmp run project.toml` plays every case, {toml}`sites.parallel` at once (the CPUs of
 the machine when unset), and writes the result after each one: `campaigns/<name>.parquet`
 and `.gpkg`, one row per case with its run, its status, its area, its parameters. Figures
 written for the campaign land in `campaigns/<name>/`.
 
 ```bash
-hmp status                          # the runs of the project, one per case
-hmp campaign project.toml --case 2  # one case only, as a task of a Slurm array
-hmp campaign project.toml --collect # gather what the cases gave, play nothing
+hmp status                       # the runs of the project, one per case
+hmp run project.toml --case 2    # one case only, as a task of a Slurm array
+hmp run project.toml --collect   # gather what the cases gave, play nothing
 ```
 
-A case that failed keeps its folder and is played again on the next `hmp campaign`; a case
+A case that failed keeps its folder and is played again on the next `hmp run`; a case
 whose process died is `dead` in `hmp status` until it is played again. Each case writes its
 own run under `runs/<site>/`, with its figures and exports, and you read it with
 `hmp show <site>`.
 
-A calibration on every site is one session: `hmp calibrate project.toml` fits the parameters
+A calibration on every site is one session: the mode `calibration` fits the parameters
 of `[calibration]` on each row of the table, in `sessions/<name>/`, and
 {doc}`../calibrate/write-calibration-phases` shows the phases. A parameter has one value per site by
 default; {toml}`across|calibration.parameters.K.across` = `"shared"` gives one value to all of them, {toml}`classes|calibration.parameters.K.classes` one per

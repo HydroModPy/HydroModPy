@@ -1161,7 +1161,7 @@ def assemble(
 
     if model.K is None or not np.all(np.isfinite(model.K)):
         raise SolverError(
-            "modflow6 reads K on every cell, set [model.K], or stop before the solve with [run] until",
+            'modflow6 reads K on every cell, set [model.K], or write mode = "prepare" in [run]',
             code="E405",
         )
     if model.grid.engine == "catchment":

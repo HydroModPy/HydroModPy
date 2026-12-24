@@ -264,11 +264,14 @@ def test_the_slurm_array_plays_one_case_per_task_and_collects_the_table(scratch)
         {
             "table": "sites.csv",
             "cases": {"low": {"base": ["project.toml"], "set": {"model.K": "5e-5 m/s"}}},
+            "slurm": {"time": "00:30:00", "partition": "fast", "cpus": 2, "memory": "8 GB"},
         },
     )
-    text = cluster.script(project, time="00:30:00", partition="fast", cpus=2, memory="4 GB")
+    text = cluster.script(project)
+    for asked in ("time=00:30:00", "partition=fast", "cpus-per-task=2", "mem=8GB"):
+        assert f"#SBATCH --{asked}\n" in text
     assert "#SBATCH --array=0-1" in text  # one task per case: a-low, b-low
-    assert 'hmp campaign project.toml --case "$SLURM_ARRAY_TASK_ID"' in text
+    assert 'hmp run project.toml --case "$SLURM_ARRAY_TASK_ID"' in text
     assert (scratch / "campaign.slurm").read_text(encoding="utf-8") == text
 
     call = Call.local(scratch)
@@ -358,15 +361,13 @@ def test_a_campaign_stopped_by_its_flag_closes_its_runs_and_resumes(scratch):
 def test_the_verb_plays_the_sites_and_says_which_case_failed(scratch, capsys):
     path = write_project(scratch, PROJECT + '\n[sites]\ntable = "sites.csv"\nparallel = 2\n')
     write_sites(scratch, {"a": "1e-4 m/s", "b": "2e-4 m/s"})
-    assert main(["run", str(path)]) == 2  # one run is not what the project asks
-    assert "hmp campaign" in capsys.readouterr().err
-    assert main(["campaign", str(path), "-o", "json"]) == 0
+    assert main(["run", str(path), "-o", "json"]) == 0
     assert [row["run"] for row in json.loads(capsys.readouterr().out)] == ["a", "b"]
     write_sites(scratch, {"a": "1e-4 m/s", "b": "0 m/s"})
-    assert main(["campaign", str(path)]) == 23
+    assert main(["run", str(path)]) == 23
     assert "1 of 2 cases failed (b)" in capsys.readouterr().err
-    assert main(["campaign", str(path), "--case", "1"]) == 23
-    assert main(["campaign", str(path), "--case", "0", "-q"]) == 0
+    assert main(["run", str(path), "--case", "1"]) == 23
+    assert main(["run", str(path), "--case", "0", "-q"]) == 0
 
 
 def dated(scratch: Path, sites: str, text: str = "") -> Path:
@@ -411,10 +412,11 @@ def test_collect_leaves_out_the_results_of_an_older_project(scratch):
 
 def test_the_slurm_script_reads_the_project_as_it_was_given(scratch, capsys):
     file = dated(scratch, "site,model.K\na,1e-4\n")
-    assert main(["campaign", str(file), "--slurm", "--set", "study.title='a b'"]) == 0
+    assert main(["run", str(file), "--slurm", "--set", "study.title='a b'"]) == 0
     line = (scratch / "campaign.slurm").read_text().splitlines()[-1]
     assert "study.title=" in line and shlex.split(line)[4:5] == ["study.title='a b'"]
-    asked = ["campaign", str(file), "--slurm", "--cpus", "4", "--data-root", str(scratch / "in")]
+    asked = ["run", str(file), "--slurm", "--set", "sites.slurm.cpus=4"]
+    asked += ["--data-root", str(scratch / "in")]
     assert main(asked) == 0
     text = (scratch / "campaign.slurm").read_text()
     assert "--cpus-per-task=4" in text and f"--data-root {scratch / 'in'}" in text

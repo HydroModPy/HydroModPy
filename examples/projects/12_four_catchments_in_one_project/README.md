@@ -13,20 +13,20 @@ Hub'Eau gauge, the mapped streams the BD Topage. MODFLOW 6 solves it.
 ```bash
 CACHE=$(python -c "from hydromodpy.platform import cache_dir; print(cache_dir())")
 hmp check project.toml
-hmp calibrate project.toml --dry-run --data-root "$CACHE"   # plan of the 4 calibrations
-hmp calibrate project.toml --data-root "$CACHE"             # K then Sy on each catchment
-hmp campaign project.toml --data-root "$CACHE"              # one run per catchment
+hmp run project.toml --data-root "$CACHE"                       # one run per catchment
+hmp check run_calibration.toml --inputs --data-root "$CACHE"    # plan of the 4 calibrations
+hmp run run_calibration.toml --data-root "$CACHE"               # K then Sy on each catchment
 python py1_plan_and_launch.py && python py2_explore_the_results.py
 ```
 
 `--data-root` sends the downloads to the shared cache of the library, so the example keeps
 no `data/` folder of its own. Without it the data root is the project folder and the first
-run downloads the DEM archives of the departments there, 1.4 GB, even at `--dry-run` (a
-dry run prepares every phase and reads every input). The first run needs the network once;
+run downloads the DEM archives of the departments there, 1.4 GB, and so does
+`hmp check --inputs`, which prepares every phase and reads every input. The first run needs the network once;
 after it the example replays offline.
 
 ## What one sees
-The dry run plans 8 rows, phase `k` then `sy` on each catchment, 14 trials each. The
+The check lists 8 rows, phase `k` then `sy` on each catchment, 14 trials each. The
 campaign writes `campaigns/four_catchments.parquet`, each case its run. A run takes 1.5
 to 4.5 min on 75 m cells (9 398 to 36 456) and closes its mass balance within 2e-4 %:
 
@@ -39,7 +39,7 @@ to 4.5 min on 75 m cells (9 398 to 36 456) and closes its mass balance within 2e
 
 The Nançon gauge reads 0.663 m3/s on average over 2015-2020 and F = 0.88 brings the
 simulated mean to 0.653 m3/s. With the uniform K = 1e-5 m/s and Sy = 0.01 the Nançon and
-the Horn fit, the Flume and the Canut do not: that is what `hmp calibrate` is for, K on the mapped
+the Horn fit, the Flume and the Canut do not: that is what `run_calibration.toml` is for, K on the mapped
 streams in a steady state then Sy on the gauged discharge of 2016-2020, in one session
 under `sessions/`; `py2_explore_the_results.py` prints the values found as `model.K` and
 `model.Sy` columns, ready to copy into `catchments.csv`. Each case draws its id card,

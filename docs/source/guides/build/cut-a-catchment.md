@@ -1,6 +1,6 @@
 # Cut a catchment out of a DEM
 
-A run can stop before the solve and keep what it made. I use it to get the outline, the streams and
+In the mode `prepare`, a run stops before the solve and keeps what it made. I use it to get the outline, the streams and
 the DEM of a catchment for another program, or to look at the data before I choose a model.
 
 ## The shortest file
@@ -9,8 +9,9 @@ Three tables are enough: a name, an outlet and a DEM. There is no `[model]`.
 
 ```toml
 [run]
-name = "nancon"
+mode = "prepare"
 until = "site"
+name = "nancon"
 
 [site]
 outlet = [389285.9, 6816518.7]
@@ -40,9 +41,8 @@ out when you do not need them.
 | `mesh` | the cells | `[mesh]`, unless its defaults suit you |
 | `model` | the altitude and the layers of each cell, the parameters | `[model]` |
 
-`hmp run project.toml --until site` does the same on a complete project, for one command. The run
-stops, then the exports and the figures that need a solve are left out with a warning. No solver is
-installed or called.
+The default is `data`. A complete project takes the same two lines. Its exports and figures that
+need a solve are then left out with a warning. No solver is installed or called.
 
 ## Get the files
 
@@ -72,7 +72,7 @@ all that the run can write, and `deliver_to` sends it to a server, see
 A `[sites]` table of outlets cuts them all. Give {toml}`site.crs`, the CRS of the coordinates, then
 
 ```bash
-hmp campaign project.toml
+hmp run project.toml
 ```
 
 writes one run per outlet, and `campaigns/nancon.gpkg` with every outline and its area in m²,
@@ -80,6 +80,6 @@ under `catchment_area`. {doc}`../scale/many-catchments` describes the table.
 
 ## Go on to a model
 
-Write `[model]` in the same file, take {toml}`run.until` away and run again. The solved run never
+Write `[model]` in the same file, set {toml}`run.mode` to `"simulation"`, take `until` out and run again. The solved run never
 takes the folder of the one that stopped, and `hmp show nancon` then opens the solved one. The terrain is not computed twice, since it stays in the
 products of the project.

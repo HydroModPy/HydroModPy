@@ -8,6 +8,7 @@
 # from. MODFLOW 6 solves the flow and its PRT tracks the particles.
 
 [run]
+mode = "simulation"
 name = "aber_example_00"
 start = 2017-01-01
 end = 2017-12-31

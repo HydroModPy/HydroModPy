@@ -153,10 +153,15 @@ def run(
     set: Sets = (),  # noqa: A002
     force: Annotated[bool, "compute again even when the same solution is there"] = False,
     resume: Annotated[bool, "take the last failed or stopped run of this name again"] = False,
-    until: Annotated[str | None, "solve nothing, stop after site, data, mesh or model"] = None,
+    case: Annotated[int | None, "play one case of [sites] only: a task of a Slurm array"] = None,
+    collect: Annotated[bool, "play nothing, gather what the cases of [sites] gave"] = False,
+    slurm: Annotated[bool, "play nothing, write campaign.slurm, one task per case"] = False,
     call: Call | None = None,
-) -> dict[str, Any]:
-    """Run a project file and give its run.
+) -> Any:
+    """Play a project file. Its key [run] mode says what is done.
+
+    A mode is simulation, calibration, prepare, spinup or overview. With a [sites] table, it is
+    done on every site.
 
     Parameters
     ----------
@@ -167,155 +172,16 @@ def run(
     set : Sets, optional
         Assignments `key.path=value` laid over the project.
     force : bool, optional
-        Compute again even when the same solution is there.
+        Compute again even when the same solution is there. A calibration starts a new session.
     resume : bool, optional
-        Take the last failed or stopped run of this name again.
-    until : str | None, optional
-        Step to stop after, without a solve: site, data, mesh or model. It is `[run] until`, and
-        None leaves the one of the project.
-    call : Call | None, optional
-        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
-        host and path.
-
-    Returns
-    -------
-    dict[str, Any]
-        Description of the run.
-
-    Raises
-    ------
-    UsageError
-        When the project has a `[sites]` table.
-    """
-    from hydromodpy.pipeline.run import run as play
-
-    set = [*set, f'run.until="{until}"'] if until is not None else set  # noqa: A001
-    loaded = project_of(project, overlay, set)
-    call = loaded.call(call)
-    if loaded.sites is not None:
-        raise UsageError(f"{project} has a [sites] table, play it with `hmp campaign`", code="E001")
-    return described(play(loaded, call, force=force, resume=resume))
-
-
-def check(
-    project: Project,
-    *,
-    inputs: Annotated[bool, "also read the data and build the model, solve nothing"] = False,
-    overlay: Overlays = (),
-    set: Sets = (),  # noqa: A002
-    call: Call | None = None,
-) -> dict[str, Any]:
-    """Read a project file and say whether it holds together, without solving anything.
-
-    Parameters
-    ----------
-    project : Project
-        Project file, or the folder that holds project.toml.
-    inputs : bool, optional
-        Also read the data and build the model, solve nothing.
-    overlay : Overlays, optional
-        Files laid over the project file.
-    set : Sets, optional
-        Assignments `key.path=value` laid over the project.
-    call : Call | None, optional
-        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
-        host and path.
-
-    Returns
-    -------
-    dict[str, Any]
-        Keys `project`, `run` and `valid`, with `faces` and `periods` when `inputs` is True.
-    """
-    from hydromodpy.pipeline.site import check_dem_file
-    from hydromodpy.runs.export import check_destinations, targets_of
-
-    loaded = project_of(project, overlay, set)
-    call = loaded.call(call)
-    check_dem_file(loaded, call)
-    check_destinations(targets_of(loaded.export), call.root, call)
-    said = {"project": str(project_file(project)), "run": loaded.run.name, "valid": True}
-    if inputs:
-        from hydromodpy.pipeline.prepare import prepare
-
-        made = prepare(loaded, call, until=loaded.run.until or "model")
-        said |= {} if made.grid is None else {"faces": made.grid.n_cells}
-        said |= {} if made.model is None else {"periods": made.model.time.ends.size}
-    return said
-
-
-def spinup(
-    project: Project,
-    *,
-    overlay: Overlays = (),
-    set: Sets = (),  # noqa: A002
-    call: Call | None = None,
-) -> pd.DataFrame:
-    """Play the window of a project again and again until its first head settles.
-
-    Parameters
-    ----------
-    project : Project
-        Project file, or the folder that holds project.toml.
-    overlay : Overlays, optional
-        Files laid over the project file.
-    set : Sets, optional
-        Assignments `key.path=value` laid over the project.
-    call : Call | None, optional
-        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
-        host and path.
-
-    Returns
-    -------
-    pd.DataFrame
-        One row per cycle: `run`, `head_change_m`, `stage_change_m` (in m) and `settled`.
-    """
-    from hydromodpy.pipeline.spinup import spinup as loop
-
-    result = loop(project_of(project, overlay, set), call)
-    rows = [(c.run.name, c.d_head, c.d_stage) for c in result.cycles]
-    out = pd.DataFrame(rows, columns=["run", "head_change_m", "stage_change_m"])
-    out["settled"] = [False] * (len(out) - 1) + [result.converged]
-    return out
-
-
-def campaign(
-    project: Project,
-    *,
-    overlay: Overlays = (),
-    set: Sets = (),  # noqa: A002
-    case: Annotated[int | None, "play one case only: a task of a Slurm array"] = None,
-    collect: Annotated[bool, "play nothing, gather what the cases gave"] = False,
-    slurm: Annotated[bool, "play nothing, write campaign.slurm, one task per case"] = False,
-    partition: Annotated[str | None, "partition of the Slurm array"] = None,
-    time: Annotated[str, "time of a Slurm task"] = "01:00:00",
-    cpus: Annotated[int, "processors of a Slurm task"] = 1,
-    memory: Annotated[str, "memory of a Slurm task"] = "4 GB",
-    call: Call | None = None,
-) -> Any:
-    """Play a project on every site of its [sites] table, and give the table of the results.
-
-    Parameters
-    ----------
-    project : Project
-        Project file, or the folder that holds project.toml.
-    overlay : Overlays, optional
-        Files laid over the project file.
-    set : Sets, optional
-        Assignments `key.path=value` laid over the project.
+        Take the last failed or stopped run of this name again. A calibration and a campaign go on
+        without it.
     case : int | None, optional
-        Number of the only case to play, a task of a Slurm array.
+        Number of the only case of `[sites]` to play, a task of a Slurm array.
     collect : bool, optional
-        Play nothing, gather what the cases gave.
+        Play nothing, gather what the cases of `[sites]` gave.
     slurm : bool, optional
         Play nothing, write campaign.slurm with one task per case.
-    partition : str | None, optional
-        Partition of the Slurm array.
-    time : str, optional
-        Time limit of a Slurm task.
-    cpus : int, optional
-        Processors of a Slurm task.
-    memory : str, optional
-        Memory of a Slurm task.
     call : Call | None, optional
         Bounds, data root, stop flag and clock of the work, None for a local call that allows every
         host and path.
@@ -323,7 +189,136 @@ def campaign(
     Returns
     -------
     Any
-        Text of the Slurm script, dict of one case, or table of the results without geometry.
+        Description of the run, summary of the calibration, or path of the overview, each a dict
+        that starts with `mode`. The table of the cases for `[sites]`, the table of the cycles for
+        `spinup`, or the text of the Slurm script.
+
+    Raises
+    ------
+    UsageError
+        When an option does not go with what the project plays.
+    """
+    loaded = project_of(project, overlay, set)
+    call = loaded.call(call)
+    mode, many = loaded.mode, loaded.sites is not None
+    if (case is not None or collect or slurm) and (not many or mode == "calibration"):
+        raise UsageError(
+            "--case, --collect and --slurm share out the cases of a [sites] table, in the mode "
+            "simulation or prepare: take them out",
+            code="E001",
+        )
+    _refuse_many(loaded)
+    if (force or resume) and (slurm or mode in ("spinup", "overview")):
+        raise UsageError(
+            "--force and --resume are for a run or a calibration that is played now: take them out",
+            code="E001",
+        )
+    if slurm:
+        from hydromodpy.campaign import cluster
+
+        return cluster.script(
+            loaded,
+            file=project_file(project).name,
+            data_root=call.data_root if call.data_root != loaded.root else None,
+            overlay=overlay,
+            set=set,
+        )
+    if mode == "calibration":
+        return {"mode": mode} | _calibrated(loaded, call, force)
+    if many:
+        if force:
+            raise UsageError(
+                "--force computes one run again, trash the runs of the campaign to play them again",
+                code="E001",
+            )
+        done = _on_every_site(loaded, call, case, collect)
+        return {"mode": mode} | done if isinstance(done, dict) else done
+    if mode == "spinup":
+        return _spun_up(loaded, call)
+    if mode == "overview":
+        from hydromodpy.pipeline.overview import overview
+
+        return {"mode": mode, "overview": str(overview(loaded, call))}
+    from hydromodpy.pipeline.run import run as play
+
+    return {"mode": mode} | described(play(loaded, call, force=force, resume=resume))
+
+
+def _refuse_many(loaded: ProjectBase) -> None:
+    """Refuse [sites] in a mode that plays one catchment.
+
+    Parameters
+    ----------
+    loaded : ProjectBase
+        Project to play or to check.
+
+    Raises
+    ------
+    UsageError
+        When the project has [sites] and its mode is `spinup` or `overview`.
+    """
+    if loaded.sites is not None and loaded.mode in ("spinup", "overview"):
+        raise UsageError(
+            f'[run] mode = "{loaded.mode}" plays one catchment, take [sites] out of the project',
+            code="E001",
+        )
+
+
+def _calibrated(loaded: ProjectBase, call: Call, force: bool) -> dict[str, Any]:
+    """Fit the parameters of [calibration], on one site or on every site of [sites].
+
+    A session that stopped goes on.
+
+    Parameters
+    ----------
+    loaded : ProjectBase
+        Project with its `[calibration]`. Set in `api.verbs.run`.
+    call : Call
+        Bounds and clock of the work.
+    force : bool
+        Solve every point again, in a new session.
+
+    Returns
+    -------
+    dict[str, Any]
+        Summary of the session.
+
+    Raises
+    ------
+    CalibrationError
+        When the session does not end with the status `completed`.
+    """
+    from hydromodpy.campaign.calibrate import site_projects
+    from hydromodpy.pipeline.calibrate import calibrate
+
+    sites = None if loaded.sites is None else site_projects(loaded, call)
+    session = calibrate(loaded, call, sites=sites, force=force)
+    if session.status != "completed":
+        raise CalibrationError(
+            f"{session.name} did NOT converge, what it found is in {session.path / 'report.md'}",
+            code="E600",
+        )
+    return session_described(session)
+
+
+def _on_every_site(loaded: ProjectBase, call: Call, case: int | None, collect: bool) -> Any:
+    """Play a project on every site of its [sites] table, and give the table of the results.
+
+    Parameters
+    ----------
+    loaded : ProjectBase
+        Project with its `[sites]`. Set in `api.verbs.run`.
+    call : Call
+        Bounds and clock of the work.
+    case : int | None
+        Number of the only case to play, None for all of them.
+    collect : bool
+        Play nothing, gather what the cases gave.
+
+    Returns
+    -------
+    Any
+        Dict of one case, or table of the results without geometry.
 
     Raises
     ------
@@ -333,19 +328,6 @@ def campaign(
     from hydromodpy.campaign import cluster
     from hydromodpy.campaign.run import run_project
 
-    loaded = project_of(project, overlay, set)
-    if slurm:
-        return cluster.script(
-            loaded,
-            file=project_file(project).name,
-            partition=partition,
-            time=time,
-            cpus=cpus,
-            memory=memory,
-            data_root=call.data_root if call and call.data_root != loaded.root else None,
-            overlay=overlay,
-            set=set,
-        )
     if case is not None:
         played = cluster.one(loaded, case, call)
         if played["status"] == "failed":
@@ -362,90 +344,117 @@ def campaign(
     return frame.drop(columns="geometry")
 
 
-def calibrate(
+def _spun_up(loaded: ProjectBase, call: Call) -> pd.DataFrame:
+    """Play the window of a project again and again until its first head settles.
+
+    Parameters
+    ----------
+    loaded : ProjectBase
+        Project to play. Set in `api.verbs.run`.
+    call : Call
+        Bounds and clock of the work.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per cycle: `run`, `head_change_m`, `stage_change_m` (in m) and `settled`.
+    """
+    from hydromodpy.pipeline.spinup import spinup
+
+    result = spinup(loaded, call)
+    rows = [(c.run.name, c.d_head, c.d_stage) for c in result.cycles]
+    out = pd.DataFrame(rows, columns=["run", "head_change_m", "stage_change_m"])
+    out["settled"] = [False] * (len(out) - 1) + [result.converged]
+    return out
+
+
+def check(
     project: Project,
     *,
+    inputs: Annotated[bool, "also read the data and make the model, or every phase"] = False,
     overlay: Overlays = (),
     set: Sets = (),  # noqa: A002
-    phase: Annotated[str | None, "end after this phase, the ones before are read back"] = None,
-    method: Annotated[str | None, "search method, instead of the ones of the project"] = None,
-    max_trials: Annotated[int | None, "largest number of trials of each phase"] = None,
-    seed: Annotated[int | None, "seed of the draws"] = None,
-    parallel: Annotated[int | None, "trials played at once"] = None,
-    keep: Annotated[str | None, "trials kept as runs: best, all, none or a number"] = None,
-    force: Annotated[bool, "solve every point again, in a new session"] = False,
-    list_phases: Annotated[bool, "play nothing, list the phases"] = False,
-    dry_run: Annotated[bool, "solve nothing, prepare every phase and say what it does"] = False,
     call: Call | None = None,
-) -> Any:
-    """Fit the parameters of [calibration], on one site or on every site of [sites].
-
-    A session that stopped goes on with the same command.
+) -> dict[str, Any]:
+    """Say what a project file plays and whether it holds together, without solving anything.
 
     Parameters
     ----------
     project : Project
         Project file, or the folder that holds project.toml.
+    inputs : bool, optional
+        Also read the data and make the model, or every phase of a calibration.
     overlay : Overlays, optional
         Files laid over the project file.
     set : Sets, optional
         Assignments `key.path=value` laid over the project.
-    phase : str | None, optional
-        Phase to end after, the ones before are read back.
-    method : str | None, optional
-        Search method used instead of the ones of the project.
-    max_trials : int | None, optional
-        Largest number of trials of each phase.
-    seed : int | None, optional
-        Seed of the draws.
-    parallel : int | None, optional
-        Number of trials played at once.
-    keep : str | None, optional
-        Trials kept as runs: best, all, none or a number.
-    force : bool, optional
-        Solve every point again, in a new session.
-    list_phases : bool, optional
-        Play nothing, list the phases.
-    dry_run : bool, optional
-        Solve nothing, prepare every phase and say what it does.
     call : Call | None, optional
         Bounds, data root, stop flag and clock of the work, None for a local call that allows every
         host and path.
 
     Returns
     -------
-    Any
-        One row per phase and search when nothing is solved, else the summary of the session.
-
-    Raises
-    ------
-    CalibrationError
-        When the session does not end with the status `completed`.
+    dict[str, Any]
+        Keys `project`, `run`, `mode` and `valid`. `phases` says what each phase of a calibration
+        looks for, `cases` names the runs of `[sites]`, and `inputs` adds `faces` and `periods`,
+        to each case when there are several. `not_played` names a section the mode leaves out.
     """
-    from hydromodpy.campaign.calibrate import site_projects
-    from hydromodpy.pipeline.calibrate import calibrate as play
-    from hydromodpy.pipeline.calibrate import plan
+    from hydromodpy.pipeline.site import check_dem_file
+    from hydromodpy.runs.export import check_destinations, targets_of
 
     loaded = project_of(project, overlay, set)
     call = loaded.call(call)
-    sites = None if loaded.sites is None else site_projects(loaded, call)
-    asked = {
-        "until": phase,
-        "method": method,
-        "max_trials": max_trials,
-        "seed": seed,
-        "parallel": parallel,
-        "keep": int(keep) if keep is not None and keep.isdigit() else keep,
-    }
-    if list_phases or dry_run:
-        return plan(loaded, call, sites=sites, prepare=dry_run, **asked)
-    session = play(loaded, call, sites=sites, force=force, **asked)
-    if session.status != "completed":
-        raise CalibrationError(
-            f"{session.name} did NOT converge, what it found is in {session.path / 'report.md'}",
-            code="E600",
-        )
-    return session_described(session)
+    check_dem_file(loaded, call)
+    check_destinations(targets_of(loaded.export), call.root, call)
+    mode, sites = loaded.mode, loaded.sites
+    _refuse_many(loaded)
+    said = {"project": str(project_file(project)), "run": loaded.run.name, "mode": mode}
+    if loaded.calibration is not None and mode != "calibration":
+        said["not_played"] = "[calibration]"
+    if mode == "spinup":
+        from hydromodpy.pipeline.spinup import changes_of
+
+        changes_of(loaded)
+    if mode == "calibration":
+        from hydromodpy.campaign.calibrate import site_projects
+        from hydromodpy.pipeline.calibrate import plan
+
+        cases = None if sites is None else site_projects(loaded, call)
+        said["phases"] = plan(loaded, call, sites=cases, prepare=inputs)
+    elif sites is not None:
+        from hydromodpy.campaign.case import project_of_job
+        from hydromodpy.campaign.run import campaign_of
+
+        jobs = campaign_of(loaded, call).jobs
+        said["cases"] = [job.name for job in jobs]
+        if inputs:
+            said["cases"] = [{"run": job.name} | _sizes(project_of_job(job), call) for job in jobs]
+    elif inputs:
+        said |= _sizes(loaded, call)
+    said["valid"] = True
+    return said
+
+
+def _sizes(project: ProjectBase, call: Call) -> dict[str, int]:
+    """Prepare a project up to its last step, and say how large it is.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project of one run.
+    call : Call
+        Bounds and clock of the work.
+
+    Returns
+    -------
+    dict[str, int]
+        `faces` when the cells were made, `periods` when the model was.
+    """
+    from hydromodpy.pipeline.prepare import prepare
+
+    made = prepare(project, call, until=project.run.last_step or "model")
+    said = {} if made.grid is None else {"faces": made.grid.n_cells}
+    return said | ({} if made.model is None else {"periods": made.model.time.ends.size})
 
 
 def session_described(session: Session) -> dict[str, Any]:
@@ -1033,40 +1042,6 @@ def report(
     return {"report": str(page)}
 
 
-def overview(
-    project: Project,
-    *,
-    overlay: Overlays = (),
-    set: Sets = (),  # noqa: A002
-    folder: Annotated[str | None, "folder of the page, overview/<site> when unset"] = None,
-    call: Call | None = None,
-) -> dict[str, Any]:
-    """Show what is known of a site before any solve: its maps, its records and its stations.
-
-    Parameters
-    ----------
-    project : Project
-        Project file, or the folder that holds project.toml.
-    overlay : Overlays, optional
-        Files laid over the project file.
-    set : Sets, optional
-        Assignments `key.path=value` laid over the project.
-    folder : str | None, optional
-        Folder of the page, `overview/<site>` when None.
-    call : Call | None, optional
-        Bounds, data root, stop flag and clock of the work, None for a local call that allows every
-        host and path.
-
-    Returns
-    -------
-    dict[str, Any]
-        Key `overview`, the path that was written.
-    """
-    from hydromodpy.pipeline.overview import overview as write
-
-    return {"overview": str(write(project_of(project, overlay, set), call, folder))}
-
-
 def publish(
     runs: Annotated[list[str], "runs to publish together"],
     target: Annotated[str, "folder or archive to write"],
@@ -1514,10 +1489,7 @@ def install_binaries(
 VERBS = {
     "run": run,
     "check": check,
-    "campaign": campaign,
-    "calibrate": calibrate,
     "promote": promote,
-    "spinup": spinup,
     "replay": replay,
     "stop": stop,
     "status": status,
@@ -1526,7 +1498,6 @@ VERBS = {
     "query": query,
     "figure": figure,
     "report": report,
-    "overview": overview,
     "export": export,
     "publish": publish,
     "verify": verify,

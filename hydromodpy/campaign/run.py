@@ -41,6 +41,7 @@ from hydromodpy.config.write import tables_of
 from hydromodpy.errors import ConfigError, DisplayError, UsageError
 from hydromodpy.events import count, doing, note, warn
 from hydromodpy.pipeline.figures import draw_asked, write_report
+from hydromodpy.pipeline.run import refuse_another_mode
 from hydromodpy.pipeline.trial import with_values
 from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 from hydromodpy.runs.export import check_destinations
@@ -405,6 +406,7 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
             "the project has no [sites], write [sites] table = ... to play many catchments",
             code="E102",
         )
+    refuse_another_mode(project)
     sites = chosen_sites(project)
     name = project.run.name
     return Campaign(

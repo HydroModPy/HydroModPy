@@ -1,9 +1,9 @@
 # Example 13: the hydraulic conductivity of the Nançon catchment (Ille-et-Vilaine) from its mapped
 # streams, then its specific yield from its discharge.
 #
-#   hmp calibrate project.toml --dry-run     # what each phase looks for, nothing is solved
-#   hmp calibrate project.toml --parallel 4
-#   hmp run project.toml                     # one run with the values written in [model]
+#   hmp check project.toml                             # what each phase looks for
+#   hmp run project.toml                               # the calibration, a few minutes
+#   hmp run project.toml --set run.mode=simulation     # one run with the values of [model]
 #
 # In a steady state, how far up the valleys the streams reach depends on K / R, the conductivity over
 # the recharge: a small K brings the water table to the ground, and the streams climb. The recharge is
@@ -11,6 +11,7 @@
 # discharge falls between two winters, so the gauge gives Sy once K is fixed.
 
 [run]
+mode = "calibration"
 name = "nancon"
 start = 2000-01-01
 end = 2002-12-31
@@ -63,6 +64,8 @@ drain = true
 # The first two years fit Sy, and the third one says what the fit is worth on days it never saw.
 [calibration]
 name = "nancon_calibration"
+# Trials played at once.
+parallel = 4
 max_budget_error = 1.0
 
 [calibration.parameters.K]

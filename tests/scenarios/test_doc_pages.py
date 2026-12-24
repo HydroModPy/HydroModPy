@@ -93,7 +93,7 @@ def plan(folder: Path, page: str) -> str:
     hmp(folder, "run", "project.toml")
     (folder / "sites.csv").write_text("site\ndemo\n")
     file.write_text(file.read_text() + blocks(page, "toml")[0])
-    hmp(folder, "campaign", "project.toml")
+    hmp(folder, "run", "project.toml")
     return ""
 
 

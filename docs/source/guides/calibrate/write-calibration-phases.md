@@ -104,14 +104,15 @@ solve the flow.
 ## Run and check
 
 ```bash
-hmp calibrate project.toml --overlay refine.toml --list-phases
-hmp calibrate project.toml --overlay refine.toml --dry-run
-hmp calibrate project.toml --overlay refine.toml
+hmp check project.toml --overlay refine.toml
+hmp check project.toml --overlay refine.toml --inputs
+hmp run project.toml --overlay refine.toml
 ```
 
-`--list-phases` shows what each phase moves, compares and runs. `--dry-run` also reads the data and
-builds the mesh, and solves nothing. `--phase <name>` ends after one phase, and the phases before
-it are read back from the session. The report of a phase in `sessions/<name>/report.md` gives the
+With {toml}`run.mode` = `"calibration"`, `hmp check` shows what each phase moves, compares and runs.
+`--inputs` also reads the data and builds the mesh, and solves nothing.
+{toml}`calibration.last_phase` ends after one phase, and the phases before it are read back from
+the session. The report of a phase in `sessions/<name>/report.md` gives the
 width of each value found. It says which values the search could not tell apart, and it never
 moves the value. Its method is in {doc}`../../theory/downslope-distance`.
 

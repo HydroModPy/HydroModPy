@@ -59,7 +59,7 @@ def site_projects(project: ProjectBase, call: Call) -> dict[str, SiteProject]:
     project : ProjectBase
         Project with [calibration] and [sites].
     call : Call
-        Call whose root receives the files of the sites. Set in `api.verbs.calibrate` or
+        Call whose root receives the files of the sites. Set in `api.verbs._calibrated` or
         `campaign.calibrate.calibrate`.
 
     Returns

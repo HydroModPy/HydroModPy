@@ -10,6 +10,7 @@
 # from 1e-8 to 1e-3 m/s and follows the network grow and shrink.
 
 [run]
+mode = "simulation"
 name = "canut_example_03"
 
 [site]

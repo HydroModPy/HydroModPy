@@ -30,7 +30,14 @@ from hydromodpy.call import Call, Clock, check_stop, stop_flag_of
 from hydromodpy.config.explain import moved_keys
 from hydromodpy.config.schema import ProjectBase
 from hydromodpy.config.write import project_text
-from hydromodpy.errors import ConfigError, HmpError, NotFoundError, PipelineError, SolverError
+from hydromodpy.errors import (
+    ConfigError,
+    HmpError,
+    NotFoundError,
+    PipelineError,
+    SolverError,
+    UsageError,
+)
 from hydromodpy.events import count, detail, doing, logged, note, warn
 from hydromodpy.io import atomic_write_text, sha256_file
 from hydromodpy.model import Model, changed
@@ -94,6 +101,35 @@ SOLUTION_RUN_KEYS = frozenset(
     | {"precision", "points", "fields", "chunk"}
 )
 STORAGE_KEYS = {"mantissa_bits"}  # the other keys of [run.storage] change the files, not the values
+
+
+IN_A_SCRIPT = {
+    "calibration": "`hmp.calibrate(project)` does",
+    "spinup": "`hmp.spinup(project)` does",
+    "overview": "`hmp.overview(project)` does",
+}
+"""Mode that is no single run -> the function that plays it."""
+
+
+def refuse_another_mode(project: ProjectBase) -> None:
+    """Refuse a project whose mode is no single run, before anything is written.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to play.
+
+    Raises
+    ------
+    UsageError
+        When [run] mode is `calibration`, `spinup` or `overview`.
+    """
+    if project.mode in IN_A_SCRIPT:
+        raise UsageError(
+            f'[run] mode = "{project.mode}" is no single run: `hmp run` plays it, and in a script '
+            f"{IN_A_SCRIPT[project.mode]}",
+            code="E001",
+        )
 
 
 @dataclass(frozen=True)
@@ -203,16 +239,17 @@ def run(
         window, and `Run.chain` gives them all.
     """
     call = shared_time(project.call(call, show=show))
+    refuse_another_mode(project)
     if undelivered is None:  # a campaign asked the servers once, before its first case
         check_destinations(targets_of(project.export), call.root, call)
-    if project.run.until is not None and model is not None:
+    if project.run.last_step is not None and model is not None:
         raise ConfigError(
-            f'[run] until = "{project.run.until}" stops before the solve, and a Model is given to '
-            "be solved: remove one of the two",
+            '[run] mode = "prepare" stops before the solve, and a Model is given to be solved: remove '
+            "one of the two",
             code="E101",
         )
     asked = Asked(model, force, resume, on_step, forcing)
-    if project.run.chunk is None or project.run.until is not None:
+    if project.run.chunk is None or project.run.last_step is not None:
         done, _ = _play(project, call, asked, project.run.name)
     else:
         done = _play_windows(project, call, asked)
@@ -229,7 +266,7 @@ def run(
                         try:
                             files += export(part, request, call, undelivered=failed)
                         except NotFoundError as error:
-                            if project.run.until is None:
+                            if project.run.last_step is None:
                                 raise
                             warn(f"not exported, the run stops before it: {error.message}")
                 note(f"files: {len(files)}")
@@ -494,7 +531,7 @@ def _fill(
             note(
                 f"keys away from their default: {', '.join(f'{k} = {v}' for k, v in moved.items())}"
             )
-        until = project.run.until
+        until = project.run.last_step
         prepared = prepared or prepare_inputs(project, call, until or "data")
         prepared = dataclasses.replace(prepared, call=call)
         identity = Identity.of(prepared, window)
@@ -632,7 +669,7 @@ class Identity:
         options["data"].pop("network")  # how the files are downloaded changes no number either
         options["run"] = project.run.model_dump(mode="json", include=set(SOLUTION_RUN_KEYS))
         options["run"]["storage"] = project.run.storage.model_dump(include=STORAGE_KEYS)
-        until = project.run.until
+        until = project.run.last_step
         if until is not None:  # a run that stops early is never taken for the solved one
             options["run"]["until"] = until
         brought = [*prepared.site.files]

@@ -18,6 +18,7 @@ from pydantic.json_schema import GenerateJsonSchema
 from hydromodpy.calibration.options import CalibrationOptions
 from hydromodpy.call import Call, require_path
 from hydromodpy.data.options import data_class
+from hydromodpy.errors import ConfigError
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import ModelOptions
 from hydromodpy.options import FolderName, Options
@@ -100,6 +101,17 @@ class ProjectBase(Options):
         """The folder the relative paths are read from: the one of the file, else the current one."""
         return self._document.root if self._document is not None else Path.cwd()
 
+    @property
+    def mode(self) -> str:
+        """What `hmp run` does with the project: [run] mode, which a file with [calibration] writes."""
+        if self.calibration is not None and "mode" not in self.run.model_fields_set:
+            raise ConfigError(
+                'the file holds [calibration] and does not say what to play: write mode = "calibration" '
+                'in [run] to fit the parameters, or mode = "simulation" to solve the model once',
+                code="E101",
+            )
+        return self.run.mode
+
     def call(self, given: Call | None = None, *, show: bool = False) -> Call:
         """What a run of this project may touch: `given`, or everything, with its data folder.
 
@@ -131,7 +143,7 @@ class ProjectBase(Options):
 
 SECTIONS = {
     "study": "Who did the study and why. A published run carries it in its metadata.",
-    "run": "The name of the run, its dates and what it keeps.",
+    "run": "What is played, the name of the run, its dates and what it keeps.",
     "site": "Where the catchment is, from an outlet, a box, a polygon or a synthetic shape, and how its "
     "terrain is prepared.",
     "data": "The records and the maps the project reads. A table that is written is loaded.",

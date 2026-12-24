@@ -33,8 +33,16 @@ from hydromodpy.screen import Screen, display, print_error, print_facts
 OUTPUT_FORMS = ("table", "json", "csv")
 """The forms `printed` writes."""
 
-WITH_LOGO = ("run", "calibrate", "campaign")
+WITH_LOGO = ("run",)
 """The verbs that open with the logo: the long ones."""
+
+REPLACED = {
+    "calibrate": 'write mode = "calibration" in [run] and use `hmp run`',
+    "campaign": "`hmp run` plays every site of [sites]",
+    "spinup": 'write mode = "spinup" in [run] and use `hmp run`',
+    "overview": 'write mode = "overview" in [run] and use `hmp run`',
+}
+"""Command of an older version -> what to do now. The file says what is played."""
 
 
 # -- from a signature to options --------------------------------------------------------------
@@ -309,6 +317,10 @@ def _lines(value: Any) -> list[str]:
     if isinstance(value, dict) and value:
         width = max(map(len, map(str, value)))
         return [f"{key!s:<{width}}  {said}" for key, said in value.items()]
+    if isinstance(value, list) and value and all(isinstance(one, dict) for one in value):
+        import pandas as pd
+
+        return pd.DataFrame(value).to_string(index=False).splitlines()
     if isinstance(value, list) and value:
         return [str(one) for one in value]
     return [str(value)]
@@ -371,6 +383,12 @@ def main(argv: list[str] | None = None) -> int:
     # read before the parser, because a command line it refuses is told in JSON too
     as_json = re.search(r"(^|\n)(-o|--output)[\n=]?json(\n|$)", "\n".join(argv)) is not None
     try:
+        if argv and argv[0] in REPLACED:
+            raise UsageError(f"there is no `hmp {argv[0]}`: {REPLACED[argv[0]]}", code="E001")
+        if argv[:1] == ["run"] and any(one.partition("=")[0] == "--until" for one in argv):
+            raise UsageError(
+                'there is no `--until`: write mode = "prepare" and until in [run]', code="E001"
+            )
         try:
             args = known.parse_args(argv)
         except SystemExit as exit_request:  # `-V` and `--help` print themselves

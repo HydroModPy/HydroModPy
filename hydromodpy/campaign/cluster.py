@@ -1,6 +1,6 @@
 """A campaign on a cluster: a Slurm array of one task per case, the table collected after.
 
-    text = campaign.cluster.script(project, time="02:00:00", partition="fast", memory="8 GB")
+    text = campaign.cluster.script(project)     # [sites.slurm] says what a task asks
 
 Two tasks never write the same file, since each case has its own run folder and its own record.
 So nothing coordinates them, and an array that failed is submitted again as it is: a case that is
@@ -27,10 +27,6 @@ def script(
     project: ProjectBase,
     *,
     file: str = "project.toml",
-    time: str = "01:00:00",
-    partition: str | None = None,
-    cpus: int = 1,
-    memory: str = "4 GB",
     data_root: Path | None = None,
     overlay: Sequence[str] = (),
     set: Sequence[str] = (),  # noqa: A002
@@ -46,17 +42,9 @@ def script(
         Project with [sites], from `config.load.load`.
     file : str, optional
         Name of the project file the tasks read.
-    time : str, optional
-        Time limit of a task, as Slurm reads it.
-    partition : str | None, optional
-        Slurm partition, None for the default one.
-    cpus : int, optional
-        CPUs of each task.
-    memory : str, optional
-        Memory of each task, such as "8 GB".
     data_root : Path | None, optional
         Data cache of the tasks, None when it is the folder of the project. Set in
-        `api.verbs.campaign`.
+        `api.verbs.run`.
     overlay : Sequence[str], optional
         Overlay files the project was read with.
     set : Sequence[str], optional
@@ -68,18 +56,19 @@ def script(
         Text of `campaign.slurm`.
     """
     campaign = campaign_of(project, Call.local(project.root))
+    task = project.sites.slurm
     asked = {
         "job-name": campaign.name,
         "array": f"0-{len(campaign.jobs) - 1}",
-        "time": time,
-        "partition": partition,
-        "cpus-per-task": cpus,
-        "mem": memory.replace(" ", ""),  # Slurm reads 8GB, not 8 GB
+        "time": task.time,
+        "partition": task.partition,
+        "cpus-per-task": task.cpus,
+        "mem": task.memory.replace(" ", ""),  # Slurm reads 8GB, not 8 GB
     }
     laid = [f"--data-root {shlex.quote(str(data_root))}"] if data_root is not None else []
     laid += [f"--overlay {shlex.quote(str(Path(path).resolve()))}" for path in overlay]
     laid += [f"--set {shlex.quote(text)}" for text in set]
-    command = " ".join(["hmp campaign", shlex.quote(file), *laid])
+    command = " ".join(["hmp run", shlex.quote(file), *laid])
     lines = [
         "#!/bin/bash",
         *(f"#SBATCH --{key}={value}" for key, value in asked.items() if value is not None),

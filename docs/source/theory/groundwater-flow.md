@@ -387,7 +387,7 @@ $$ (eq-spinup)
 
 with $\varepsilon_h$ the {toml}`tol_head|model.initial.cycles.tol_head`, or after
 {toml}`max|model.initial.cycles.max` cycles. The maximum counts every cell, not the
-mean. `hmp spinup` ({toml}`run.spinup`) plays the same loop over whole runs and
+mean. The mode `spinup` ({toml}`run.spinup`) plays the same loop over whole runs and
 carries the lake stages too. It needs {toml}`run.first_period` set to `"transient"`.
 
 ```{eval-rst}
@@ -403,7 +403,7 @@ carries the lake stages too. It needs {toml}`run.first_period` set to `"transien
 **When the first period is steady.** With {toml}`run.first_period` at its default,
 period 0 is solved as a steady state, and the heads above are only the first guess
 of that solve. They change the convergence and not the state reached. To make the
-run start from a state you choose, set it to `"transient"`. `hmp spinup` refuses a
+run start from a state you choose, set it to `"transient"`. The mode `spinup` refuses a
 steady first period, because every cycle would solve the same state again.
 
 A run can also restart from the last step of an earlier run

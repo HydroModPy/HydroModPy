@@ -41,7 +41,7 @@ Append these lines to `project.toml`, then:
 
 ```bash
 hmp check project.toml
-hmp campaign project.toml
+hmp run project.toml
 ```
 
 Each point is a case, a run `runs/demo-d0` to `runs/demo-d7`. The same {toml}`sites.design.seed`

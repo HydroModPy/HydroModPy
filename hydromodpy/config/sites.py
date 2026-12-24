@@ -142,6 +142,20 @@ class WindowOptions(Options):
         return self
 
 
+class SlurmOptions(Options):
+    """[sites.slurm] what each task of the job array asks of the cluster, see `hmp run --slurm`."""
+
+    partition: str | None = expert(
+        None,
+        description="Partition of the cluster.",
+        unset="the one of the cluster",
+        examples=["normal"],
+    )
+    time: str = expert("01:00:00", description="Longest time of one case, as Slurm reads it.")
+    cpus: int = expert(1, ge=1, description="Processors of one case.")
+    memory: str = expert("4 GB", description="Memory of one case.")
+
+
 class SitesOptions(Options):
     """[sites] many catchments played with one model: the table, the cases, the design, the machine."""
 
@@ -190,6 +204,9 @@ class SitesOptions(Options):
         description="Cases played at once, each in its own process.",
         unset="the CPUs of the machine",
         examples=[4],
+    )
+    slurm: SlurmOptions = expert(
+        default_factory=SlurmOptions, description="What one case asks of a Slurm cluster."
     )
     memory_per_case: Memory | None = expert(
         None,

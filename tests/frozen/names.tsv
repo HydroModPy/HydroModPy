@@ -173,6 +173,7 @@ key	calibration
 key	calibration.check_period	
 key	calibration.fixed_range	
 key	calibration.keep	
+key	calibration.last_phase	
 key	calibration.max_budget_error	
 key	calibration.max_trials	
 key	calibration.memory	
@@ -2042,6 +2043,7 @@ key	run.end
 key	run.fields	
 key	run.first_period	
 key	run.keep_solver_files	
+key	run.mode	
 key	run.name	
 key	run.outside_record	
 key	run.points	
@@ -2152,6 +2154,11 @@ key	sites.exclude
 key	sites.include	
 key	sites.memory_per_case	
 key	sites.parallel	
+key	sites.slurm	
+key	sites.slurm.cpus	
+key	sites.slurm.memory	
+key	sites.slurm.partition	
+key	sites.slurm.time	
 key	sites.table	
 key	sites.windows	
 key	sites.windows.end	

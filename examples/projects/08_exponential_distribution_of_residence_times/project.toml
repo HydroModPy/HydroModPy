@@ -8,6 +8,7 @@
 #   hmp run project.toml
 
 [run]
+mode = "simulation"
 name = "hillslope_example_08"
 # No dates: one steady state, undated.
 

@@ -1,0 +1,11 @@
+# Example 12, calibration: K then Sy on each of the four catchments.
+#
+#   hmp check run_calibration.toml --inputs --data-root "$CACHE"   # solves nothing
+#   hmp run run_calibration.toml --data-root "$CACHE"
+#
+# Everything is in project.toml, the search included. Only what is played changes.
+
+base = "project.toml"
+
+[run]
+mode = "calibration"

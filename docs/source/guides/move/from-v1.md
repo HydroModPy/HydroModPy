@@ -48,7 +48,7 @@ The generated {doc}`parameter reference <../../reference/parameters/index>` list
 | `postprocessing_modflow` and `postprocessing_netcdf` | `hmp export <run> --list`, then `hmp export <run> <variable>` |
 | Plot functions of `visualization_results` | `hmp figure <run> <name>`, and `[figures.draw]` |
 | Reload a pickle of models | `hmp status`, `hmp show <run>` and `hmp.runs.open` |
-| Calibration scripts | `hmp calibrate project.toml` |
+| Calibration scripts | `[calibration]`, with {toml}`run.mode` = `"calibration"` |
 | Copy a folder of results to a colleague | `hmp publish <run> <folder>` |
 
 ## Moving a study

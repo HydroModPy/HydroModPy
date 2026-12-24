@@ -98,6 +98,6 @@ it is. Plain HTTP needs the `sha256` of the file. Give a `license` if you want
 
 ## Check what was read
 
-`hmp run project.toml --until data` loads the sources and stops before the mesh, so a wrong path
-or column shows in a few seconds. The run keeps the records it read. `hmp overview project.toml`
-draws what was loaded.
+The mode `prepare` ({toml}`run.mode`) loads the sources and stops before the mesh, so a wrong path
+or column shows in a few seconds. The run keeps the records it read. The mode `overview` draws what
+was loaded.

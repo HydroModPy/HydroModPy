@@ -8,15 +8,18 @@
 # large keeps it deep and leaves the streams dry. The gap changes sign between the two, and
 # a bisection on K finds where it is zero.
 #
-#   hmp calibrate run_calibration_k.toml --dry-run
-#   hmp calibrate run_calibration_k.toml
+#   hmp check run_calibration_k.toml --inputs     # solves nothing
+#   hmp run run_calibration_k.toml
 
 base = "project.toml"
 
 [run]
+mode = "calibration"
 name = "urse_example_10_k"
 
 [calibration]
+# Trials played at once.
+parallel = 4
 seed = 42
 # The best trial is kept as a run, with its figures and its exports.
 keep = 1

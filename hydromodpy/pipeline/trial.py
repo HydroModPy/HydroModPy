@@ -82,7 +82,7 @@ def phase_document(
 ) -> Document:
     """The project of a phase: the regime and the keys it changes, and the values found before.
 
-    A trial is solved in one piece and is no calibration, so [calibration] and [run] chunk go.
+    A trial is a simulation solved in one piece, so [calibration], [run] chunk and until go.
 
     Parameters
     ----------
@@ -96,7 +96,7 @@ def phase_document(
     Returns
     -------
     Document
-        Project of the phase, without `[calibration]`, `[sites]` and `[run] chunk`.
+        Project of the phase, a simulation without `[calibration]`, `[sites]` and `[run] chunk`.
     """
     document = project.document
     if document is None:
@@ -104,9 +104,9 @@ def phase_document(
 
         document = Document(project.root, tables_of(project), {})
     values = {k: v for k, v in document.values.items() if k not in ("calibration", "sites")}
-    if "chunk" in values.get("run", {}):
-        values["run"] = {k: v for k, v in values["run"].items() if k != "chunk"}
-    changes = dict(phase.set)
+    if "run" in values:
+        values["run"] = {k: v for k, v in values["run"].items() if k not in ("chunk", "until")}
+    changes = {"run.mode": "simulation"} | dict(phase.set)
     if phase.regime is not None:
         changes["run.regime"] = phase.regime
     laid = laid_over(Document(document.root, values, document.origins), set=changes)

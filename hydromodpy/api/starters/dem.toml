@@ -2,6 +2,7 @@
 # Put the DEM in inputs/, then change the lines marked "yours".
 
 [run]
+mode = "simulation"             # or calibration, prepare, spinup, overview
 name = "first"                    # the run goes to runs/first/
 
 [site]

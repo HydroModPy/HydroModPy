@@ -47,7 +47,7 @@ def test_every_verb_once_with_valid_json(project, capsys):
     assert main(["check", str(file), "--inputs", "-o", "json"]) == 0
     assert _json(capsys, 0)["periods"] >= 1
     transient = ["--set", 'run.first_period="transient"', "--set", "run.spinup.max_cycles=2"]
-    assert main(["spinup", str(file), *transient, "-o", "json"]) == 0
+    assert main(["run", str(file), *transient, "--set", "run.mode=spinup", "-o", "json"]) == 0
     assert isinstance(_json(capsys, 0), list)
     assert main(["replay", run, "--strict", "-o", "json"]) == 0
     again = _json(capsys, 0)

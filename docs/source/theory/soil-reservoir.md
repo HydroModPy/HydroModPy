@@ -365,7 +365,7 @@ the whole run, with the recharge the soil gave on it. The two states come from t
 the same forcing, and no step makes them agree. The file is accepted without a warning, because
 this is sometimes what is wanted: a soil that needs one year to fill, and an aquifer that needs
 the mean of many years to reach its yearly cycle. A modeller who wants both states of one window
-runs `hmp spinup` over that window, with {toml}`run.first_period` set to `"transient"`, and
+plays the mode `spinup` ({toml}`run.mode`) over that window, with {toml}`run.first_period` set to `"transient"`, and
 starts from its result with {toml}`model.initial.run`.
 
 Under {toml}`run.chunk` the reservoir still runs on the whole run, from its starting state, and

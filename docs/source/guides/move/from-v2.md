@@ -12,7 +12,7 @@ The sections are now the steps of a run.
 | Version 2 | Now |
 |---|---|
 | `base_config` | `base` |
-| `[workflow]` | gone: `hmp run` or `hmp calibrate` says what to do |
+| `[workflow] mode` | {toml}`run.mode`: `simulation`, `calibration`, `prepare`, `spinup` or `overview` |
 | `[simulation]` and `[simulation.time]` | {toml}`run` |
 | `[[simulation.process]]` | {toml}`solver.name`, and one `[transport.<label>]` per transport |
 | `[geographic]` and `[geographic.catchment]` | {toml}`site` |

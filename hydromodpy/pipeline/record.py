@@ -81,7 +81,7 @@ def record_prepared(
 ) -> FolderStore:
     """Write what the steps before the solve made: the catchment, the data, the mesh, the model.
 
-    A step that `[run] until` left out leaves nothing: after `site` the run holds the terrain and the
+    A step after `[run] until` leaves nothing: after `site` the run holds the terrain and the
     layers of the catchment, and no cell.
 
     Parameters

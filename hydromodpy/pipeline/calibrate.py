@@ -113,7 +113,8 @@ def calibrate(
 
     The same question asked twice gives the completed session back, unless `force`. A session that
     stopped goes on. `until` ends after this phase. `method`, `max_trials`, `seed`, `parallel` and
-    `keep` replace the ones of [calibration], and of each of its phases. `on_trial` sees the line
+    `keep` replace the ones of [calibration], and of each of its phases. [run] mode is not read, the
+    name of this function says what is played. `on_trial` sees the line
     of each trial as it ends, and `show` draws them on the terminal. `sites` are the projects of
     several sites, see `campaign`.
 
@@ -126,7 +127,7 @@ def calibrate(
     sites : Mapping[str, SiteProject] | None, optional
         Projects of several sites by name, None for one site.
     until : str | None, optional
-        Name of the last phase to play, None for all of them.
+        Name of the last phase to play, None for `last_phase` of `[calibration]`.
     method : str | dict | None, optional
         Method that replaces the one of `[calibration]` and of each phase, None to keep them.
     max_trials : int | None, optional
@@ -160,7 +161,7 @@ def calibrate(
     options = options_of(project)
     if project.sites is not None and sites is None:
         raise ConfigError(
-            "the project has a [sites] table, use campaign.calibrate or `hmp calibrate`",
+            "the project has a [sites] table: use `hmp run`, or hmp.campaign.calibrate in a script",
             code="E101",
         )
     given = {
@@ -172,12 +173,6 @@ def calibrate(
     }
     given = {name: value for name, value in given.items() if value is not None}
     options, steps = asked_of(project, until, given)
-    if project.run.until is not None:
-        raise ConfigError(
-            f'[run] until = "{project.run.until}" solves nothing, and a calibration solves every '
-            "trial: take it out",
-            code="E101",
-        )
     cases = dict(sites) if sites else {project.site.name or "site": SiteProject(project)}
     _check_every_phase(options, steps, cases)
     name = options.name or f"{project.run.name}_calibration"
@@ -437,7 +432,7 @@ def asked_of(
     about = {"parameters": written.parameters, "targets": written.targets}
     read_again = CalibrationOptions.model_validate(about | dict(given))
     options = written.model_copy(update={name: getattr(read_again, name) for name in given})
-    return options, _steps_until(options, until, given)
+    return options, _steps_until(options, until or options.last_phase, given)
 
 
 def _steps_until(
@@ -505,7 +500,7 @@ def _asked(
         SHA-256 digest of the question.
     """
     streams = any(_method_streams(options, phase) for phase in steps)
-    how = {"parallel", "trial_limit", "memory"} - ({"parallel"} if streams else set())
+    how = {"parallel", "trial_limit", "memory", "last_phase"} - ({"parallel"} if streams else set())
     return sha256_value(
         {
             "options": options.model_dump(mode="json", exclude=how),
@@ -554,7 +549,9 @@ def _alone(project: ProjectBase) -> dict:
     dict
         Tables of the project.
     """
-    tables = tables_of(project)
+    tables = dict(tables_of(project))
+    # a calibration asked by its mode or by a script is the same search
+    tables["run"] = {k: v for k, v in tables.get("run", {}).items() if k not in ("mode", "until")}
     return {k: v for k, v in tables.items() if k not in ("calibration", "figures", "sites")}
 
 

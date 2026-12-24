@@ -1,11 +1,11 @@
 """Read the four cases back: their table, their scores, one run inside, the figures.
 
-    hmp campaign project.toml --data-root "$CACHE"
+    hmp run project.toml --data-root "$CACHE"
     python py2_explore_the_results.py
 
 Nothing is solved again. The table the campaign wrote in campaigns/ is read, then one
 run at a time for its fields, its tables and its series, and the figures of HydroModPy
-are drawn on demand into summary/. When `hmp calibrate` has run, its session gives the
+are drawn on demand into summary/. When run_calibration.toml has run, its session gives the
 values it found per catchment, as columns to copy into catchments.csv.
 """
 
@@ -78,7 +78,7 @@ def main() -> None:
         fig.savefig(FIGURES / f"{name}.png", dpi=150)
         print(FIGURES / f"{name}.png")
 
-    # %% The calibration session, when `hmp calibrate` has run
+    # %% The calibration session, when run_calibration.toml has run
 
     sessions = sorted((HERE / "sessions").glob("*")) if (HERE / "sessions").is_dir() else []
     if not sessions:

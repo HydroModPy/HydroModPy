@@ -9,6 +9,7 @@
 #   hmp run project.toml
 
 [run]
+mode = "simulation"
 name = "nancon_intermittence_mf6"
 start = 2000-01-01
 end = 2002-12-31

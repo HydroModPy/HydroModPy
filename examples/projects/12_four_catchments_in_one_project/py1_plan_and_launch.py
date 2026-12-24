@@ -2,7 +2,7 @@
 
     python py1_plan_and_launch.py
 
-It does from Python what `hmp campaign project.toml --data-root "$CACHE"` does
+It does from Python what `hmp run project.toml --data-root "$CACHE"` does
 from the shell, one step at a time: it reads the table of catchments, prepares one of
 them to look at its site, its data and its Model before anything is solved, changes the
 Model by hand once and sees what it does to the discharge, then launches the four cases

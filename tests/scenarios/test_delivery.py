@@ -158,7 +158,7 @@ def test_a_campaign_asks_the_server_once(scratch, server, monkeypatch):
     small_file(
         scratch / "p", TEXT + f'\n[[export]]\nvariable = "budgets"\ndeliver_to = ["{server.url}"]\n'
     )
-    verbs.campaign(str(scratch / "p"), set=['sites.table="sites.csv"'])
+    verbs.run(str(scratch / "p"), set=['sites.table="sites.csv"'])
     assert len(asked) == 1
 
 

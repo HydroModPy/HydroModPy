@@ -2,6 +2,7 @@
 # and the recharge (Météo-France, SIM2) are downloaded. Change the lines marked "yours".
 
 [run]
+mode = "simulation"             # or calibration, prepare, spinup, overview
 name = "first"                    # the run goes to runs/first/
 start = 2010-01-01                # the recharge is the mean of these years
 end = 2019-12-31

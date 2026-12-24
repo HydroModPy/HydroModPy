@@ -14,8 +14,8 @@ fixed. Fitting both on the discharge alone leaves pairs of K and Sy that do as w
 From this folder:
 
 ```bash
-hmp calibrate project.toml --dry-run       # what each phase looks for, nothing is solved
-hmp calibrate project.toml --parallel 4    # a few minutes
+hmp check project.toml                     # what each phase looks for, nothing is solved
+hmp run project.toml                       # the calibration, a few minutes
 hmp promote nancon_calibration 3 --phase storage   # keep another trial as a run
 ```
 

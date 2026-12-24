@@ -909,7 +909,7 @@ def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
         )
     if model.K is None or not np.all(np.isfinite(model.K)):
         raise SolverError(
-            "modflow_nwt reads K on every cell, set [model.K], or stop before the solve with [run] until",
+            'modflow_nwt reads K on every cell, set [model.K], or write mode = "prepare" in [run]',
             code="E405",
         )
     name = MODEL_NAME

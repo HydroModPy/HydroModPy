@@ -138,6 +138,52 @@ def cycle_converged(
     return d_head < tol_head and d_stage < tol_stage
 
 
+def changes_of(project: ProjectBase) -> dict:
+    """What a cycle changes in [run], or the refusal of a project that cannot be played in cycles.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project whose run is repeated.
+
+    Returns
+    -------
+    dict
+        Keys of [run] with their values in a cycle, without its name.
+
+    Raises
+    ------
+    ConfigError
+        When the first period is steady, or a bound of [run.spinup] has no dated run or is no date.
+    """
+    settings = project.run.spinup or SpinupOptions()
+    # a steady period forgets the head it starts from, so every cycle would repeat the first
+    if project.run.regime == "steady" or project.run.first_period == "steady":
+        asked = 'first_period = "transient"'
+        if project.run.regime == "steady":
+            asked = 'regime = "transient" with start and end'
+        raise ConfigError(
+            f"spin-up needs a transient first period to carry the head on: write [run] {asked}",
+            code="E101",
+        )
+    # the head of a cycle is what the next one starts from, so it is stored unrounded; the
+    # loop looks at the last state only, so a cycle is one run, without windows nor exports
+    changes: dict = {"mode": "simulation", "precision": "exact", "chunk": None}
+    for bound in ("start", "end"):
+        given = getattr(settings, bound)
+        if given is not None:
+            if project.run.start is None:
+                raise ConfigError(f"[run.spinup] {bound} needs a run with dates", code="E102")
+            try:
+                changes[bound] = datetime.fromisoformat(given)
+            except ValueError:
+                raise ConfigError(
+                    f"[run.spinup] {bound} = {given!r} is not a date, write it as YYYY-MM-DD",
+                    code="E101",
+                ) from None
+    return changes
+
+
 def spinup(project: ProjectBase, call: Call | None = None) -> SpinupResult:
     """Play the cycles of `[run.spinup]`. Each one is a run, `spinup_0`, `spinup_1`...
 
@@ -158,32 +204,8 @@ def spinup(project: ProjectBase, call: Call | None = None) -> SpinupResult:
     ConfigError
         When the first period is steady, or a bound of [run.spinup] has no dated run or is no date.
     """
-    settings = project.run.spinup or SpinupOptions()
-    # a steady period forgets the head it starts from, so every cycle would repeat the first
-    if project.run.regime == "steady" or project.run.first_period == "steady":
-        asked = 'first_period = "transient"'
-        if project.run.regime == "steady":
-            asked = 'regime = "transient" with start and end'
-        raise ConfigError(
-            f"spin-up needs a transient first period to carry the head on: write [run] {asked}",
-            code="E101",
-        )
+    settings, changes = project.run.spinup or SpinupOptions(), changes_of(project)
     call = project.call(call)
-    # the head of a cycle is what the next one starts from, so it is stored unrounded; the
-    # loop looks at the last state only, so a cycle is one run, without windows nor exports
-    changes: dict = {"precision": "exact", "chunk": None}
-    for bound in ("start", "end"):
-        given = getattr(settings, bound)
-        if given is not None:
-            if project.run.start is None:
-                raise ConfigError(f"[run.spinup] {bound} needs a run with dates", code="E102")
-            try:
-                changes[bound] = datetime.fromisoformat(given)
-            except ValueError:
-                raise ConfigError(
-                    f"[run.spinup] {bound} = {given!r} is not a date, write it as YYYY-MM-DD",
-                    code="E101",
-                ) from None
     lakes = list(project.model.lakes)
     cycles: list[SpinupCycle] = []
     before: PriorState | None = None

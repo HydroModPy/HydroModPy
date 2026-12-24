@@ -8,6 +8,7 @@
 #   hmp run project.toml
 
 [run]
+mode = "simulation"
 name = "lasset_example_06"
 
 [site]

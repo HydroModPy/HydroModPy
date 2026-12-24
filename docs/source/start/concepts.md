@@ -44,7 +44,11 @@ each trial), `found/<phase>.toml` (the values a phase found, as a project to lay
 file) and `report.md`. `hmp promote` makes a run of one trial, which you read like any
 other run. {doc}`../guides/calibrate/calibrate-k` walks through one.
 
-**Campaign.** A `[sites]` project played on every row of its table: `hmp campaign` runs one
+**Mode.** What `hmp run` does with a project file, written in {toml}`run.mode`. It is `simulation`,
+`calibration`, `prepare`, `spinup` or `overview`. The file says it, so the same file gives the same
+work next year.
+
+**Campaign.** A `[sites]` project played on every row of its table: `hmp run` plays one
 case per site as `runs/<site>/` and writes `campaigns/<name>.parquet`, one row per case.
 {doc}`../guides/scale/many-catchments` walks through one.
 

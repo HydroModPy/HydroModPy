@@ -6,13 +6,14 @@
 # The groundwater model takes the mean of that grid. MODFLOW 6 solves the flow.
 #
 #   hmp run project.toml
-#   hmp calibrate run_calibration_k.toml --dry-run
-#   hmp calibrate run_calibration_k.toml
+#   hmp check run_calibration_k.toml --inputs     # solves nothing
+#   hmp run run_calibration_k.toml
 #
 # The recharge grid was written by the annex `hydromodpy_annex/pyhelp`, which ran the HELP
 # column model on every cell of the catchment; py1_run_and_plot.py reads it back.
 
 [run]
+mode = "simulation"
 name = "urse_example_10"
 # The three years the grid covers. A steady run is one stress period, but a gridded
 # forcing is cut on the window of the run before it is averaged, so the window is needed.

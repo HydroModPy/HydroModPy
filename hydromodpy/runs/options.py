@@ -1,4 +1,4 @@
-"""[run]: the name of a run, its time, and what its folder keeps."""
+"""[run]: what is played, the name of a run, its time, and what its folder keeps."""
 
 from __future__ import annotations
 
@@ -8,10 +8,13 @@ from typing import Literal
 from pydantic import Field, field_validator
 
 from hydromodpy.model.initial import SpinupOptions
-from hydromodpy.options import FolderName, Options, expert, user
+from hydromodpy.options import FolderName, Options, expert, needs, user
 from hydromodpy.store import StorageOptions
 from hydromodpy.time import TimeOptions, parse_step
 from hydromodpy.units import Length
+
+Mode = Literal["simulation", "calibration", "prepare", "spinup", "overview"]
+"""What `hmp run` does with a project file."""
 
 
 class PointOptions(Options):
@@ -40,20 +43,32 @@ class PointOptions(Options):
 
 
 class RunOptions(TimeOptions):
-    """[run] the name of the run, its time, and what its folder keeps."""
+    """[run] what is played, the name of the run, its time, and what its folder keeps."""
+
+    ties = (needs("until", ("mode", "prepare")),)
 
     name: FolderName = Field(
         "run",
         description="Name of the run and of its folder under `runs/`: letters, digits, `_ . -`. "
         "A run with the same name is kept, the new one ends with `_v2`.",
     )
-    until: Literal["site", "data", "mesh", "model"] | None = user(
-        None,
-        unset="the run is solved",
-        description="Stop after this step and solve nothing. `site` cuts the catchment out of the "
-        "DEM, `data` also loads the records and the maps, `mesh` also makes the cells, `model` also "
+    mode: Mode = Field(
+        "simulation",
+        description="What `hmp run` does with this file. `simulation` solves the model once. "
+        "`calibration` fits the parameters of [calibration]. `prepare` solves nothing and keeps what "
+        "the steps up to `until` make, a catchment cut out of a DEM for instance. `spinup` plays the "
+        "run again until its first head settles, as [run.spinup] says. `overview` draws what is known "
+        "of the site. With a [sites] table, the first three do it on every site. A file that holds "
+        "[calibration] writes its mode.",
+        examples=["calibration"],
+        words="workflow what to do simulate calibrate prepare command",
+    )
+    until: Literal["site", "data", "mesh", "model"] = user(
+        "data",
+        description="Last step of the mode `prepare`. `site` cuts the catchment out of the DEM, "
+        "`data` also loads the records and the maps, `mesh` also makes the cells, `model` also "
         "builds what the solver reads. The run keeps what these steps made, and [[export]] writes "
-        "it. After `site` or `data` no key of [model] is needed.",
+        "it. Up to `data`, no key of [model] is needed.",
         words="catchment only delineate watershed prepare cut without solve",
     )
     precision: Literal["compact", "exact"] = Field(
@@ -99,6 +114,11 @@ class RunOptions(TimeOptions):
     storage: StorageOptions = expert(
         default_factory=StorageOptions, description="How the results take their place on disk."
     )
+
+    @property
+    def last_step(self) -> str | None:
+        """The step a run stops after without a solve, None for a run that is solved."""
+        return self.until if self.mode == "prepare" else None
 
     @field_validator("name")
     @classmethod

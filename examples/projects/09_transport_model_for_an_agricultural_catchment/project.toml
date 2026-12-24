@@ -13,6 +13,7 @@
 # solves the flow three times, once alone, then beside GWT and beside PRT.
 
 [run]
+mode = "simulation"
 name = "naizin_example_09"
 start = 2003-01-01
 end = 2003-12-30

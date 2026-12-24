@@ -2,14 +2,14 @@
 #
 #   CACHE=$(python -c "from hydromodpy.platform import cache_dir; print(cache_dir())")
 #   hmp check project.toml
-#   hmp campaign project.toml --data-root "$CACHE"    # one run per catchment
-#   hmp calibrate project.toml --dry-run --data-root "$CACHE"
-#   hmp calibrate project.toml --data-root "$CACHE"    # K then Sy on each one
+#   hmp run project.toml --data-root "$CACHE"              # one run per catchment
+#   hmp check run_calibration.toml --inputs --data-root "$CACHE"
+#   hmp run run_calibration.toml --data-root "$CACHE"      # K then Sy on each one
 #
 # A [sites] project crosses this file with the table catchments.csv: each row is a
 # catchment, played as a case named after it under runs/<site>/, in a process of its
-# own. `hmp run` refuses a [sites] project, `hmp campaign` plays it, and `hmp calibrate`
-# fits every row of the table in one session. The downloads land in the data root of the
+# own. run_calibration.toml is this file in the mode calibration: it fits every row of the
+# table in one session. The downloads land in the data root of the
 # call, the project folder when --data-root is unset: pass the shared cache of the
 # library ($CACHE) so the example keeps no data/ folder of its own.
 #
@@ -18,6 +18,7 @@
 # below, until the values a calibration found are copied there.
 
 [run]
+mode = "simulation"
 # 2015 settles the aquifer; the scores at the gauge are read on 2016 to 2020, which
 # [calibration] period writes.
 name = "four_catchments"

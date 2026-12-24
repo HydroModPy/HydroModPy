@@ -168,8 +168,8 @@ def test_an_outside_kind_is_read_from_the_toml_and_drives_a_bisection(scratch):
     small_file(scratch, steady[:rates] + 'recharge = "0.8 mm/day"\n' + SEARCH)
     path = os.pathsep.join([str(declared.parent), str(HERE)])
     done = subprocess.run(
-        [sys.executable, "-m", "hydromodpy", "calibrate", str(scratch / "project.toml")]
-        + ["--parallel", "2", "-o", "json"],
+        [sys.executable, "-m", "hydromodpy", "run", str(scratch / "project.toml")]
+        + ["--set", "run.mode=calibration", "--set", "calibration.parallel=2", "-o", "json"],
         env=os.environ | {"PYTHONPATH": path},
         cwd=scratch,
         capture_output=True,

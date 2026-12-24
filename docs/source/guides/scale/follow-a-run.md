@@ -9,7 +9,7 @@ for later.
 
 ## In the terminal
 
-`hmp run`, `hmp calibrate` and `hmp campaign` draw one line per step, with its time. A bar shows
+`hmp run` draws one line per step, with its time. A bar shows
 how far a loop is when its length is known: the periods of the solve, the trials of a
 calibration, the catchments of a campaign, the megabytes of a download.
 

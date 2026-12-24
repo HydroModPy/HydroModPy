@@ -14,12 +14,13 @@ The form of the document is `hydromodpy.config.schema.json_schema()`.
 from __future__ import annotations
 
 import json
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from hydromodpy.calibration.journal import open_session
 from hydromodpy.call import Call
-from hydromodpy.config.load import load
 from hydromodpy.config.write import toml_text
 from hydromodpy.errors import ConfigError, NotFoundError
 from hydromodpy.io import atomic_write_text
@@ -108,7 +109,7 @@ def job(
     hosts: tuple[str, ...] = (),
     seconds: float | None = None,
 ) -> dict[str, Any]:
-    """Play a document in `folder`, and say what the run is, like `hmp show`.
+    """Play a document in `folder` as its [run] mode says, and give what `hmp run` gives.
 
     `hosts` are the ones a data source may ask, none by default.
 
@@ -126,21 +127,50 @@ def job(
     Returns
     -------
     dict[str, Any]
-        Description of the run, as built by `api.verbs.described`.
+        What `api.verbs.run` gives for the mode of the document: the description of a run, the
+        summary of a calibration, the path of an overview, the rows of a table under `cases`, or
+        the cycles of a spin-up under `cycles`. It is plain JSON, a missing number is None.
     """
-    from hydromodpy.api.verbs import described
-    from hydromodpy.pipeline.run import run
+    from hydromodpy.api.verbs import run
 
     root = Path(folder).expanduser().resolve()
     refuse_hostile(document, root)
     root.mkdir(parents=True, exist_ok=True)
     file = root / "project.toml"
     atomic_write_text(file, toml_text(document))
-    return described(run(load(file), Call.bounded(root, hosts=tuple(hosts), seconds=seconds)))
+    done = run(str(file), call=Call.bounded(root, hosts=tuple(hosts), seconds=seconds))
+    if isinstance(done, dict):
+        return done
+    mode = _mode_of(root)
+    rows = json.loads(done.to_json(orient="records", date_format="iso"))
+    return {"mode": mode, "cycles" if mode == "spinup" else "cases": rows}
+
+
+def _mode_of(folder: Path) -> str:
+    """The mode the project file of a job asks for.
+
+    Parameters
+    ----------
+    folder : Path
+        Folder of the job.
+
+    Returns
+    -------
+    str
+        [run] mode, `simulation` when the file is not there or does not write it.
+    """
+    try:
+        written = tomllib.loads((folder / "project.toml").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "simulation"
+    return written.get("run", {}).get("mode", "simulation")
 
 
 def progress(folder: Path | str) -> dict[str, Any]:
-    """Where the last run of a job is: its outcome, whose heartbeat says it is alive.
+    """Where a job is, from what the mode of its last document writes.
+
+    It is the last run, the calibration or the overview. The heartbeat of a run says whether it is
+    alive.
 
     Parameters
     ----------
@@ -150,13 +180,27 @@ def progress(folder: Path | str) -> dict[str, Any]:
     Returns
     -------
     dict[str, Any]
-        Outcome of the last started run, with its folder `run` and its `status`.
+        Outcome of the last started run, with its folder `run` and its `status`, or the document of
+        the calibration, with its folder `session` and its `status`, or the folder `overview`.
 
     Raises
     ------
     NotFoundError
-        When the folder holds no run yet.
+        When the job wrote nothing yet.
     """
+    mode = _mode_of(Path(folder))
+    if mode == "calibration":
+        sessions = [open_session(p.parent) for p in Path(folder).glob("sessions/*/session.json")]
+        if not sessions:
+            raise NotFoundError(f"no calibration in {folder} yet", code="E002")
+        session = max(sessions, key=lambda one: one.document["started_at"])
+        return dict(session.document) | {"session": str(session.path), "status": session.status}
+    if mode == "overview":
+        pages = list(Path(folder).glob("overview/*/index.html"))
+        if not pages:
+            raise NotFoundError(f"no overview in {folder} yet", code="E002")
+        page = max(pages, key=lambda one: one.stat().st_mtime)
+        return {"overview": str(page.parent), "status": "completed"}
     runs = [p.parent for p in Path(folder).glob("runs/*/outcome.json")]
     if not runs:
         raise NotFoundError(f"no run in {folder} yet", code="E002")

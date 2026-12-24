@@ -32,7 +32,7 @@ print(model.ground.min(), model.ground.max())
 
 `prepared.site` holds the DEM and the catchment, `prepared.step` what the sources loaded,
 `prepared.grid` the mesh and `prepared.model` the {class}`hydromodpy.Model`. From a terminal,
-`hmp run project.toml --until mesh` plays the same steps and keeps what they made in a run
+The mode `prepare` with {toml}`run.until` = `"mesh"` plays the same steps and keeps what they made in a run
 folder, see {doc}`cut-a-catchment`.
 
 ## Change the model, then run it
@@ -62,6 +62,6 @@ the project, with `--set` or an overlay file. Then the run can be replayed from 
 
 ## Draw a site before the solve
 
-`hmp overview project.toml` writes one page with the maps, the records and the stations of a site
+The mode `overview` ({toml}`run.mode`) writes one page with the maps, the records and the stations of a site
 without solving anything. {doc}`../calibrate/calibrate-k` and
 {doc}`change-a-forcing-during-a-run` use the same `Model`.
