@@ -31,8 +31,6 @@ from .chronicles import (
     WGS84,
     apply_mask,
     mask_wgs84,
-    naive_utc,
-    parse_datetime_column,
     read_chronicles,
 )
 from .lock import key_of, locked_of, reject_frozen
@@ -46,6 +44,7 @@ from .source import (
     Window,
     source,
 )
+from .tables import naive_utc, parse_datetime_column
 
 HUBEAU_PAGE = 20_000
 """Values asked in one request of observations or analyses, the most Hub'Eau gives at once."""
@@ -193,7 +192,7 @@ class StationFile(FileOptions):
     source: Literal["file"]
     path: Path = Field(
         examples=["data:discharge"],
-        description="Folder of chronicles and its location file, or one .csv.",
+        description="Folder of chronicles and its location file, or one .csv or .parquet.",
     )
 
 

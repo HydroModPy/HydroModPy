@@ -586,6 +586,11 @@ def refuse_the_soil_forcing_a_file_doubles_or_leaves_out(model, data) -> str | N
             return f"{_SOIL} capacity.map and [data.soil_capacity] both give a capacity map: remove one"
         if soil.capacity.map not in data.maps:
             return f"{_SOIL} reads map {soil.capacity.map!r}: add [data.maps.{soil.capacity.map}] or write a depth"
+        if getattr(data.maps[soil.capacity.map], "unit", None) is not None:
+            return (
+                f"{_SOIL} reads map {soil.capacity.map!r} in mm, and its unit would convert it to "
+                f"SI: write the raster in mm and remove unit from [data.maps.{soil.capacity.map}]"
+            )
     return None
 
 

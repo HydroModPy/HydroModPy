@@ -20,6 +20,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- `locations` of a file source gives the place of one or several stations in the project, so a series needs no location file. A station `F4` reads `F4.csv`, or the name in its `file`, which is also a column a location file may have.
+- A series is read from a Parquet file, and one table may hold several stations with `station_column`.
+- A CSV with semicolons or tabs, a decimal comma, dates such as `13/02/2016` or accents saved on Windows is read as it is. `date_format`, `decimal` and `nodata` say the rest.
 - A run warns when its catchment reaches the edge of the DEM, or when a stream leaves the DEM behind a divide lower than `site.dem_limits.edge_sill`, because its area may be too small. A station whose coordinates cannot be in its CRS is refused (E201).
 - `[figures] report = true` writes `report.html` at the end of a run, a calibration or a campaign: one page with the main figures, the ones of `[figures.draw]`, and the reason of each figure that is missing.
 - `hmp init --start dem|france|synthetic` writes the first project file of a catchment: from a DEM of yours, from the data served in France, or on a synthetic ground. The page "Model my catchment" goes through the three.
@@ -106,6 +109,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - The file of a station that a source downloads, such as a Hub'Eau series, is an input of the run: `[[export]] variable = "inputs"` copies it, and a series that changed makes the run solve again. The solution key of a run that reads such a station changes once.
 - An export that lists several variables of a run in the mode `prepare` writes the ones that are there. One missing layer dropped them all.
 - `map` draws a field without time, such as the ground, on a run that solved nothing.
+- A user table no longer turns wrong without a word. A date that reads as day/month or month/day, a text that is no number, an undeclared `-9999` and a table that mixes several series are refused with the line (E201). `01/02/2016` was read as 2 January, a decimal comma as a gap and `-9999` as a head. The records of `[model]` and of a boundary refuse the same dates (E101).
+- The soil capacity map is refused when its `[data.maps]` entry has a unit (E101). It is read in mm, so `unit = "mm"` made 100 mm become 0.1 mm.
 - A map whose unit is written both in `[data.maps]` and on the property that reads it is refused (E101). It was converted twice without a word, so a K of 20 m/day became 2.3e-4 m/day.
 - A DEM, a map or a table served from an address with no suffix, as a WCS does, takes the format its answer names. It was kept as `.bin`, then refused. The error message a map service sends in place of a file is shown.
 - `hmp check` refuses a DEM file that does not exist and an outlet outside the DEM. Both passed before and stopped the run.

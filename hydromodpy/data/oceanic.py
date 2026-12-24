@@ -25,7 +25,7 @@ from hydromodpy.options import Options, expert
 from hydromodpy.units import Length
 
 from . import http
-from .chronicles import naive_utc, read_chronicles
+from .chronicles import read_chronicles
 from .hydrography import box_in
 from .lock import key_of, locked_of, reject_frozen
 from .source import (
@@ -39,6 +39,7 @@ from .source import (
     source,
 )
 from .stations import haversine_km
+from .tables import naive_utc
 
 
 class SeaLevelFile(FileOptions):
@@ -47,7 +48,7 @@ class SeaLevelFile(FileOptions):
     source: Literal["file"] = "file"
     path: Path = Field(
         examples=["data:sea_level"],
-        description="Folder of chronicles and its location file, or one .csv.",
+        description="Folder of chronicles and its location file, or one .csv or .parquet.",
     )
 
 

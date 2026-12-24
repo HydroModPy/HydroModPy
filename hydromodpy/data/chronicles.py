@@ -1,7 +1,7 @@
 """The chronicles of a file source: dates, the station mask, and the folder reader.
 
-`read_chronicles` reads a folder of chronicles with their location file, or one
-chronicle; the station series and the climate files read theirs through it. Dates are
+`read_chronicles` reads a folder of chronicles or one table. The place of each station comes
+from `locations` of the entry, else from the location file beside the chronicles. The station series and the climate files read theirs through it. Dates are
 naive UTC: a zone-aware stamp is converted to UTC, then the zone is dropped.
 """
 
@@ -21,77 +21,16 @@ from hydromodpy.io import sha256_file
 
 from . import cache
 from .source import FileOptions, Loaded, Record, Request, convert
+from .tables import TABLES, read_dates, read_numbers, read_table, refuse_mixed_series
 
 WGS84 = "EPSG:4326"
 CHRONICLE_NAME = re.compile(
     r"^(?P<type>[A-Za-z0-9]+)_(?P<source>[A-Za-z0-9]+)_(?P<id>.+?)_"
     r"(?P<start>\d{8})_(?P<end>\d{8})_(?P<freq>[A-Za-z0-9]+)\.(?P<ext>\w+)$"
 )
-CHRONICLE_TAIL = re.compile(r"(?:_(?:\d{8}_\d{8}_)?[A-Za-z0-9]+)?\.csv")
+CHRONICLE_TAIL = re.compile(r"(?:_(?:\d{8}_\d{8}_)?[A-Za-z0-9]+)?\.(?:csv|parquet)")
 """What may follow the station id in a chronicle name: nothing, a step, or dates and a step."""
 SHAPEFILE_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg")
-YYYYMMDD = (18000101, 22001231)
-"""The numbers read as days written YYYYMMDD."""
-MIN_UNIX_MS = 1e11
-"""A larger number is milliseconds since 1970 (from March 1973 on)."""
-
-
-def naive_utc(series):
-    """Parse dates, convert a zone-aware stamp to UTC, drop the zone.
-
-    Parameters
-    ----------
-    series : pandas.Series
-        Dates to parse, a value that is no date becomes NaT.
-
-    Returns
-    -------
-    pandas.Series
-        Naive datetimes in UTC.
-    """
-    import pandas as pd
-
-    return pd.to_datetime(series, errors="coerce", utc=True).dt.tz_localize(None)
-
-
-def parse_datetime_column(series):
-    """Parse a column of ISO strings, days written YYYYMMDD, or Unix milliseconds.
-
-    Another number (a year, seconds, a spreadsheet day) has no certain reading: refused.
-
-    Parameters
-    ----------
-    series : pandas.Series
-        Date column of a table. A number of at least `MIN_UNIX_MS` is in ms since 1970.
-
-    Returns
-    -------
-    pandas.Series
-        Naive datetimes in UTC.
-
-    Raises
-    ------
-    DataError
-        When a number is neither a YYYYMMDD day nor Unix milliseconds.
-    """
-    import pandas as pd
-
-    numbers = pd.to_numeric(series, errors="coerce").dropna()
-    out = naive_utc(series)
-    if numbers.empty:
-        return out
-    stamps = numbers >= MIN_UNIX_MS
-    days = numbers[~stamps]
-    read = pd.to_datetime(days.map("{:.0f}".format), format="%Y%m%d", errors="coerce")
-    wrong = days[read.isna() | ~days.between(*YYYYMMDD) | (days % 1 != 0)]
-    if not wrong.empty:
-        raise DataError(
-            f"{wrong.iloc[0]:.15g} in the date column is no date. Write the dates as YYYY-MM-DD",
-            code="E201",
-        )
-    out.loc[days.index] = read
-    out.loc[numbers[stamps].index] = pd.to_datetime(numbers[stamps], unit="ms")
-    return out
 
 
 def mask_wgs84(request: Request):
@@ -383,7 +322,7 @@ def files_beside(path: Path, variable: str) -> tuple[Path, ...]:
     tuple[Path, ...]
         Files of the location file.
     """
-    if path.suffix.lower() != ".csv":
+    if path.suffix.lower() not in TABLES:
         return ()
     try:
         return _location_parts(_location_file(path.parent, variable))
@@ -420,13 +359,18 @@ def read_places(loc_file: Path, spec: FileOptions) -> list[Place]:
         table = gpd.read_file(loc_file)
         crs = f"EPSG:{table.crs.to_epsg()}" if table.crs else WGS84
     else:
-        table = pd.read_csv(loc_file)
+        table, decimal = read_table(
+            loc_file, (spec.id_column, spec.x_column, spec.y_column), text=(spec.id_column,)
+        )
     wanted = [spec.id_column] if vector else [spec.id_column, spec.x_column, spec.y_column]
     if any(col not in table.columns for col in wanted):
         raise DataError(
             f"location file {loc_file.name} misses one of the columns {wanted}, its columns are {list(table.columns)}. Set id_column, x_column and y_column",
             code="E201",
         )
+    if not vector:
+        for col in (spec.x_column, spec.y_column):
+            table[col] = read_numbers(table[col], loc_file, decimal=spec.decimal or decimal)
     skip = (
         {spec.id_column, "geometry"}
         if vector
@@ -565,15 +509,31 @@ def _covers(name: str, period: tuple[datetime, datetime], *, exactly: bool = Fal
     return start <= period[0].date() and end >= period[1].date()
 
 
-def _first_step(chronicle: Path, col_datetime: str):
+def _dates_as_text(spec: FileOptions) -> tuple[str, ...]:
+    """The date column when a format reads it, so that `01022016` keeps its first zero.
+
+    Parameters
+    ----------
+    spec : FileOptions
+        Names of the columns and format of the dates, from `[data.<variable>]`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Columns to read as text.
+    """
+    return () if spec.date_format is None else (spec.date_column,)
+
+
+def _first_step(chronicle: Path, spec: FileOptions):
     """The spacing of the first dates of a chronicle, None when it has fewer than two.
 
     Parameters
     ----------
     chronicle : Path
-        CSV file of a chronicle. Set in `data.chronicles._finest`.
-    col_datetime : str
-        Name of its date column. From `FileOptions.date_column`.
+        File of a chronicle. Set in `data.chronicles._finest`.
+    spec : FileOptions
+        Name and format of its dates, from `[data.<variable>]`.
 
     Returns
     -------
@@ -582,20 +542,22 @@ def _first_step(chronicle: Path, col_datetime: str):
     """
     import pandas as pd
 
-    head = pd.read_csv(chronicle, usecols=[col_datetime], nrows=3)
-    dates = parse_datetime_column(head[col_datetime]).dropna()
+    table, _ = read_table(chronicle, (spec.date_column,), _dates_as_text(spec))
+    if spec.date_column not in table:
+        return None
+    dates = read_dates(table[spec.date_column], chronicle, spec.date_format).iloc[:3]
     return pd.Timedelta(dates.diff().dropna().min()) if len(dates) >= 2 else None
 
 
-def _finest(chronicles: list[Path], col_datetime: str) -> list[Path]:
+def _finest(chronicles: list[Path], spec: FileOptions) -> list[Path]:
     """The one chronicle with the finest step when all have the same dates, else all of them.
 
     Parameters
     ----------
     chronicles : list[Path]
         Candidate chronicles of one station. Set in `data.chronicles.find_chronicle`.
-    col_datetime : str
-        Name of their date column. From `FileOptions.date_column`.
+    spec : FileOptions
+        Name and format of their dates, from `[data.<variable>]`.
 
     Returns
     -------
@@ -605,7 +567,7 @@ def _finest(chronicles: list[Path], col_datetime: str) -> list[Path]:
     parsed = [parse_chronicle_name(c.name) for c in chronicles]
     if any(p is None for p in parsed) or len({(p["start"], p["end"]) for p in parsed}) != 1:
         return chronicles
-    steps = {c: _first_step(c, col_datetime) for c in chronicles}
+    steps = {c: _first_step(c, spec) for c in chronicles}
     if any(step is None for step in steps.values()):
         return chronicles
     chosen = [c for c, step in steps.items() if step == min(steps.values())]
@@ -618,7 +580,7 @@ def find_chronicle(
     station_id: str,
     known_ids: list[str] = (),
     period: tuple[datetime, datetime] | None = None,
-    date_column: str = "datetime",
+    spec: FileOptions = FileOptions(),
     extra_prefix: str | None = None,
 ) -> Path | None:
     """The one chronicle of a station in a folder, None when it has none.
@@ -627,7 +589,8 @@ def find_chronicle(
     beside `NANCON`) belongs to that station. With several chronicles, the one whose
     name says it covers the whole `period` is read, then the one with exactly the dates
     of the period, then the finest step among the same dates. Any other tie is refused
-    rather than picked by name order.
+    rather than picked by name order. A station with no such name reads `<id>.csv` or
+    `<id>.parquet`.
 
     Parameters
     ----------
@@ -642,8 +605,8 @@ def find_chronicle(
     period : tuple[datetime, datetime] | None, optional
         First and last instant of the run, None when it has no period. Set in
         `data.chronicles.read_chronicles`.
-    date_column : str, optional
-        Name of the date column of a chronicle. From `FileOptions.date_column`.
+    spec : FileOptions, optional
+        Name and format of the dates of a chronicle, from `[data.<variable>]`.
     extra_prefix : str | None, optional
         Prefix of the location file, from `data.chronicles._loc_prefix`.
 
@@ -666,9 +629,13 @@ def find_chronicle(
     ]
     found = sorted(
         c
-        for c in folder.glob("*.csv")
+        for suffix in TABLES
+        for c in folder.glob(f"*{suffix}")
         if _is_chronicle_of(c.name, heads) and not any(_is_chronicle_of(c.name, o) for o in longer)
     )
+    if not found:
+        plain = dict.fromkeys(f"{t}{s}" for t in (station_id, token) for s in TABLES)
+        found = [folder / name for name in plain if "/" not in name and (folder / name).is_file()]
     if len(found) < 2:
         return found[0] if found else None
     covering = [c for c in found if period is not None and _covers(c.name, period)]
@@ -676,7 +643,7 @@ def find_chronicle(
     if len(covering) > 1 and len(exact) == 1:
         covering = exact
     if len(covering) > 1:
-        covering = _finest(covering, date_column)
+        covering = _finest(covering, spec)
     if len(covering) == 1:
         return covering[0]
     if period is None:
@@ -691,47 +658,144 @@ def find_chronicle(
     )
 
 
-def _read_chronicle_csv(path: Path, spec: FileOptions):
+def _read_chronicle_table(path: Path, spec: FileOptions):
     """A chronicle as a frame with `datetime` (naive UTC) and `value` columns.
+
+    A table of several stations also gives the `station` of each row.
 
     Parameters
     ----------
     path : Path
-        CSV file of a chronicle. Set in `data.chronicles.read_chronicles`.
+        CSV or Parquet file of a chronicle. Set in `data.chronicles.read_chronicles`.
     spec : FileOptions
-        Names of the date and value columns, from `[data.<variable>]`.
+        Names of the columns and how they are written, from `[data.<variable>]`.
 
     Returns
     -------
     pandas.DataFrame
-        Chronicle, a value that is no number becomes NaN.
+        Chronicle, NaN where the value is empty or `nodata`.
 
     Raises
     ------
     DataError
-        When a column is missing or a date cannot be read.
+        When a column is missing, a date or a value cannot be read, or the table holds several
+        series and `station_column` is not set.
     """
     import pandas as pd
 
-    df = pd.read_csv(path)
-    rename = {
-        col: name
-        for col, name in ((spec.date_column, "datetime"), (spec.value_column, "value"))
-        if col != name and col in df.columns
-    }
-    df = df.rename(columns=rename)
-    for name, key, col in (
+    columns = [
         ("datetime", "date_column", spec.date_column),
         ("value", "value_column", spec.value_column),
-    ):
-        if name not in df.columns:
+    ]
+    if spec.station_column is not None:
+        columns.append(("station", "station_column", spec.station_column))
+    names = [col for _, _, col in columns]
+    df, decimal = read_table(path, names, (*_dates_as_text(spec), *names[2:]))
+    for name, key, col in columns:
+        if col not in df.columns:
             raise DataError(
                 f"chronicle {path.name} has no {name} column '{col}', its columns are {list(df.columns)}. Set {key}",
                 code="E201",
             )
-    df["datetime"] = parse_datetime_column(df["datetime"])
-    df["value"] = pd.to_numeric(df["value"], errors="coerce")
-    return df
+    if spec.station_column is None:
+        refuse_mixed_series(df, spec.date_column, spec.value_column, spec.id_column, path)
+    out = {
+        "datetime": read_dates(df[spec.date_column], path, spec.date_format),
+        "value": read_numbers(
+            df[spec.value_column], path, decimal=spec.decimal or decimal, nodata=spec.nodata
+        ),
+    }
+    if spec.station_column is not None:
+        out["station"] = df[spec.station_column].str.strip()
+    return pd.DataFrame(out)
+
+
+def _places_of(spec: FileOptions, folder: Path, variable: str) -> tuple[list[Place], Path | None]:
+    """The stations of an entry, from its `locations`, else from the location file of the folder.
+
+    Parameters
+    ----------
+    spec : FileOptions
+        Entry of `[data.<variable>]`.
+    folder : Path
+        Folder of the chronicles. Set in `data.chronicles.read_chronicles`.
+    variable : str
+        Name of the variable.
+
+    Returns
+    -------
+    places : list[Place]
+        One place per station.
+    loc_file : Path | None
+        Location file read, None when the entry gives the places.
+
+    Raises
+    ------
+    NotFoundError
+        When neither gives a place.
+    """
+    if spec.locations is None:
+        try:
+            loc_file = _location_file(folder, variable)
+        except NotFoundError as error:
+            raise NotFoundError(
+                f"{variable}: no location file (*_LOC.csv) in {folder}. Add it, or write the "
+                "stations in the entry: locations = { id, x, y, crs, unit }",
+                code="E211",
+            ) from error
+        return read_places(loc_file, spec), loc_file
+    places = [
+        Place(
+            one.id,
+            one.x,
+            one.y,
+            one.crs or spec.crs or WGS84,
+            {k: v for k, v in (("unit", one.unit), ("file", one.file)) if v is not None},
+        )
+        for one in spec.locations
+    ]
+    return places, None
+
+
+def _file_of(place: Place, folder: Path, variable: str) -> Path | None:
+    """The chronicle a place names in its `file`, None when it names none.
+
+    Parameters
+    ----------
+    place : Place
+        Station, from `data.chronicles._places_of`.
+    folder : Path
+        Folder of the chronicles. Set in `data.chronicles.read_chronicles`.
+    variable : str
+        Name of the variable, for the messages.
+
+    Returns
+    -------
+    Path | None
+        File of the chronicle.
+
+    Raises
+    ------
+    DataError
+        When the name leaves the folder or is no table.
+    NotFoundError
+        When the file is missing.
+    """
+    name = str(place.meta.get("file") or "").strip()
+    if not name:
+        return None
+    path = folder / name
+    if Path(name).name != name or path.suffix.lower() not in TABLES:
+        raise DataError(
+            f"{variable}: station {place.id} has file {name!r}. Give the name of a .csv or a "
+            f".parquet of {folder}",
+            code="E204",
+        )
+    if not path.is_file():
+        raise NotFoundError(
+            f"{variable}: no file {name} of station {place.id} in {folder}. Fix file", code="E211"
+        )
+    return path
 
 
 def _station_unit(place: Place, written: str | None, default: str | None, notes: list[str]) -> str:
@@ -792,9 +856,10 @@ def read_chronicles(
     default_unit: str | None = None,
     refuse_empty: bool = True,
 ) -> Loaded:
-    """Read the chronicles of a folder, or one chronicle, with their location file.
+    """Read the chronicles of a folder, or one table, with the places of their stations.
 
-    The stations are the ones of the location file, narrowed to `spec.stations`; a
+    A table with `station_column` set holds the series of several stations. The stations are
+    the ones of `locations`, else of the location file, narrowed to `spec.stations`; a
     named station the file does not hold is refused. Each value is converted from the
     unit of its station to `unit`. `clamp` bounds a flow code to integers. A one-row
     chronicle is a constant, expanded to a daily series over the run when
@@ -841,30 +906,36 @@ def read_chronicles(
     import pandas as pd
 
     path = Path(spec.path)
+    where = "the location file" if spec.locations is None else "locations"
     path = path if path.is_absolute() else call.root / path
     named_file = path.is_file()
-    if named_file and path.suffix.lower() != ".csv":
+    if named_file and path.suffix.lower() not in TABLES:
         raise DataError(
-            f"{variable}: {path.name} is no chronicle. A station source reads a folder of chronicles or one .csv chronicle",
+            f"{variable}: {path.name} is no chronicle. A station source reads a folder of chronicles, one .csv or one .parquet",
             code="E204",
         )
     if not named_file and not path.is_dir():
         raise NotFoundError(f"{variable}: data path not found: {path}. Fix path", code="E211")
+    if spec.station_column is not None and not named_file:
+        raise DataError(
+            f"{variable}: station_column goes with one table of several stations, and {path} is a folder. Point path at the table",
+            code="E204",
+        )
     folder = path.parent if named_file else path
-    loc_file = _location_file(folder, variable)
-    extra_prefix = _loc_prefix(loc_file)
-    places = read_places(loc_file, spec)
+    places, loc_file = _places_of(spec, folder, variable)
+    extra_prefix = None if loc_file is None else _loc_prefix(loc_file)
     known_ids = [p.id for p in places]
     if spec.stations:
         absent = sorted(set(spec.stations) - set(known_ids))
         if absent:
             shown = ", ".join(sorted(known_ids)[:10]) + (", ..." if len(known_ids) > 10 else "")
             raise DataError(
-                f"{variable}: stations declares {absent}, absent from {loc_file.name}. Known ids: {shown or '(none)'}. Fix stations or the location file",
+                f"{variable}: stations declares {absent}, absent from {where if loc_file is None else loc_file.name}. Known ids: {shown or '(none)'}. Fix stations or {where}",
                 code="E204",
             )
         places = [p for p in places if p.id in set(spec.stations)]
-    if named_file:
+    long_table = _read_chronicle_table(path, spec) if spec.station_column is not None else None
+    if named_file and long_table is None:
         places = [_station_of_file(path, places, variable)]
     period = (request.start, request.end) if request.start and request.end else None
     check_places(places, variable)
@@ -874,16 +945,22 @@ def read_chronicles(
         chronicle = (
             path
             if named_file
-            else find_chronicle(
-                folder, variable, place.id, known_ids, period, spec.date_column, extra_prefix
-            )
+            else _file_of(place, folder, variable)
+            or find_chronicle(folder, variable, place.id, known_ids, period, spec, extra_prefix)
         )
         if chronicle is None:
-            notes.append(f"{variable}: no chronicle for station {place.id}, it is left out")
+            notes.append(
+                f"{variable}: no chronicle for station {place.id}, it is left out. Name it {cache.file_token(place.id)}.csv, or give its file in {where}"
+            )
             continue
-        df = _read_chronicle_csv(chronicle, spec)
+        if long_table is None:
+            df = _read_chronicle_table(chronicle, spec)
+        else:
+            df = long_table[long_table["station"] == place.id]
         if df.empty:
+            notes.append(f"{variable}: {chronicle.name} has no row for station {place.id}")
             continue
+        df = df.copy()
         if clamp is None:
             source_unit = _station_unit(place, spec.unit, default_unit, notes)
             df["value"] = convert(df["value"], source_unit, unit)
@@ -920,7 +997,10 @@ def read_chronicles(
     return Loaded(
         variable,
         records=tuple(kept),
-        files=(*(r.path for r in kept), *_location_parts(loc_file)),
+        files=(
+            *dict.fromkeys(r.path for r in kept),
+            *(() if loc_file is None else _location_parts(loc_file)),
+        ),
         dropped=tuple(dropped),
         warnings=tuple(notes),
     )

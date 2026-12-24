@@ -41,6 +41,7 @@ from .source import (
     source,
     url_source,
 )
+from .tables import TABLES
 
 SIM2_CRS = "EPSG:2154"
 EXPLORE2_NATIVE_CRS = "EPSG:27572"
@@ -109,12 +110,6 @@ class Series(FileOptions):
         description="Parts of a SIM2 product to load: liquid, solid and total for the "
         "precipitation, atmospheric and visible for the radiation.",
     )
-    nodata: float | int | str | None = user(
-        None,
-        unset="the code written in the file",
-        examples=[-9999],
-        description="Value that marks a missing cell in a NetCDF that declares none.",
-    )
 
 
 class NetcdfName(Options):
@@ -135,7 +130,7 @@ class FileSeries(NetcdfName, Series):
         needs_one(
             None,
             "path",
-            why="a folder with its location file and chronicles, one .csv, a .nc or a .tif",
+            why="a folder with its location file and chronicles, one .csv or .parquet, a .nc or a .tif",
         ),
     )
 
@@ -1135,7 +1130,7 @@ def file_source(variable: str) -> Callable:
                 f"[data.{variable}] file source path not found: {path}. Fix the path"
             )
         suffix = path.suffix.lower()
-        if path.is_dir() or suffix == ".csv":
+        if path.is_dir() or suffix in TABLES:
             return read_chronicles(
                 spec,
                 request,
@@ -1149,7 +1144,7 @@ def file_source(variable: str) -> Callable:
         if suffix in (".tif", ".tiff"):
             return _read_geotiff(path, variable, spec)
         raise DataError(
-            f"[data.{variable}] unsupported file format {path.suffix!r}. Use a folder of chronicles, one .csv chronicle, a .nc or a .tif",
+            f"[data.{variable}] unsupported file format {path.suffix!r}. Use a folder of chronicles, one .csv or .parquet chronicle, a .nc or a .tif",
             code="E201",
         )
 

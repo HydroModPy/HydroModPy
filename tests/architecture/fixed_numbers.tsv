@@ -22,8 +22,6 @@ campaign/run.py	TELL_S	text	How often, in seconds, the screen is refreshed with 
 config/load.py	SHOWN_ERRORS	text	A refusal names the first five broken keys.
 config/write.py	INLINE_WIDTH	text	A short table stays on one line of the written project file.
 data/cache.py	STALE_S	machine	A data file dated more than this after its record is read again to check it, which allows for file systems that round dates.
-data/chronicles.py	MIN_UNIX_MS	code	A number this large in a date column can only be milliseconds since 1970, smaller numbers are read as days written YYYYMMDD.
-data/chronicles.py	YYYYMMDD	code	The first and last day that a number written YYYYMMDD may name in a date column.
 data/climate.py	EXPLORE2_CELL_M	code	The side of one cell of the Explore2 grid, so that the cut around the area keeps the cells on its border.
 data/climate.py	HOURS_PER_DAY	unit	The hours of one day.
 data/climate.py	J_CM2_TO_MJ_M2	unit	One joule per square centimetre is 0.01 megajoule per square metre.
@@ -49,6 +47,9 @@ data/stations.py	FLOW_CODES	code	The flow state codes of the ONDE network and th
 data/stations.py	HUBEAU_PAGE	code	The most values Hub'Eau gives in one request.
 data/stations.py	HUBEAU_SEARCH_PAGE	code	Stations asked in one search of Hub'Eau, more than a search over a catchment finds.
 data/stations.py	MEAN_EARTH_RADIUS_M	constant	The mean radius of the Earth of the IUGG, for distances between coordinates.
+data/tables.py	MIN_UNIX_MS	code	A number this large in a date column can only be milliseconds since 1970, smaller numbers are read as days written YYYYMMDD.
+data/tables.py	MISSING_CODES	code	Numbers that loggers and rasters write for a missing value, refused until nodata says so.
+data/tables.py	YYYYMMDD	code	The first and last day that a number written YYYYMMDD may name in a date column.
 errors.py	EXIT_CODES	code	The exit codes of the command line, which scripts read.
 events.py	COUNT_S	text	A long count is said every 30 seconds in the log.
 figures/budget.py	ZERO_SHARE	rounding	A budget term this small beside the largest one is the rounding of the computer and is drawn as zero.

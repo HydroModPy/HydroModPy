@@ -2021,6 +2021,32 @@ class WfsPaging(RefreshOptions):
     )
 
 
+class StationLocation(Options):
+    """One station written in the project, with the columns of a location file."""
+
+    id: StationName = Field(examples=["F4"], description="Name of the station.")
+    x: float = Field(examples=[363780.7], description="First coordinate, in the CRS.")
+    y: float = Field(examples=[6897112.7], description="Second coordinate, in the CRS.")
+    crs: str | None = user(
+        None,
+        unset="the crs of the entry, else WGS 84",
+        examples=["EPSG:2154"],
+        description="CRS of the coordinates.",
+    )
+    unit: str | None = user(
+        None,
+        unset="the unit of the entry",
+        examples=["m"],
+        description="Unit of the values of the station.",
+    )
+    file: str | None = user(
+        None,
+        unset="<id>.csv, or the name with the kind of data before",
+        examples=["borehole_2016.csv"],
+        description="Name of the chronicle of the station, in the folder of path.",
+    )
+
+
 class FileOptions(PointColumns, StationSelect, CrsOptions, MaskedOptions, RefreshOptions):
     """Shared by every source that reads a file or a folder of chronicles."""
 
@@ -2030,6 +2056,21 @@ class FileOptions(PointColumns, StationSelect, CrsOptions, MaskedOptions, Refres
         examples=["data:discharge"],
         description="File or folder to read, relative to the project file, or data:<path> under "
         "the data root.",
+    )
+    locations: list[StationLocation] | None = user(
+        None,
+        min_length=1,
+        unset="the location file beside the chronicles",
+        examples=[[{"id": "F4", "x": 363780.7, "y": 6897112.7, "crs": "EPSG:2154"}]],
+        description="Place of each station, one table or a list of them, in place of a location "
+        "file.",
+    )
+    station_column: str | None = user(
+        None,
+        unset="a file holds one station",
+        examples=["code_bss"],
+        description="Name of the column of the station id, in one table that holds several "
+        "stations.",
     )
     id_column: str = Field(
         "id", description="Name of the column of the station id in a location file."
@@ -2047,6 +2088,38 @@ class FileOptions(PointColumns, StationSelect, CrsOptions, MaskedOptions, Refres
         examples=["mm/day"],
         description="Unit of the values of a file that declares none.",
     )
+    date_format: str | None = user(
+        None,
+        unset="ISO dates, or the one order of day and month that fits the file",
+        examples=["%d/%m/%Y"],
+        description="How the dates of a chronicle are written, in the codes of Python.",
+    )
+    decimal: Literal[".", ","] | None = user(
+        None,
+        unset="found from the values",
+        examples=[","],
+        description="Decimal mark of the numbers of a CSV.",
+    )
+    nodata: float | int | str | None = user(
+        None,
+        unset="the code written in a grid, an empty value in a table",
+        examples=[-9999],
+        description="Value that marks a missing one, in a table or in a grid that declares none.",
+    )
+
+    @field_validator("locations", mode="before")
+    @classmethod
+    def _one_or_many_places(cls, value: Any) -> Any:
+        return [value] if isinstance(value, Mapping) else value
+
+    @field_validator("locations")
+    @classmethod
+    def _each_place_once(cls, value: list[StationLocation] | None) -> list[StationLocation] | None:
+        ids = [one.id for one in value or ()]
+        twice = sorted({i for i in ids if ids.count(i) > 1})
+        if twice:
+            raise ValueError(f"locations gives {', '.join(twice)} twice, keep one")
+        return value
 
 
 class UrlOptions(Options):

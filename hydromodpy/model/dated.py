@@ -28,7 +28,8 @@ from typing import Annotated, Any, Literal
 import numpy as np
 from pydantic import AfterValidator, model_validator
 
-from hydromodpy.errors import ConfigError
+from hydromodpy.data.tables import read_dates
+from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.events import warn
 from hydromodpy.options import Options, rises, user
 from hydromodpy.time import TimeAxis, covers, mean_on_periods, starts
@@ -138,16 +139,22 @@ def _read_csv(series: _Values, folder: Path, label: str):
     if not path.is_file():
         raise ConfigError(f"{label}: no file {path}, check path", code="E101")
     frame = pd.read_csv(path, sep=series.separator)
+    frame.index += 2  # the line of each row
     for column in (series.date_column, series.value_column):
         if column not in frame.columns:
             raise ConfigError(
                 f"{label}: {path} has no column {column!r}, it has {list(frame.columns)}",
                 code="E101",
             )
-    dates = pd.to_datetime(frame[series.date_column], format=series.date_format)
+    stamps = frame[series.date_column]
+    try:
+        # a row without a date is left out below
+        dates = read_dates(stamps.dropna(), path, series.date_format).reindex(stamps.index)
+    except DataError as error:
+        raise ConfigError(f"{label}: {error.message}", code="E101") from error
     values = pd.to_numeric(frame[series.value_column], errors="coerce")
     if values.isna().any():
-        row = int(np.argmax(values.isna())) + 2
+        row = values.index[values.isna()][0]
         raise ConfigError(
             f"{label}: line {row} of {path} has no number in {series.value_column!r}, fix it",
             code="E101",

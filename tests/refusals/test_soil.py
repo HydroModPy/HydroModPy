@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from hydromodpy.data.rasters import MapEntry
 from hydromodpy.model.soil import RULES
 from hydromodpy.model.soil_options import SoilOptions
 
@@ -136,6 +137,15 @@ RULE_ROWS = [
         (model(soil=MAP), data(maps=("ru",), soil_capacity=object())),
         "both give",
         id="two_capacity_maps",
+    ),
+    pytest.param(
+        FORCING,
+        (
+            model(soil=MAP),
+            SimpleNamespace(**{**vars(data()), "maps": {"ru": MapEntry(path="r.tif", unit="mm")}}),
+        ),
+        "in mm",
+        id="capacity_map_with_a_unit",
     ),
     pytest.param(STREAMS, (model(lakes=LAKES),), "model.streams", id="lake_without_streams"),
     pytest.param(
