@@ -92,18 +92,12 @@ def test_a_project_is_prepared_up_to_its_data(both):
     assert (said["mode"], said["until"], said["cells"]) == ("prepare", "data", None)
 
 
-def test_the_overview_is_a_mode(both):
-    said = verbs.run(str(both), set=_mode("overview"))
-    assert said["mode"] == "overview" and Path(said["overview"]).is_dir()
-    assert not (both.parent / "runs").exists()
-
-
 def test_the_last_step_goes_with_the_mode_that_stops(scratch):
     with pytest.raises(ConfigError, match="until needs mode = .prepare"):
         small(scratch, 'run.until="site"')
 
 
-@pytest.mark.parametrize("mode", ["calibration", "spinup", "overview"])
+@pytest.mark.parametrize("mode", ["calibration", "spinup"])
 def test_a_script_calls_the_function_of_the_mode(both, mode):
     with pytest.raises(UsageError, match=rf"E001.*hmp\.{mode[:7]}"):
         hmp.run(load(both, set={"run.mode": mode}))
@@ -115,7 +109,7 @@ def test_a_script_calls_the_function_of_the_mode(both, mode):
         ("calibrate", 'mode = "calibration"'),
         ("campaign", "every site of [sites]"),
         ("spinup", 'mode = "spinup"'),
-        ("overview", 'mode = "overview"'),
+        ("overview", 'mode = "prepare" in [run], report = true in [figures]'),
     ],
 )
 def test_no_other_command_plays_a_project(verb, says, capsys):
@@ -125,11 +119,10 @@ def test_no_other_command_plays_a_project(verb, says, capsys):
     assert verb not in verbs.VERBS
 
 
-@pytest.mark.parametrize("mode", ["spinup", "overview"])
 @pytest.mark.parametrize("option", ["force", "resume"])
-def test_an_option_no_one_reads_is_refused(both, mode, option):
+def test_an_option_no_one_reads_is_refused(both, option):
     with pytest.raises(UsageError, match="take them out"):
-        verbs.run(str(both), set=_mode(mode), **{option: True})
+        verbs.run(str(both), set=_mode("spinup"), **{option: True})
 
 
 def test_a_steady_start_is_refused_by_the_check_of_a_spinup(both):
@@ -175,7 +168,6 @@ def test_a_mode_is_done_on_every_site(two):
     ("mode", "asked", "says"),
     [
         ("spinup", {}, "plays one catchment"),
-        ("overview", {}, "plays one catchment"),
         ("calibration", {"case": 0}, "in the mode simulation or prepare"),
         ("calibration", {"slurm": True}, "in the mode simulation or prepare"),
         ("simulation", {"force": True}, "--force computes one run again"),
@@ -187,10 +179,16 @@ def test_what_a_mode_does_not_do_on_many_sites(two, mode, asked, says):
     assert not (two.parent / "campaign.slurm").exists()
 
 
-@pytest.mark.parametrize("mode", ["spinup", "overview"])
-def test_a_check_refuses_what_the_run_refuses(both, two, mode):
+def test_a_check_refuses_what_the_run_refuses(two):
     with pytest.raises(UsageError, match="plays one catchment"):
-        verbs.check(str(two), set=_mode(mode))
+        verbs.check(str(two), set=_mode("spinup"))
+
+
+def test_every_prepared_site_has_its_page(two):
+    verbs.run(str(two), set=[*_mode("prepare"), "figures.report=true"])
+    for name in ("a", "b"):
+        assert (two.parent / "runs" / name / "figures" / "map_relief.png").is_file()
+        assert (two.parent / "runs" / name / "figures" / "report.html").is_file()
 
 
 def test_a_check_of_the_inputs_prepares_every_site(two):
@@ -238,9 +236,9 @@ def test_the_progress_of_a_job_follows_its_last_document(both):
     run["mode"] = "simulation"
     solved = job(document, folder, hosts=())
     assert progress(folder)["run"] == solved["run"]
-    run["mode"] = "overview"
-    drawn = job(document, folder, hosts=())
-    assert progress(folder) == {"overview": drawn["overview"], "status": "completed"}
+    run["mode"] = "prepare"
+    prepared = job(document, folder, hosts=())
+    assert (progress(folder)["run"], prepared["until"]) == (prepared["run"], "data")
     run |= {"mode": "spinup", "first_period": "transient", "spinup": {"max_cycles": 2}}
     cycles = job(document, folder, hosts=())["cycles"]
     assert cycles[0]["head_change_m"] is None and cycles[1]["head_change_m"] >= 0
@@ -250,7 +248,7 @@ def test_the_progress_of_a_job_follows_its_last_document(both):
 def test_a_check_of_every_mode_solves_nothing(both):
     call = Call.local(both.parent)
     transient = ['run.first_period="transient"']
-    for mode in ("simulation", "calibration", "prepare", "spinup", "overview"):
+    for mode in ("simulation", "calibration", "prepare", "spinup"):
         said = verbs.check(str(both), set=_mode(mode) + transient, inputs=True, call=call)
         assert (said["mode"], said["valid"]) == (mode, True)
         assert said.get("not_played") == (None if mode == "calibration" else "[calibration]")

@@ -5,7 +5,8 @@
 
 The page shows the figures of `REPORTED` the results allow, and says why each other one is missing.
 Pass `figures=["hydrograph", "section"]` to choose them. `[figures] report = true` writes it at the end
-of a run, a calibration or a campaign, with the figures of `[figures.draw]` added.
+of a run, a calibration or a campaign, with the figures of `[figures.draw]` added. A run of the mode
+`prepare` has a page of its own, `site_report`: the maps and the records of its site.
 """
 
 from __future__ import annotations
@@ -18,12 +19,16 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from hydromodpy.calibration.journal import Session
+from hydromodpy.data.source import Loaded
 from hydromodpy.errors import HmpError, UsageError
+from hydromodpy.figure_style import SiteFigures
 from hydromodpy.runs.label import label
 from hydromodpy.runs.run import Run
+from hydromodpy.terrain.dem import Site
 
 from .page import Drawn, Folded, write_page
-from .request import draw, kind_of, options_class, subject_of
+from .request import draw, kind_of, options_class, subject_of, write
+from .site import figures_of_a_site, stations
 from .theme import Style
 
 REPORTED: dict[str, dict[str, dict[str, Any]]] = {
@@ -91,9 +96,16 @@ def report(
     Raises
     ------
     UsageError
-        When a table of a campaign has no `path`, or a named figure draws another subject.
+        When a table of a campaign has no `path`, a named figure draws another subject, or the run
+        stopped before the solve.
     """
     kind = kind_of(subject)
+    if kind == "run" and figures is None and stopped_after(subject):
+        raise UsageError(
+            f"{subject.name} stopped after the step {stopped_after(subject)}. `hmp run` writes its "
+            "page, with report = true in [figures]",
+            code="E001",
+        )
     if path is None:
         if kind == "sites":
             raise UsageError("a table has no folder, give the path of its report", code="E001")
@@ -112,6 +124,119 @@ def report(
         one = (table.get("figure", own), options)
         if subject_of(one[0]) == kind and one not in asked:
             asked.append(one)
+    drawn, missing = _draw_all(subject, asked, style)
+    title, sections = {"run": _of_run, "session": _of_session, "sites": _of_sites}[kind](
+        subject, drawn
+    )
+    return _write(Path(path), title, sections, missing, len(asked))
+
+
+def stopped_after(run: Run) -> str | None:
+    """The last step of a run that stopped before the solve, None for a solved run.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+
+    Returns
+    -------
+    str | None
+        Step of `[run] until`, or None.
+    """
+    return run.manifest()["facts"].get("until") if run.status == "completed" else None
+
+
+def site_report(
+    run: Run,
+    site: Site,
+    data: Mapping[str, Loaded],
+    *,
+    refused: Mapping[str, str],
+    also: Mapping[str, Mapping[str, Any]],
+    formats: Iterable[str],
+    style: Style,
+    options: SiteFigures,
+) -> list[Path]:
+    """Write the page of a run that stopped before the solve: its site, its records, its stations.
+
+    Each figure is also a file of its own, and the stations are in `stations.csv`.
+
+    Parameters
+    ----------
+    run : Run
+        Run to report. Its folder `figures/` takes the files.
+    site : Site
+        Site of the run. From `Prepared.site`.
+    data : Mapping[str, Loaded]
+        Data of the run by kind, empty when it stopped at `site`. From `DataStep.loaded`.
+    refused : Mapping[str, str]
+        Why each kind of data that did not load is missing. From `DataStep.refused`.
+    also : Mapping[str, Mapping[str, Any]]
+        Tables of `[figures.draw]`, the ones that draw a run are added to the page.
+    formats : Iterable[str]
+        Files written for each figure, from `[figures] formats`.
+    style : Style
+        Look of the figures, from `[figures.style]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
+
+    Returns
+    -------
+    list[Path]
+        Files written, the page last.
+    """
+    folder = run.path / "figures"
+    drawn, missing, files = [], [], []
+    figures = figures_of_a_site(site, data, style, options)
+    for name, (shows, make) in figures.items():
+        try:
+            figure = make()
+        except HmpError as error:
+            missing.append({"figure": name, "shows": shows, "why": error.message})
+            continue
+        files += write(figure, folder / name, formats)
+        drawn.append(Drawn(figure, name, shows, {}))
+    own = [
+        (table.get("figure", name), {k: v for k, v in table.items() if k != "figure"})
+        for name, table in also.items()
+    ]
+    own = [one for one in own if subject_of(one[0]) == "run"]
+    more, also_missing = _draw_all(run, own, style)
+    title, sections = _of_run(run, drawn + more)
+    listed = stations(site, data)
+    if len(listed):
+        listed.to_csv(folder / "stations.csv", index=False)
+        files.append(folder / "stations.csv")
+        sections.insert(2, ("Stations", [listed]))
+    if refused:
+        sections.insert(1, ("Data not loaded", [dict(refused)]))
+    page = folder / "report.html"
+    missing += also_missing
+    return [*files, _write(page, title, sections, missing, len(figures) + len(own))]
+
+
+def _draw_all(
+    subject: Any, asked: Iterable[tuple[str, Mapping[str, Any]]], style: Style | None
+) -> tuple[list[Drawn], list[dict[str, Any]]]:
+    """Draw the figures of a page, and say why the others are missing.
+
+    Parameters
+    ----------
+    subject : Any
+        Run, session or table the figures draw. From `figures.report.report`.
+    asked : Iterable[tuple[str, Mapping[str, Any]]]
+        Names of the figures with their options. Set in `figures.report.report`.
+    style : Style | None
+        Look of the figures, None for their own.
+
+    Returns
+    -------
+    drawn : list[Drawn]
+        Figures with their captions.
+    missing : list[dict[str, Any]]
+        Name, caption and reason of each figure that is not drawn.
+    """
     drawn, missing = [], []
     for name, options in asked:
         shows = options_class(name).__doc__
@@ -125,14 +250,37 @@ def report(
         else:
             why = "it is interactive, `hmp figure` writes its page"
             missing.append({"figure": name, "shows": shows, "why": why})
-    title, sections = {"run": _of_run, "session": _of_session, "sites": _of_sites}[kind](
-        subject, drawn
-    )
+    return drawn, missing
+
+
+def _write(
+    path: Path, title: str, sections: list, missing: list[dict[str, Any]], asked: int
+) -> Path:
+    """Write a page, with the table of the missing figures after the figures.
+
+    Parameters
+    ----------
+    path : Path
+        HTML file to write.
+    title : str
+        Title of the page.
+    sections : list
+        Headings of the page, each with its content. Set in `figures.report.report`.
+    missing : list[dict[str, Any]]
+        Figures that are not drawn, from `figures.report._draw_all`.
+    asked : int
+        Number of figures asked.
+
+    Returns
+    -------
+    Path
+        Path of the page.
+    """
     if missing:
-        said = f"{len(missing)} of the {len(asked)} figures of this page are missing."
+        said = f"{len(missing)} of the {asked} figures of this page are missing."
         after = [heading for heading, _ in sections].index("Figures") + 1
         sections.insert(after, ("Figures not drawn", [said, pd.DataFrame(missing)]))
-    return write_page(Path(path), title, sections)
+    return write_page(path, title, sections)
 
 
 def _told_by(sites: pd.DataFrame, mapped_cases: int) -> list[tuple[str, dict[str, Any]]]:

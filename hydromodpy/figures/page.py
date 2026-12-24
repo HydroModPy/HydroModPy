@@ -94,12 +94,12 @@ def write_page(path: Path, title: str, sections: Iterable[tuple[str, Iterable[An
     ----------
     path : Path
         HTML file to write. Its parent folder is created. Set in `figures.report.report` or
-        `pipeline.overview.overview`.
+        `figures.report._write`.
     title : str
-        Title of the page. From `pipeline.overview._prepared` or set in `figures.report.report`.
+        Title of the page. From `figures.report._write` or set in `figures.report.report`.
     sections : Iterable[tuple[str, Iterable[Any]]]
         Pairs (heading, parts). A section without parts is left out. Set in `figures.report.report`
-        or `pipeline.overview.overview`.
+        or `figures.report._write`.
 
     Returns
     -------

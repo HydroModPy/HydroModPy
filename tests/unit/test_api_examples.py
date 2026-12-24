@@ -89,10 +89,26 @@ def test_the_dem_starter_finds_its_catchment(scratch):
     assert area_of(prepared.site) == pytest.approx(64.7, abs=0.1)
 
 
-def test_the_starters_are_the_three_tabs_of_the_page():
-    page = (CLONE / "docs/source/start/my-catchment.md").read_text(encoding="utf-8")
-    assert set(examples.STARTERS) == {"synthetic", "dem", "france"}
-    assert all(f"{{hmp-starter}} {start}\n" in page for start in examples.STARTERS)
+@pytest.mark.parametrize(
+    ("page", "starts"),
+    [
+        ("start/my-catchment.md", {"synthetic", "dem", "france"}),
+        ("guides/build/cut-a-catchment.md", {"catchment"}),
+    ],
+)
+def test_a_page_shows_each_starter(page, starts):
+    text = (CLONE / "docs/source" / page).read_text(encoding="utf-8")
+    assert {start for start in examples.STARTERS if f"{{hmp-starter}} {start}\n" in text} == starts
+
+
+def test_the_catchment_starter_writes_its_files(scratch):
+    """The catchment alone, on a small DEM in place of the download."""
+    file = examples.starter(scratch, "catchment")
+    _give_the_dem(scratch)
+    said = verbs.run(str(file), set=['data.dem="inputs/dem.tif"'])
+    assert said["area_km2"] == pytest.approx(64.7, abs=0.1)
+    written = {path.name for path in (scratch / "runs/catchment/exports").iterdir()}
+    assert {"catchment.gpkg", "dem.tif"} <= written
 
 
 def test_an_unknown_starter_is_refused(scratch):

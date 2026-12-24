@@ -40,7 +40,7 @@ REPLACED = {
     "calibrate": 'write mode = "calibration" in [run] and use `hmp run`',
     "campaign": "`hmp run` plays every site of [sites]",
     "spinup": 'write mode = "spinup" in [run] and use `hmp run`',
-    "overview": 'write mode = "overview" in [run] and use `hmp run`',
+    "overview": 'write mode = "prepare" in [run], report = true in [figures], and use `hmp run`',
 }
 """Command of an older version -> what to do now. The file says what is played."""
 

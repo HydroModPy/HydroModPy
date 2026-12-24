@@ -422,14 +422,14 @@ def test_the_card_geology_reads_the_vector_shares(site, data):
     data["geology"] = GeologyLoaded(
         "geology", features=frame, code_field="zone", values={"1": "Sand", "2": "Clay"}
     )
-    value = dict(sf._card_rows(site, data, sf.OverviewFigures()))["Geology"]
+    value = dict(sf._card_rows(site, data, sf.SiteFigures()))["Geology"]
     assert "Sand 60 %" in value and "Clay 40 %" in value  # the shares of the catchment
 
 
 def test_the_card_geology_reads_the_raster_classes_too(site, data):
     codes = np.where(np.arange(20)[None, :] < 12, 1, 2)  # 240 pixels of 1, 160 of 2
     data["geology"] = raster_geology(codes, {"1": "Sand", "2": "Clay"})
-    value = dict(sf._card_rows(site, data, sf.OverviewFigures()))["Geology"]
+    value = dict(sf._card_rows(site, data, sf.SiteFigures()))["Geology"]
     assert "Sand 60 %" in value and "Clay 40 %" in value  # the class counts inside the outline
 
 
@@ -445,7 +445,7 @@ def test_the_card_wraps_long_names_and_says_how_many_units_are_left_out(site, da
         {"zone": [str(i + 1) for i in range(6)]}, geometry=zones, crs="EPSG:2154"
     )
     data["geology"] = GeologyLoaded("geology", features=frame, code_field="zone", values=labels)
-    value = dict(sf._card_rows(site, data, sf.OverviewFigures()))["Geology"]
+    value = dict(sf._card_rows(site, data, sf.SiteFigures()))["Geology"]
     lines = value.split("\n")
     assert len(lines) > 4  # each unit wraps on its own line(s), the value does not run off
     assert any("and 2 more units" in line for line in lines)  # the units left out are counted
@@ -453,7 +453,7 @@ def test_the_card_wraps_long_names_and_says_how_many_units_are_left_out(site, da
 
 
 def test_the_card_numbers_are_the_hand_worked_ones(site, data):
-    rows = dict(sf._card_rows(site, data, sf.OverviewFigures()))
+    rows = dict(sf._card_rows(site, data, sf.SiteFigures()))
     assert rows["Area"] == "1.00 km²"  # the 1000 m x 1000 m watershed
     assert rows["Altitude"] == "20 to 25 m"  # the plane of the synthetic DEM
     assert rows["Mean slope"] == "0.5 %"  # 5 m over 1000 m
@@ -473,7 +473,7 @@ def test_the_card_counts_a_stream_line_once(site, data):
         crs="EPSG:2154",
     )
     data["hydrography"] = Loaded("hydrography", features=lines)
-    rows = dict(sf._card_rows(site, data, sf.OverviewFigures()))
+    rows = dict(sf._card_rows(site, data, sf.SiteFigures()))
     assert rows["Stream length"] == "1.6 km"  # the union, 2 x 800 m, not the sum 2.4 km
     assert rows["Drainage density"] == "1.60 km/km²"
 
@@ -628,7 +628,7 @@ def test_the_card_table_gets_the_height_its_rows_need(site, data):
     wide = dataclasses.replace(base, name="wide", polygons={"watershed": base.outline})
     for one in (site, wide):  # a square domain and a wide one
         fig = sf.site_card(one, data)
-        rows = sf._card_rows(one, data, sf.OverviewFigures())
+        rows = sf._card_rows(one, data, sf.SiteFigures())
         card_ax = next(ax for ax in fig.axes if len(ax.texts) > 3)
         fig.draw_without_rendering()
         height_in = card_ax.get_position().height * fig.get_size_inches()[1]

@@ -1,0 +1,26 @@
+# The catchment of a point, cut out of a DEM, and nothing else: no model, no solve.
+# The DEM (IGN, BD ALTI) is downloaded. Change the lines marked "yours".
+
+[run]
+mode = "prepare"
+until = "site"                    # stop once the catchment is cut
+name = "catchment"                # the files go to runs/catchment/exports/
+
+[site]
+name = "my_catchment"             # yours
+crs = "EPSG:2154"
+outlet = [389285.9, 6816518.7]    # yours: x, y in Lambert 93
+snap_window = "150 m"
+buffer = "10 %"
+streams = { threshold = "1 km2" }
+
+[data]
+dem = "bdalti"                    # or a DEM of yours, "inputs/dem.tif"
+
+[[export]]
+variable = ["catchment", "stream_network"]
+file = "catchment.gpkg"
+
+[[export]]
+variable = "terrain/watershed_dem"
+file = "dem.tif"

@@ -1,6 +1,6 @@
-"""The look of the figures as keys: `[figures.style]` and `[figures.overview]`.
+"""The look of the figures as keys: `[figures.style]` and `[figures.site]`.
 
-The sizes, the colours and the colour maps shared by every figure, and what the overview of a site
+The sizes, the colours and the colour maps shared by every figure, and what the figures of a site
 shows. `figures/theme.py` draws with them. They stand here, away from the functions that draw, so a
 project is read without loading matplotlib.
 """
@@ -313,8 +313,8 @@ class Style(Numbers):
     )
 
 
-class OverviewFigures(Numbers):
-    """What the figures of the overview of a site show, `[figures.overview]`."""
+class SiteFigures(Numbers):
+    """What the figures of a site show, `[figures.site]`."""
 
     locator_below: float = expert(
         0.5,

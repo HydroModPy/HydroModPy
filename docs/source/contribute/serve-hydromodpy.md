@@ -44,7 +44,7 @@ for folder in done:
 A document that names a file outside its folder is refused with `E107` before anything runs.
 `hosts` names the hosts a data source may ask, none by default, and `seconds` bounds the whole
 run. `progress` says where the job is: its last run, whose heartbeat tells a live run from a dead
-one, its calibration, or its overview, as {toml}`run.mode` asked.
+one, or its calibration, as {toml}`run.mode` asked.
 
 ## From the command line
 
@@ -72,9 +72,8 @@ The last line keeps the choices of the portal in a template and lets the form wr
 keys. The portal always calls `hmp run`, and {toml}`run.mode` in the document says what is played.
 
 With `-o json` the standard output holds JSON and the steps go to the standard error. The
-text is an object that starts with `mode`: the description of the run, the summary of the
-calibration with its values, or the path of the overview. A project with `[sites]` gives a list,
-one object per case, and so does the mode `spinup`, one per cycle. `--slurm` prints the script,
+text is an object that starts with `mode`: the description of the run, or the
+summary of the calibration with its values. A project with `[sites]` gives a list, one object per case, and so does the mode `spinup`, one per cycle. `--slurm` prints the script,
 as a JSON text. A failure gives
 `{"error": ..., "exit_code": ...}`. The exit code is 0 for a
 run that is complete.

@@ -251,13 +251,13 @@ def write(figure: Any, path: Path, formats: Iterable[str] = ("png",)) -> list[Pa
     ----------
     figure : Any
         Drawn figure, of matplotlib or of plotly. From `figures.request.draw` or set in
-        `pipeline.overview.overview`.
+        `figures.report.site_report`.
     path : Path
         Path of the files without their suffix. Set in `pipeline.figures.draw_asked` or
-        `pipeline.overview.overview`.
+        `figures.report.site_report`.
     formats : Iterable[str], optional
         Suffixes of the files of a matplotlib figure. A plotly figure is always an HTML page. From
-        `FiguresOptions.formats` or set in `pipeline.overview.overview`.
+        `FiguresOptions.formats` or set in `figures.report.site_report`.
 
     Returns
     -------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -16,10 +17,11 @@ from matplotlib.text import Text
 
 from hydromodpy.figures import theme
 from hydromodpy.figures.backdrop import OVERLAYS, backdrop_of, overlay
-from hydromodpy.figures.maps import draw_cells, period_name
+from hydromodpy.figures.maps import draw_cells, map, period_name
 from hydromodpy.figures.quantities import shown, written_unit
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.regular import quad_grid
+from tests.unit.run_folders import make_run
 
 NAMES = [
     ("2002-10-01", "2002-11-01", 1, "October 2002"),
@@ -109,3 +111,18 @@ def test_contours_go_around_the_cells_without_a_value():
     draw_cells(axes[0, 0], back, values, shown("water_table_altitude"), None, contours=True)
     fig.canvas.draw()
     assert any(isinstance(child, ContourSet) for child in axes[0, 0].get_children())
+
+
+def test_the_overlays_of_a_fixed_field_follow_the_date(scratch):
+    """The ground does not change, the seepage drawn on it is the one of the date asked."""
+    run = make_run(scratch / "ground")
+    mask = run.field("seepage_mask").values
+    assert (mask[0] != mask[-1]).any()
+
+    def drawn(time):
+        out = io.BytesIO()
+        fig = map(run, "ground_altitude", time=time, overlays=("seepage",))
+        fig.savefig(out, format="rgba")
+        return out.getvalue()
+
+    assert drawn("first") == drawn("first") != drawn("last")

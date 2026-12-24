@@ -7,12 +7,14 @@
 `site` is the `Site` of a project (`terrain.dem.Site`) and `data` the dict of loaded
 sources a prepare run holds (`prepared.step.loaded`, one `data.source.Loaded` per
 variable). Nothing here solves. A figure whose data is absent raises `DisplayError`, so
-the caller (a script or the overview page) can say what it lacks.
+the caller (a script or the report of a prepared run) can say what it lacks.
 """
 
 from __future__ import annotations
 
 import textwrap
+from collections.abc import Callable
+from functools import partial
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -26,7 +28,7 @@ from matplotlib.path import Path
 from hydromodpy.data.geology import GeologyLoaded, classes_of
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import DisplayError, HmpError, nearest
-from hydromodpy.figure_style import OverviewFigures
+from hydromodpy.figure_style import SiteFigures
 from hydromodpy.runs.run import Run
 from hydromodpy.terrain.dem import Site
 
@@ -43,7 +45,7 @@ Variable = Annotated[
 ]
 
 
-Overview = Annotated[OverviewFigures, "what the figures of the overview show, [figures.overview]"]
+Shown = Annotated[SiteFigures, "what the figures of a site show, [figures.site]"]
 
 
 # -- the maps ---------------------------------------------------------------------------------
@@ -56,7 +58,7 @@ def site_map(
     show: Show = "relief",
     width: theme.Width = "double",
     style: theme.Look = theme.Style(),
-    options: Overview = OverviewFigures(),
+    options: Shown = SiteFigures(),
 ) -> Figure:
     """One map of the site: the DEM with its shade, the geology, or the hydrography.
 
@@ -76,8 +78,8 @@ def site_map(
         Width on the page, 85, 120 or 180 mm.
     style : theme.Look, optional
         Look shared by every figure, from `[figures.style]`.
-    options : Overview, optional
-        What the figures of the overview show, from `[figures.overview]`.
+    options : Shown, optional
+        What the figures of a site show, from `[figures.site]`.
 
     Returns
     -------
@@ -104,7 +106,7 @@ def site_card(
     *,
     width: theme.Width = "double",
     style: theme.Look = theme.Style(),
-    options: Overview = OverviewFigures(),
+    options: Shown = SiteFigures(),
 ) -> Figure:
     """The card of the catchment: the relief map beside its table of numbers.
 
@@ -121,14 +123,15 @@ def site_card(
         Width on the page, 85, 120 or 180 mm.
     style : theme.Look, optional
         Look shared by every figure, from `[figures.style]`.
-    options : Overview, optional
-        What the figures of the overview show, from `[figures.overview]`.
+    options : Shown, optional
+        What the figures of a site show, from `[figures.site]`.
 
     Returns
     -------
     Figure
         Relief map with the table of numbers of the catchment.
     """
+    _refuse_no_ground(site)
     rows = _card_rows(site, data, options)
     left, bottom, right, top = site.bounds
     fig, map_ax, card_ax, fitted = _card_figure(
@@ -156,7 +159,7 @@ def _map_on(ax: Axes, site: Site, data: Data, show: str, smallest_unit: float) -
         Base layer, "relief", "geology" or "streams".
     smallest_unit : float
         Share of the catchment below which a geological unit is grouped into Other, from
-        `[figures.overview]`.
+        `[figures.site]`.
 
     Raises
     ------
@@ -164,6 +167,7 @@ def _map_on(ax: Axes, site: Site, data: Data, show: str, smallest_unit: float) -
         When there is no stream or no geology to draw.
     """
     if show == "relief":
+        _refuse_no_ground(site)
         ramp = colour_map("relief", theme.style_of(ax).ramps)
         drawn = _raster_on(ax, site.dem, site.transform, ramp)
         _shade_on(ax, site.dem, site.transform)
@@ -179,9 +183,27 @@ def _map_on(ax: Axes, site: Site, data: Data, show: str, smallest_unit: float) -
                 "of the DEM",
                 code="E700",
             )
-        _shade_on(ax, site.dem, site.transform, grey=True)
+        if not site.without_ground:
+            _shade_on(ax, site.dem, site.transform, grey=True)
         theme.title(ax, "Hydrography")
     _common_on(ax, site, data)
+
+
+def _refuse_no_ground(site: Site) -> None:
+    """Refuse to draw the relief of a rectangle loaded without a DEM.
+
+    Parameters
+    ----------
+    site : Site
+        Site to draw.
+
+    Raises
+    ------
+    DisplayError
+        When the site has no altitude.
+    """
+    if site.without_ground:
+        raise DisplayError("the site has no DEM: add [data.dem] to draw its relief", code="E700")
 
 
 def _common_on(ax: Axes, site: Site, data: Data) -> None:
@@ -334,7 +356,7 @@ def _locator(ax: Axes, site: Site, below: float) -> None:
     site : Site
         Site of the project, no locator is drawn without its `routed` DEM.
     below : float
-        Share of the DEM under which the site gets a locator, from `[figures.overview]`.
+        Share of the DEM under which the site gets a locator, from `[figures.site]`.
     """
     style = theme.style_of(ax)
     routed = site.routed
@@ -391,7 +413,7 @@ def _geology_on(ax: Axes, site: Site, data: Data, smallest_unit: float) -> None:
         Loaded sources of a prepare run, by variable.
     smallest_unit : float
         Share of the catchment below which a unit of the vector map is grouped into Other, from
-        `[figures.overview]`.
+        `[figures.site]`.
 
     Raises
     ------
@@ -528,7 +550,7 @@ def _geology_units(
         Loaded geology with vector features. Set in `figures.site._geology_on` or
         `figures.site._geology_row`.
     smallest_unit : float
-        Share of the catchment below which a unit is grouped into Other, from `[figures.overview]`.
+        Share of the catchment below which a unit is grouped into Other, from `[figures.site]`.
 
     Returns
     -------
@@ -574,7 +596,7 @@ def _raster_units(site: Site, geology: Loaded, smallest_unit: float) -> list[tup
     geology : Loaded
         Loaded geology with a raster of classes. Set in `figures.site._geology_row`.
     smallest_unit : float
-        Share of the catchment below which a unit is grouped into Other, from `[figures.overview]`.
+        Share of the catchment below which a unit is grouped into Other, from `[figures.site]`.
 
     Returns
     -------
@@ -606,7 +628,7 @@ def _grouped(units: list[tuple[str, float]], smallest_unit: float) -> list[tuple
         Tuples (label, share) of the units. Set in `figures.site._geology_row` or
         `figures.site._raster_units`.
     smallest_unit : float
-        Share below which a unit is grouped into Other, from `[figures.overview]`.
+        Share below which a unit is grouped into Other, from `[figures.site]`.
 
     Returns
     -------
@@ -657,7 +679,7 @@ def records(
     *,
     width: theme.Width = "double",
     style: theme.Look = theme.Style(),
-    options: Overview = OverviewFigures(),
+    options: Shown = SiteFigures(),
 ) -> Figure:
     """The records of one variable: one line per record, one panel per record when they are many.
 
@@ -680,8 +702,8 @@ def records(
         Width on the page, 85, 120 or 180 mm.
     style : theme.Look, optional
         Look shared by every figure, from `[figures.style]`.
-    options : Overview, optional
-        What the figures of the overview show, from `[figures.overview]`.
+    options : Shown, optional
+        What the figures of a site show, from `[figures.site]`.
 
     Returns
     -------
@@ -731,7 +753,7 @@ def _series_figure(
     found: tuple[Record, ...],
     variable: str,
     width: theme.Width,
-    options: OverviewFigures,
+    options: SiteFigures,
     style: theme.Style,
 ) -> Figure:
     """One record per line on one panel, or one panel per record above `max_lines` records.
@@ -744,8 +766,8 @@ def _series_figure(
         Name of the record variable.
     width : theme.Width
         Width on the page, "single", "medium" or "double".
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
     style : theme.Style
         Look of the figure, from `[figures.style]`.
 
@@ -779,7 +801,7 @@ def _series_figure(
     return fig
 
 
-def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: OverviewFigures) -> None:
+def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: SiteFigures) -> None:
     """One record on an axis: a line that breaks at its gaps, or dots when it is scattered.
 
     Parameters
@@ -792,8 +814,8 @@ def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: Overview
         Colour of the record. Set in `figures.site._series_figure`.
     label : str
         Name in the legend. Set in `figures.site._series_figure`.
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
     """
     style = theme.style_of(ax)
     stamps, values = _series_of_record(rec, options.gap_factor)
@@ -806,7 +828,7 @@ def _record_on(ax: Axes, rec: Record, colour: str, label: str, options: Overview
 
 
 def _states_figure(
-    found: tuple[Record, ...], width: theme.Width, options: OverviewFigures, style: theme.Style
+    found: tuple[Record, ...], width: theme.Width, options: SiteFigures, style: theme.Style
 ) -> Figure:
     """The ONDE flow state of each visit as a coloured dot, one panel per record.
 
@@ -816,8 +838,8 @@ def _states_figure(
         Records of flow states, from `figures.site._records_of`.
     width : theme.Width
         Width on the page, "single", "medium" or "double".
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
     style : theme.Style
         Look of the figure, from `[figures.style]`.
 
@@ -851,7 +873,7 @@ def _states_figure(
 
 
 def _quality_figure(
-    found: tuple[Record, ...], width: theme.Width, options: OverviewFigures, style: theme.Style
+    found: tuple[Record, ...], width: theme.Width, options: SiteFigures, style: theme.Style
 ) -> Figure:
     """The water quality, one panel per parameter, one record per line on each panel.
 
@@ -861,8 +883,8 @@ def _quality_figure(
         Water quality records, from `figures.site._records_of`.
     width : theme.Width
         Width on the page, "single", "medium" or "double".
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
     style : theme.Style
         Look of the figure, from `[figures.style]`.
 
@@ -925,7 +947,7 @@ def _series_of_record(
         Record to read.
     gap_factor : float | None, optional
         Gap, in usual steps, above which the line breaks, None to insert nothing. From
-        `OverviewFigures.gap_factor`.
+        `SiteFigures.gap_factor`.
 
     Returns
     -------
@@ -946,7 +968,7 @@ def _series_of_record(
     return stamps, values
 
 
-def _is_scattered(rec: Record, options: OverviewFigures) -> bool:
+def _is_scattered(rec: Record, options: SiteFigures) -> bool:
     """Say whether a record is made of scattered samples.
 
     It is when its usual step is above `scatter_step` days, or its gaps are all over.
@@ -955,8 +977,8 @@ def _is_scattered(rec: Record, options: OverviewFigures) -> bool:
     ----------
     rec : Record
         Record to read. Set in `figures.site._quality_figure` or `figures.site._series_figure`.
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
 
     Returns
     -------
@@ -1259,7 +1281,7 @@ def _missing_share(rec: Record) -> float:
     return round(min(max(1.0 - held_days / span_days, 0.0), 1.0), 4)
 
 
-def _card_rows(site: Site, data: Data, options: OverviewFigures) -> list[tuple[str, str]]:
+def _card_rows(site: Site, data: Data, options: SiteFigures) -> list[tuple[str, str]]:
     """The numbers of the card: name, area, altitude, slope, streams, geology, stations, period.
 
     Parameters
@@ -1268,8 +1290,8 @@ def _card_rows(site: Site, data: Data, options: OverviewFigures) -> list[tuple[s
         Site of the project.
     data : Data
         Loaded sources of a prepare run, by variable.
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
 
     Returns
     -------
@@ -1318,7 +1340,7 @@ def _card_rows(site: Site, data: Data, options: OverviewFigures) -> list[tuple[s
     return rows
 
 
-def _geology_row(site: Site, data: Data, options: OverviewFigures) -> str:
+def _geology_row(site: Site, data: Data, options: SiteFigures) -> str:
     """Write the geology of the card.
 
     One wrapped line per unit with its share, and how many units are left out. Reads the vector map
@@ -1330,8 +1352,8 @@ def _geology_row(site: Site, data: Data, options: OverviewFigures) -> str:
         Site of the project.
     data : Data
         Loaded sources of a prepare run, by variable.
-    options : OverviewFigures
-        What the figures of the overview show, from `[figures.overview]`.
+    options : SiteFigures
+        What the figures of a site show, from `[figures.site]`.
 
     Returns
     -------
@@ -1755,6 +1777,48 @@ def _xy_in(site: Site, rec: Record) -> tuple[float, float] | None:
             ) from None
         return float(x), float(y)
     return float(rec.x), float(rec.y)
+
+
+def figures_of_a_site(
+    site: Site, data: Data, style: theme.Look, options: Shown
+) -> dict[str, tuple[str, Callable[[], Figure]]]:
+    """The figures of a prepared run, each with what it shows and the call that draws it.
+
+    Parameters
+    ----------
+    site : Site
+        Site to draw. From `Prepared.site`.
+    data : Data
+        Loaded sources of a prepare run, by variable.
+    style : theme.Look
+        Look shared by every figure, from `[figures.style]`.
+    options : Shown
+        What the figures of a site show, from `[figures.site]`.
+
+    Returns
+    -------
+    dict[str, tuple[str, Callable[[], Figure]]]
+        Name of each figure with its caption and its call.
+    """
+    on = {"style": style, "options": options}
+    maps = {
+        "map_relief": ("The ground and the outline of the catchment.", "relief"),
+        "map_geology": ("The geological units under the catchment.", "geology"),
+        "map_streams": ("The streams on the shaded ground.", "streams"),
+    }
+    asked = {
+        name: (says, partial(site_map, site, data, show=show, **on))
+        for name, (says, show) in maps.items()
+    }
+    asked["site_card"] = ("The catchment in numbers.", partial(site_card, site, data, **on))
+    asked["climate"] = (
+        "The mean rain and evapotranspiration of each month.",
+        partial(climate_summary, site, data, style=style),
+    )
+    for kind, (_, label) in STATION_KINDS.items():
+        says = f"The records of the stations: {label.lower()}."
+        asked[f"records_{kind}"] = (says, partial(records, site, data, kind, **on))
+    return asked
 
 
 SHOWS = ("relief", "geology", "streams")

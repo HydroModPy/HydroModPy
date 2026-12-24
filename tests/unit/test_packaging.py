@@ -34,6 +34,7 @@ PACKAGE_DATA = (
     "api/starters/synthetic.toml",
     "api/starters/dem.toml",
     "api/starters/france.toml",
+    "api/starters/catchment.toml",
     "data/departement.gpkg",
 )
 

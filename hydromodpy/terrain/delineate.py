@@ -1254,6 +1254,44 @@ def synthetic_domain(options: SiteOptions) -> Site:
     return replace(site, polygons=polygons, rasters=rasters, metadata=meta)
 
 
+def bare_box(options: SiteOptions) -> Site:
+    """The site of a rectangle with no DEM, to load the data that lie in it.
+
+    It has one cell as large as the rectangle, with no altitude, so nothing can be routed nor meshed.
+
+    Parameters
+    ----------
+    options : SiteOptions
+        Settings of the site, from `[site]`, with its `bbox` and its `crs`.
+
+    Returns
+    -------
+    Site
+        Rectangle with its outlines and its area.
+    """
+    from shapely.geometry import box
+
+    xmin, ymin, xmax, ymax = options.bbox
+    square = clockwise(box(xmin, ymin, xmax, ymax))
+    names = ("watershed", "watershed_buff", "watershed_box", "watershed_box_buff")
+    return Site(
+        dem=np.full((1, 1), np.nan),
+        xmin=xmin,
+        ymax=ymax,
+        dx=xmax - xmin,
+        dy=ymax - ymin,
+        crs=options.crs,
+        nodata=DEM_NODATA,
+        outline=square,
+        polygons={name: square for name in names} | {"watershed_contour": square.boundary},
+        metadata={
+            "crs_proj": str(options.crs),
+            "catch_area": str(square.area / 1e6),
+            "catch_def": "bbox",
+        },
+    )
+
+
 def _refuse_keys_without_their_domain(options: SiteOptions) -> None:
     """Refuse an outlet or buffer setting that the declared domain would leave unread.
 

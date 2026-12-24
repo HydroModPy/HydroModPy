@@ -26,7 +26,6 @@ These are the names of the facade. A name is loaded at first use, so the import 
 .. autofunction:: hydromodpy.prepare
 .. autofunction:: hydromodpy.spinup
 .. autofunction:: hydromodpy.replay
-.. autofunction:: hydromodpy.overview
 .. autofunction:: hydromodpy.calibrate
 ```
 

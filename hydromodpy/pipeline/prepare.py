@@ -32,7 +32,7 @@ from hydromodpy.model.soil import SoilProduct, soil_of
 from hydromodpy.pipeline.data import DataStep, area_of, data_of
 from hydromodpy.pipeline.ground import Ground, ground_of
 from hydromodpy.pipeline.mesh import mesh_of, structures_of
-from hydromodpy.pipeline.site import site_of
+from hydromodpy.pipeline.site import refuse_no_dem, site_of
 from hydromodpy.runs.options import RunOptions
 from hydromodpy.runs.restart import run_named, state_of
 from hydromodpy.solvers import known_solvers, module_of
@@ -122,6 +122,7 @@ def prepare_inputs(project: ProjectBase, call: Call, until: str = "data") -> Pre
     Prepared
         Project with its site and, unless stopped, its data.
     """
+    refuse_no_dem(project)
     with doing(call, "site"):
         prepared = Prepared(project, call, site_of(project.site, project.data, call))
         area = area_of(prepared.site)

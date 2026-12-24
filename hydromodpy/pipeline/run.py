@@ -33,7 +33,6 @@ from hydromodpy.config.write import project_text
 from hydromodpy.errors import (
     ConfigError,
     HmpError,
-    NotFoundError,
     PipelineError,
     SolverError,
     UsageError,
@@ -44,7 +43,7 @@ from hydromodpy.model import Model, changed
 from hydromodpy.model.periods import window_of, windows
 from hydromodpy.pipeline.data import area_of
 from hydromodpy.pipeline.estimates import recharge_reports
-from hydromodpy.pipeline.figures import draw_run
+from hydromodpy.pipeline.figures import draw_run, draw_site
 from hydromodpy.pipeline.ground import ground_reports
 from hydromodpy.pipeline.prepare import (
     Prepared,
@@ -62,7 +61,15 @@ from hydromodpy.pipeline.record import (
     write_profile,
 )
 from hydromodpy.platform import bin_dir, binary_name
-from hydromodpy.runs.export import check_destinations, export, reaches, targets_of
+from hydromodpy.runs.export import (
+    ExportOptions,
+    available,
+    check_destinations,
+    export,
+    reaches,
+    targets_of,
+    variables_of,
+)
 from hydromodpy.runs.folder import (
     RunFolder,
     beat,
@@ -106,7 +113,6 @@ STORAGE_KEYS = {"mantissa_bits"}  # the other keys of [run.storage] change the f
 IN_A_SCRIPT = {
     "calibration": "`hmp.calibrate(project)` does",
     "spinup": "`hmp.spinup(project)` does",
-    "overview": "`hmp.overview(project)` does",
 }
 """Mode that is no single run -> the function that plays it."""
 
@@ -122,7 +128,7 @@ def refuse_another_mode(project: ProjectBase) -> None:
     Raises
     ------
     UsageError
-        When [run] mode is `calibration`, `spinup` or `overview`.
+        When [run] mode is `calibration` or `spinup`.
     """
     if project.mode in IN_A_SCRIPT:
         raise UsageError(
@@ -250,9 +256,9 @@ def run(
         )
     asked = Asked(model, force, resume, on_step, forcing)
     if project.run.chunk is None or project.run.last_step is not None:
-        done, _ = _play(project, call, asked, project.run.name)
+        done, prepared = _play(project, call, asked, project.run.name)
     else:
-        done = _play_windows(project, call, asked)
+        done, prepared = _play_windows(project, call, asked), None
     failed: list[Exception] = []
     # the seal is there already, and the log goes on: it is no part of it
     with logged(call, log_of(done.path)) as call:
@@ -263,17 +269,42 @@ def run(
                     count(k, len(project.export), f"{k} of {len(project.export)} exports")
                     held = [p for p in done.chain() if reaches(p, request.time, request.period)]
                     for part in held or [done]:
-                        try:
+                        if project.run.last_step is not None:
+                            request = _of_what_is_there(request, part)
+                        if request is not None:
                             files += export(part, request, call, undelivered=failed)
-                        except NotFoundError as error:
-                            if project.run.last_step is None:
-                                raise
-                            warn(f"not exported, the run stops before it: {error.message}")
                 note(f"files: {len(files)}")
+        if prepared is not None and project.run.last_step is not None:
+            draw_site(project.figures, done, prepared, call)  # nobody else holds the data
         if draw:
             draw_run(project.figures, done, call)
     _hand_over(failed, undelivered)
     return done
+
+
+def _of_what_is_there(request: ExportOptions, part: Run) -> ExportOptions | None:
+    """An export of a run that stopped early, without the variables the run does not hold.
+
+    Parameters
+    ----------
+    request : ExportOptions
+        Export asked by the project, from `[[export]]`.
+    part : Run
+        Run that stopped before the solve.
+
+    Returns
+    -------
+    ExportOptions | None
+        Same export for the variables that are there, None when there is none. A warning names the
+        others.
+    """
+    asked, there = variables_of(request), set(available(part)["name"])
+    held = [name for name in asked if name in there]
+    if held == asked:
+        return request
+    lost = ", ".join(name for name in asked if name not in there)
+    warn(f"not exported, the run stops before it or was not asked for it: {lost}")
+    return request.model_copy(update={"variable": held}) if held else None
 
 
 def record_solved(
@@ -569,6 +600,8 @@ def _fill(
             with doing(call, "record"):
                 record_prepared(folder, prepared)
             folder.facts |= {"until": until, "area_km2": area_of(prepared.site)}
+            if prepared.step is not None and prepared.step.refused:
+                folder.facts |= {"missing": prepared.step.refused}
         write_readme(folder.path, folder.name, project.study)
         write_profile(folder, call.clock)
         folder.facts |= asked.facts
@@ -672,9 +705,11 @@ class Identity:
         until = project.run.last_step
         if until is not None:  # a run that stops early is never taken for the solved one
             options["run"]["until"] = until
+        if prepared.step is not None and prepared.step.refused:
+            options["run"]["missing"] = sorted(prepared.step.refused)  # played again, it may load
         brought = [*prepared.site.files]
         if prepared.step is not None:
-            brought = [f for loaded in prepared.step.loaded.values() for f in loaded.files]
+            brought = [f for loaded in prepared.step.loaded.values() for f in loaded.paths]
         named = files_named([getattr(project, name) for name in SOLUTION_SECTIONS], root)
         modules = [module_of(project.solver.name), *(m for _, m, _ in transports_of(project))]
         parents, chain = [], None

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
@@ -13,7 +13,7 @@ from hydromodpy.store import StorageOptions
 from hydromodpy.time import TimeOptions, parse_step
 from hydromodpy.units import Length
 
-Mode = Literal["simulation", "calibration", "prepare", "spinup", "overview"]
+Mode = Literal["simulation", "calibration", "prepare", "spinup"]
 """What `hmp run` does with a project file."""
 
 
@@ -45,7 +45,10 @@ class PointOptions(Options):
 class RunOptions(TimeOptions):
     """[run] what is played, the name of the run, its time, and what its folder keeps."""
 
-    ties = (needs("until", ("mode", "prepare")),)
+    ties = (
+        needs("until", ("mode", "prepare")),
+        needs("refused_data", ("mode", "prepare"), ("until", "data")),
+    )
 
     name: FolderName = Field(
         "run",
@@ -57,9 +60,8 @@ class RunOptions(TimeOptions):
         description="What `hmp run` does with this file. `simulation` solves the model once. "
         "`calibration` fits the parameters of [calibration]. `prepare` solves nothing and keeps what "
         "the steps up to `until` make, a catchment cut out of a DEM for instance. `spinup` plays the "
-        "run again until its first head settles, as [run.spinup] says. `overview` draws what is known "
-        "of the site. With a [sites] table, the first three do it on every site. A file that holds "
-        "[calibration] writes its mode.",
+        "run again until its first head settles, as [run.spinup] says. With a [sites] table, the first "
+        "three do it on every site. A file that holds [calibration] writes its mode.",
         examples=["calibration"],
         words="workflow what to do simulate calibrate prepare command",
     )
@@ -70,6 +72,12 @@ class RunOptions(TimeOptions):
         "builds what the solver reads. The run keeps what these steps made, and [[export]] writes "
         "it. Up to `data`, no key of [model] is needed.",
         words="catchment only delineate watershed prepare cut without solve",
+    )
+    refused_data: Literal["warn", "raise"] = expert(
+        "warn",
+        description="What a source of [data] that does not answer does when the run stops at `data`. "
+        "`warn` keeps the others, and the answer of `hmp run` says why each kind is `missing`. "
+        "`raise` stops the run. A run that goes further always stops.",
     )
     precision: Literal["compact", "exact"] = Field(
         "compact",
@@ -119,6 +127,16 @@ class RunOptions(TimeOptions):
     def last_step(self) -> str | None:
         """The step a run stops after without a solve, None for a run that is solved."""
         return self.until if self.mode == "prepare" else None
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _no_overview(cls, value: Any) -> Any:
+        """The page of a site is the report of a prepared run."""
+        if value == "overview":
+            raise ValueError(
+                'write mode = "prepare", and report = true in [figures] for the page of the site'
+            )
+        return value
 
     @field_validator("name")
     @classmethod

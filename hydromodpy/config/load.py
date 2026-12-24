@@ -51,7 +51,7 @@ OLD_SECTIONS = {
     "publication": "[study]",
     "observation": "[run] points",
     "display": "[figures]",
-    "overview": '[run] mode = "overview"',
+    "overview": '[run] mode = "prepare", with report = true in [figures]',
     "workflow": "[run] mode",
     "schema": "nothing, delete it",
     "config": "the top of the file, a JSON request is the project itself",

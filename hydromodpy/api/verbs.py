@@ -160,7 +160,7 @@ def run(
 ) -> Any:
     """Play a project file. Its key [run] mode says what is done.
 
-    A mode is simulation, calibration, prepare, spinup or overview. With a [sites] table, it is
+    A mode is simulation, calibration, prepare or spinup. With a [sites] table, it is
     done on every site.
 
     Parameters
@@ -189,8 +189,7 @@ def run(
     Returns
     -------
     Any
-        Description of the run, summary of the calibration, or path of the overview, each a dict
-        that starts with `mode`. The table of the cases for `[sites]`, the table of the cycles for
+        Description of the run or summary of the calibration, a dict that starts with `mode`. The table of the cases for `[sites]`, the table of the cycles for
         `spinup`, or the text of the Slurm script.
 
     Raises
@@ -208,7 +207,7 @@ def run(
             code="E001",
         )
     _refuse_many(loaded)
-    if (force or resume) and (slurm or mode in ("spinup", "overview")):
+    if (force or resume) and (slurm or mode == "spinup"):
         raise UsageError(
             "--force and --resume are for a run or a calibration that is played now: take them out",
             code="E001",
@@ -235,10 +234,6 @@ def run(
         return {"mode": mode} | done if isinstance(done, dict) else done
     if mode == "spinup":
         return _spun_up(loaded, call)
-    if mode == "overview":
-        from hydromodpy.pipeline.overview import overview
-
-        return {"mode": mode, "overview": str(overview(loaded, call))}
     from hydromodpy.pipeline.run import run as play
 
     return {"mode": mode} | described(play(loaded, call, force=force, resume=resume))
@@ -255,9 +250,9 @@ def _refuse_many(loaded: ProjectBase) -> None:
     Raises
     ------
     UsageError
-        When the project has [sites] and its mode is `spinup` or `overview`.
+        When the project has [sites] and its mode is `spinup`.
     """
-    if loaded.sites is not None and loaded.mode in ("spinup", "overview"):
+    if loaded.sites is not None and loaded.mode == "spinup":
         raise UsageError(
             f'[run] mode = "{loaded.mode}" plays one catchment, take [sites] out of the project',
             code="E001",
@@ -399,11 +394,13 @@ def check(
         looks for, `cases` names the runs of `[sites]`, and `inputs` adds `faces` and `periods`,
         to each case when there are several. `not_played` names a section the mode leaves out.
     """
-    from hydromodpy.pipeline.site import check_dem_file
+    from hydromodpy.pipeline.site import check_dem_file, refuse_no_dem
     from hydromodpy.runs.export import check_destinations, targets_of
 
     loaded = project_of(project, overlay, set)
     call = loaded.call(call)
+    if loaded.sites is None:  # a table of sites may give a DEM to each one
+        refuse_no_dem(loaded)
     check_dem_file(loaded, call)
     check_destinations(targets_of(loaded.export), call.root, call)
     mode, sites = loaded.mode, loaded.sites
@@ -600,7 +597,9 @@ def described(run: Run) -> dict[str, Any]:
     Returns
     -------
     dict[str, Any]
-        Keys `run`, `run_id`, `status`, `label`, `reason`, `started`, `ended` and `error`.
+        Keys `run`, `run_id`, `status`, `label`, `reason`, `started`, `ended` and `error`. A run that
+        stopped before the solve adds `until`, `area_km2` and `cells`, and `missing` when a source of
+        data did not answer.
     """
     from hydromodpy.runs.label import label
 
@@ -616,6 +615,7 @@ def described(run: Run) -> dict[str, Any]:
         "ended": outcome["ended_at"],
         "error": outcome["error"],
         **{key: facts[key] for key in ("until", "area_km2", "cells") if facts.get("until")},
+        **({"missing": facts["missing"]} if facts.get("missing") else {}),
     }
 
 
@@ -1277,7 +1277,8 @@ def init(
     folder : str, optional
         Folder of the new project.
     start : str | None, optional
-        File to start from: synthetic (the default), dem or france.
+        File to start from: synthetic (the default), dem, france or catchment, which cuts a
+        catchment and solves nothing.
     example : str | None, optional
         Name of an example to copy, `hmp example` lists them.
     call : Call | None, optional

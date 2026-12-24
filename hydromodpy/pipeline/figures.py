@@ -19,6 +19,7 @@ from hydromodpy.call import Call
 from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.errors import DisplayError, HmpError
 from hydromodpy.events import count, doing, note, warn
+from hydromodpy.pipeline.prepare import Prepared
 from hydromodpy.runs.export import reaches
 from hydromodpy.runs.run import Run
 
@@ -87,7 +88,10 @@ def write_report(asked: FiguresOptions, subject: Any, folder: Path) -> list[Path
     """
     if not asked.report:
         return []
-    from hydromodpy.figures.report import report
+    from hydromodpy.figures.report import report, stopped_after
+
+    if isinstance(subject, Run) and stopped_after(subject):
+        return []  # `draw_site` wrote it while the data were at hand
 
     note("report")
     try:
@@ -98,6 +102,46 @@ def write_report(asked: FiguresOptions, subject: Any, folder: Path) -> list[Path
             raise failure from error
         warn(str(failure))
         return []
+
+
+def draw_site(asked: FiguresOptions, done: Run, prepared: Prepared, call: Call) -> None:
+    """Write the page of a run that stopped before the solve, from the site and the data at hand.
+
+    Parameters
+    ----------
+    asked : FiguresOptions
+        Style of the figures and whether a report is asked, from `[figures]`.
+    done : Run
+        Complete run.
+    prepared : Prepared
+        Its site and its data. Set in `pipeline.run.run`.
+    call : Call
+        Bounds and clock of the run.
+    """
+    if not asked.report:
+        return
+    from hydromodpy.figures.report import site_report
+
+    step = prepared.step
+    data, refused = ({}, {}) if step is None else (step.loaded, step.refused)
+    with doing(call, "report"):
+        try:
+            files = site_report(
+                done,
+                prepared.site,
+                data,
+                refused=refused,
+                also=asked.draw,
+                formats=asked.formats,
+                style=asked.style,
+                options=asked.site,
+            )
+            note(f"files: {len(files)}")
+        except Exception as error:  # noqa: BLE001 - the run is written, a page cannot lose it
+            failure = _failure("report", error)
+            if asked.on_error == "raise":
+                raise failure from error
+            warn(str(failure))
 
 
 def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
@@ -115,8 +159,8 @@ def draw_run(asked: FiguresOptions, done: Run, call: Call) -> None:
     call : Call
         Bounds and clock of the run.
     """
-    if not (asked.draw or asked.report):
-        return
+    if not (asked.draw or (asked.report and not done.manifest()["facts"].get("until"))):
+        return  # the page of a run that stopped is the one of `draw_site`
     parts = done.chain()
     drawn: list[dict[str, Any]] = [{} for _ in parts]
     for name, table in asked.draw.items():

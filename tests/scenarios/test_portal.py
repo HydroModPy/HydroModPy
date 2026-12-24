@@ -8,8 +8,10 @@ from __future__ import annotations
 import hashlib
 import json
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import rasterio
 
@@ -20,10 +22,11 @@ from hydromodpy.call import Call
 from hydromodpy.cli.main import main
 from hydromodpy.config.load import load
 from hydromodpy.data import cache
-from hydromodpy.data.source import Request, UrlOptions, fetch_url
+from hydromodpy.data.source import Loaded, Record, Request, UrlOptions, fetch_url
 from hydromodpy.errors import ConfigError, DataError, NotFoundError, StoreError
 from hydromodpy.pipeline.calibrate import calibrate
-from hydromodpy.pipeline.run import run
+from hydromodpy.pipeline.prepare import prepare_inputs
+from hydromodpy.pipeline.run import Identity, run
 from hydromodpy.runs.export import available
 from tests.ftp_server import FakeFTPServer, credentials_file
 from tests.map_server import map_server
@@ -239,6 +242,32 @@ def test_the_files_a_run_read_are_copied(scratch):
         done.export("inputs")
 
 
+def test_an_export_keeps_the_layers_that_are_there(scratch):
+    """No network was asked: the outline is still written, and the warning names the network."""
+    import geopandas as gpd
+
+    export = [{"variable": ["catchment", "stream_network"], "file": "cut.gpkg"}]
+    request = json.loads(_request(scratch, str(DEM), export=export).read_text())
+    del request["site"]["streams"]
+    (scratch / "request.json").write_text(json.dumps(request))
+    with pytest.warns(UserWarning, match="not exported.*: stream_network$"):
+        done = run(load(scratch / "request.json"))
+    outline = gpd.read_file(done.path / "exports" / "cut.gpkg")
+    assert outline.area.sum() == pytest.approx(64.7e6, abs=0.1e6)
+
+
+def test_the_series_of_a_station_is_a_file_the_run_read(scratch):
+    """Hub'Eau names no file, the cache does: the run lists it, and `inputs` copies it."""
+    prepared = prepare_inputs(small(scratch), Call.local(scratch))
+    kept = scratch / "discharge_hubeau_J1.csv"
+    kept.write_text("date,value\n2000-01-01,1.0\n")
+    stamps = np.array(["2000-01-01"], dtype="datetime64[s]")
+    series = Record(stamps, np.ones(1), "m3/s", "hubeau", station_id="J1", path=kept)
+    loaded = {"discharge": Loaded("discharge", records=(series, series))}
+    prepared = replace(prepared, step=replace(prepared.step, loaded=loaded))
+    assert [row["path"] for row in Identity.of(prepared).inputs] == [kept.name]
+
+
 def test_a_campaign_cuts_every_catchment_of_a_table(scratch):
     (scratch / "sites.csv").write_text(f"site,x,y\na,{OUTLET[0]},{OUTLET[1]}\n")
     request = json.loads(_request(scratch, str(DEM)).read_text())
@@ -267,7 +296,7 @@ def test_a_stopped_run_does_not_hide_the_solved_one(scratch):
 def test_the_report_of_a_run_that_stopped_shows_its_catchment(scratch, recwarn):
     done = run(small(scratch, *_up_to("model"), "figures.report=true"))
     page = (done.path / "figures" / "report.html").read_text()
-    assert "saved no period" in page and "KeyError" not in page
+    assert "map_relief" in page and "area" in page.lower() and "KeyError" not in page
     assert not [w for w in recwarn if "report is not drawn" in str(w.message)]
 
 

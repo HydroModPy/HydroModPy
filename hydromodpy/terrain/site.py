@@ -357,7 +357,8 @@ class SiteOptions(Options):
         None,
         unit="m",
         unset="no rectangle",
-        description="Rectangle [xmin, ymin, xmax, ymax] cut from the DEM.",
+        description="Rectangle [xmin, ymin, xmax, ymax] cut from the DEM. It is enough without a DEM "
+        "to load the data that lie in it, in the mode `prepare` up to `data`.",
         examples=[[385_000.0, 6_810_000.0, 395_000.0, 6_820_000.0]],
     )
     polygon: Path | None = user(

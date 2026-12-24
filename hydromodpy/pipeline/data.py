@@ -12,14 +12,18 @@ The DEM is not asked again, the site step already holds it. A `formula` is not f
 `[data.recharge] formula` gives one steady rate from the yearly weather. Then the closure
 multiplies recharge and runoff by one factor, the scenario and the factor of the recharge
 apply, and `[model.recharge_estimates] compare_loaded` sets recharge and runoff aside. A
-source that brings back nothing over the domain gives a warning. When the call may reach the
+source that brings back nothing over the domain gives a warning. A run that stops here keeps going
+without a source that is refused, as `[run] refused_data` says. When the call may reach the
 Hub'Eau host, the catchment area is compared with the one its gauge publishes.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
+from functools import partial
+from typing import Any
 from urllib.parse import urlsplit
 
 from hydromodpy.call import Call, permits_host
@@ -30,7 +34,7 @@ from hydromodpy.data.rasters import MapEntry
 from hydromodpy.data.recharge import RechargeData
 from hydromodpy.data.source import Loaded, Request, StationSearch, Window, over_mask
 from hydromodpy.data.stations import check_gauge_area
-from hydromodpy.errors import ConfigError, DataError, HmpError
+from hydromodpy.errors import ConfigError, DataError, HmpError, NotFoundError
 from hydromodpy.events import note, warn
 from hydromodpy.model.climate import (
     Gridded,
@@ -101,12 +105,15 @@ class DataStep:
         Factor of `[data] closure`, None when it is not written.
     compared : dict[str, Loaded] | None, optional
         Recharge and runoff that `compare_loaded` sets aside, None without it.
+    refused : dict[str, str], optional
+        Why each kind that did not load is missing, empty unless `[run] refused_data` keeps going.
     """
 
     loaded: dict[str, Loaded]
     kinds: tuple[str, ...]
     closure: VolumeClosure | None = None  # [data] closure, when written
     compared: dict[str, Loaded] | None = None  # set aside by compare_loaded
+    refused: dict[str, str] = field(default_factory=dict)  # kind -> why it did not load
 
 
 def data_of(config, site: Site, call: Call) -> DataStep:
@@ -127,7 +134,7 @@ def data_of(config, site: Site, call: Call) -> DataStep:
     Returns
     -------
     DataStep
-        Loaded data, kinds, closure and data set aside.
+        Loaded data, kinds, closure, data set aside and data refused.
     """
     data = config.data
     call = replace(call, network=data.network)  # the sources read [data.network] from the call
@@ -139,6 +146,26 @@ def data_of(config, site: Site, call: Call) -> DataStep:
     grid = _grid_of(site)
     sources = with_plugins("data.source", SOURCES)
     loaded: dict[str, Loaded] = {}
+    keeps_going = config.run.last_step == "data" and config.run.refused_data == "warn"
+    refused: dict[str, str] = {}
+
+    def of(kind: str, load: Callable[[], Any], *, derived: bool = False) -> Any:
+        """What `load` gives. When the run keeps going, None with a warning for a refusal.
+
+        A wrong key always stops the run. A `derived` kind reads other ones, so it may also miss the
+        one that was refused before it.
+        """
+        try:
+            return load()
+        except HmpError as error:
+            if not keeps_going or not (
+                isinstance(error, DataError | NotFoundError) or (derived and refused)
+            ):
+                raise
+            refused[kind] = " ".join(str(error).split())
+            _warn(f"[data.{kind}] is missing, the run goes on without it: {refused[kind]}")
+            return None
+
     # the maps of the domain first, then the dated series
     for variable in sorted(kinds, key=lambda kind: kind not in TERRAIN_DATA):
         section = getattr(data, variable)
@@ -154,16 +181,12 @@ def data_of(config, site: Site, call: Call) -> DataStep:
             continue
         if isinstance(section, PetData | RechargeData) and not section.sources:
             continue  # nothing to fetch: a formula is computed after the load
-        request = _request_of(
-            variable,
-            section,
-            site,
-            call,
-            recharge_window if variable == "recharge" else window,
-            grid,
-        )
+        dates = recharge_window if variable == "recharge" else window
+        request = _request_of(variable, section, site, call, dates, grid)
         entries = _at_the_station(variable, section, config.site.gauge)
-        answer = _load_variable(variable, entries, request, call, sources)
+        answer = of(variable, partial(_load_variable, variable, entries, request, call, sources))
+        if answer is None:
+            continue
         if isinstance(answer, GeologyLoaded):
             answer = replace(answer, samples=section.samples)
         empty = not (
@@ -181,20 +204,34 @@ def data_of(config, site: Site, call: Call) -> DataStep:
             )
         loaded[variable] = answer
     if data.maps:
-        loaded["maps"] = _named_maps(data.maps, site, call, sources)
+        maps = of("maps", partial(_named_maps, data.maps, site, call, sources))
+        loaded |= {} if maps is None else {"maps": maps}
     outline = site.polygons.get("watershed")
     if data.pet is not None and data.pet.formula is not None:
-        loaded["pet"] = computed_pet(
-            loaded.get("temperature"), data.pet.formula, config.model.weather_limits
-        )
+        limits = config.model.weather_limits
+        make = partial(computed_pet, loaded.get("temperature"), data.pet.formula, limits)
+        pet = of("pet", make, derived=True)
+        loaded |= {} if pet is None else {"pet": pet}
     if data.recharge is not None and data.recharge.formula is not None:
-        loaded["recharge"] = _formula_recharge(loaded, data.recharge.formula, window, outline)
+        make = partial(_formula_recharge, loaded, data.recharge.formula, window, outline)
+        recharge = of("recharge", make, derived=True)
+        loaded |= {} if recharge is None else {"recharge": recharge}
     closure = None
     if data.closure is not None:
         days = None if window is None else (window[0].date(), window[1].date())
-        closure = volume_closure(
-            data.closure, loaded, area_of(site), days, outline, config.site.gauge
+        make = partial(
+            volume_closure,
+            data.closure,
+            loaded,
+            area_of(site),
+            days,
+            outline,
+            config.site.gauge,
         )
+        closure = of("closure", make, derived=True)
+        if closure is None:
+            refused["closure"] += ". Recharge and runoff are kept as they were read"
+    if closure is not None:
         for variable in ("recharge", "runoff"):
             if variable in loaded:
                 loaded[variable] = scaled(loaded[variable], closure.factor)
@@ -205,13 +242,14 @@ def data_of(config, site: Site, call: Call) -> DataStep:
             loaded["recharge"] = scenario_of(loaded["recharge"], record.scenario)
         if record.factor != 1.0:
             loaded["recharge"] = scaled(loaded["recharge"], record.factor, "[data.recharge] factor")
-    _check_the_gauge(config, site, loaded, call)
+    if "discharge" not in refused:
+        _check_the_gauge(config, site, loaded, call)
     estimates = estimates_of(config)
     compared = None
     if estimates is not None and estimates.compare_loaded:
         compared = {v: loaded.pop(v) for v in ("recharge", "runoff") if v in loaded}
-    note(", ".join(kinds) or "nothing to load")
-    return DataStep(loaded, kinds, closure, compared)
+    note(", ".join(k for k in kinds if k not in refused) or "nothing loaded")
+    return DataStep(loaded, kinds, closure, compared, refused)
 
 
 def estimates_of(config) -> RechargeEstimatesOptions | None:
@@ -482,7 +520,7 @@ def _mask_of(variable: str, site: Site):
     return site.polygons.get("watershed")
 
 
-def _grid_of(site: Site) -> Raster:
+def _grid_of(site: Site) -> Raster | None:
     """The grid the sources rasterise on: the DEM clipped to the domain, else the site DEM.
 
     Parameters
@@ -492,16 +530,18 @@ def _grid_of(site: Site) -> Raster:
 
     Returns
     -------
-    Raster
-        DEM clipped to the watershed, else the DEM of the site.
+    Raster | None
+        DEM clipped to the watershed, else the DEM of the site, None for a site without a DEM.
     """
+    if site.without_ground:
+        return None
     clipped = site.rasters.get("watershed_dem")
     if clipped is not None:
         return clipped
     return Raster(site.dem, site.transform, site.crs, site.nodata)
 
 
-def _request_of(variable: str, section, site: Site, call: Call, window, grid: Raster) -> Request:
+def _request_of(variable: str, section, site: Site, call: Call, window, grid) -> Request:
     """Make the one request of a variable.
 
     It holds its cache folder, the box and CRS of the site, the mask, the period and the grid.
@@ -519,8 +559,8 @@ def _request_of(variable: str, section, site: Site, call: Call, window, grid: Ra
         What the run may touch. Set in `pipeline.data.data_of`.
     window : tuple
         Start and end of the run, None for none. Set in `pipeline.data.data_of`.
-    grid : Raster
-        DEM grid the sources rasterise on. From `pipeline.data._grid_of`.
+    grid : Raster | None
+        DEM grid the sources rasterise on, None without a DEM. From `pipeline.data._grid_of`.
 
     Returns
     -------

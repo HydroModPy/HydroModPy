@@ -36,7 +36,6 @@ FACADE = {
     "calibrate": "hydromodpy.pipeline.calibrate",
     "spinup": "hydromodpy.pipeline.spinup",
     "replay": "hydromodpy.pipeline.replay",
-    "overview": "hydromodpy.pipeline.overview",
     "report": "hydromodpy.figures.report",
     "Run": "hydromodpy.runs.run",
     "Call": "hydromodpy.call",

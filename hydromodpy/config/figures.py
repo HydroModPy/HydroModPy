@@ -29,7 +29,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from hydromodpy.errors import HmpError
-from hydromodpy.figure_style import OverviewFigures, Style
+from hydromodpy.figure_style import SiteFigures, Style
 from hydromodpy.options import FolderName, Options, expert
 
 
@@ -55,9 +55,7 @@ class FiguresOptions(Options):
         description="What a figure that cannot be drawn does. The run is complete in both cases.",
     )
     style: Style = expert(Style(), description="The look shared by every figure.")
-    overview: OverviewFigures = expert(
-        OverviewFigures(), description="What the figures of the overview of a site show."
-    )
+    site: SiteFigures = expert(SiteFigures(), description="What the figures of a site show.")
 
     @model_validator(mode="after")
     def _known_figures_and_options(self) -> FiguresOptions:

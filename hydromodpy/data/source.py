@@ -190,6 +190,12 @@ class Loaded:
     warnings: tuple[str, ...] = ()
     provenance: tuple[Provenance, ...] = ()  # where the data comes from, one entry per file
 
+    @property
+    def paths(self) -> tuple[Path, ...]:
+        """Every file behind the answer, once: the ones of `files`, then the one of each series."""
+        named = [*self.files, *(r.path for r in self.records if r.path is not None)]
+        return tuple(dict.fromkeys(Path(path) for path in named))
+
 
 # -- the wrapper ------------------------------------------------------------------------------------
 
@@ -569,15 +575,7 @@ def _provenance(
     origin_fetched = _request_origin(plan, spec, request)
     terms = _declared(spec, "license") or plan.license
     out: list[Provenance] = []
-    seen: set[Path] = set()
-    files = [
-        *(Path(p) for p in loaded.files),
-        *(Path(r.path) for r in loaded.records if r.path is not None),
-    ]
-    for path in files:
-        if path in seen:
-            continue
-        seen.add(path)
+    for path in loaded.paths:
         if url is not None:
             origin = str(url)  # the download request
         elif path.resolve() in fetched:

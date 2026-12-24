@@ -62,6 +62,6 @@ the project, with `--set` or an overlay file. Then the run can be replayed from 
 
 ## Draw a site before the solve
 
-The mode `overview` ({toml}`run.mode`) writes one page with the maps, the records and the stations of a site
-without solving anything. {doc}`../calibrate/calibrate-k` and
+The mode `prepare` ({toml}`run.mode`) solves nothing. With {toml}`figures.report` = `true`, it writes one
+page with the maps, the records and the stations of the site. {doc}`../calibrate/calibrate-k` and
 {doc}`change-a-forcing-during-a-run` use the same `Model`.

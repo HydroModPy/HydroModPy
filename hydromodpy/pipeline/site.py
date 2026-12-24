@@ -19,7 +19,12 @@ from hydromodpy.errors import ConfigError, NotFoundError
 from hydromodpy.events import note, warn
 from hydromodpy.registry import with_plugins
 from hydromodpy.terrain import TERRAIN_ENGINES, streams
-from hydromodpy.terrain.delineate import build_site, polygon_catchment, raw_buffer_distance
+from hydromodpy.terrain.delineate import (
+    bare_box,
+    build_site,
+    polygon_catchment,
+    raw_buffer_distance,
+)
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.site import SiteOptions
 
@@ -124,6 +129,40 @@ def check_dem_file(project, call: Call) -> None:
         return
     if isinstance(dem.sources[0], DemFile):
         check_file(dem.sources[0], site.outlet, call)
+
+
+def refuse_no_dem(project) -> None:
+    """Refuse a real site without a DEM, except a rectangle whose data alone are asked.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project to prepare or to check.
+
+    Raises
+    ------
+    ConfigError
+        When the DEM is missing, or when the rectangle has no CRS in metres.
+    """
+    site = project.site
+    if project.data.dem is not None or site.synthetic is not None:
+        return
+    if site.bbox is None or project.run.last_step != "data":
+        raise ConfigError(
+            "[site] without a synthetic site needs a DEM in [data.dem]. Only the data of a rectangle "
+            'are loaded without one: [site] bbox, with mode = "prepare" and until = "data" in [run]',
+            code="E102",
+        )
+    from pyproj import CRS
+
+    if site.crs is None:
+        raise ConfigError(
+            '[site] bbox without a DEM needs its crs, for example crs = "EPSG:2154"', code="E102"
+        )
+    if not CRS.from_user_input(site.crs).is_projected:
+        raise ConfigError(
+            f"[site] crs {site.crs!r} is in degrees, write bbox in a CRS in metres", code="E101"
+        )
 
 
 def project_file(path: Path | str, call: Call, key: str) -> Path:
@@ -292,11 +331,13 @@ def site_of(site: SiteOptions, data, call: Call) -> Site:
     Returns
     -------
     Site
-        Site of the run.
+        Site of the run, a bare rectangle without a DEM, see `refuse_no_dem`.
     """
     site = with_polygon_file(site, call)
     dem = None if site.synthetic is not None else dem_of(data, site, call)
-    if dem is None:
+    if dem is None and site.synthetic is None:
+        built = bare_box(site)
+    elif dem is None:
         built = site_on(site, None, "raw", call)
     else:
         built = site_on(site, dem.rasters[0], dem.state, call)

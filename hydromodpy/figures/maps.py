@@ -137,7 +137,9 @@ def map(  # noqa: A001  (`figures.map` reads better than any other name)
     how = shown(variable)
     varies = "time" in DIMENSIONS[FIELDS[variable].shape] and statistic is None
     times = [time] if isinstance(time, str | int) or not varies else list(time)
-    periods = [run.period(t) for t in times]
+    # the overlays follow the date even under a field without time, unless nothing was solved yet
+    dated = varies or "time_bounds" in run.dataset()
+    periods = [run.period(t) for t in times] if dated else [0]
     values = [cell_values(run, variable, p, statistic, layer, solute) for p in periods]
     if statistic == "mean" and how.classes:
         how = Shown("", colours="YlGnBu", label=f"Share of the time, {how.classes[-1][1]}")

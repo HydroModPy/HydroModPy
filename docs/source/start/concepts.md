@@ -45,7 +45,7 @@ file) and `report.md`. `hmp promote` makes a run of one trial, which you read li
 other run. {doc}`../guides/calibrate/calibrate-k` walks through one.
 
 **Mode.** What `hmp run` does with a project file, written in {toml}`run.mode`. It is `simulation`,
-`calibration`, `prepare`, `spinup` or `overview`. The file says it, so the same file gives the same
+`calibration`, `prepare` or `spinup`. The file says it, so the same file gives the same
 work next year.
 
 **Campaign.** A `[sites]` project played on every row of its table: `hmp run` plays one

@@ -128,7 +128,7 @@ def job(
     -------
     dict[str, Any]
         What `api.verbs.run` gives for the mode of the document: the description of a run, the
-        summary of a calibration, the path of an overview, the rows of a table under `cases`, or
+        summary of a calibration, the rows of a table under `cases`, or
         the cycles of a spin-up under `cycles`. It is plain JSON, a missing number is None.
     """
     from hydromodpy.api.verbs import run
@@ -169,7 +169,7 @@ def _mode_of(folder: Path) -> str:
 def progress(folder: Path | str) -> dict[str, Any]:
     """Where a job is, from what the mode of its last document writes.
 
-    It is the last run, the calibration or the overview. The heartbeat of a run says whether it is
+    It is the last run or the calibration. The heartbeat of a run says whether it is
     alive.
 
     Parameters
@@ -181,7 +181,7 @@ def progress(folder: Path | str) -> dict[str, Any]:
     -------
     dict[str, Any]
         Outcome of the last started run, with its folder `run` and its `status`, or the document of
-        the calibration, with its folder `session` and its `status`, or the folder `overview`.
+        the calibration, with its folder `session` and its `status`.
 
     Raises
     ------
@@ -195,12 +195,6 @@ def progress(folder: Path | str) -> dict[str, Any]:
             raise NotFoundError(f"no calibration in {folder} yet", code="E002")
         session = max(sessions, key=lambda one: one.document["started_at"])
         return dict(session.document) | {"session": str(session.path), "status": session.status}
-    if mode == "overview":
-        pages = list(Path(folder).glob("overview/*/index.html"))
-        if not pages:
-            raise NotFoundError(f"no overview in {folder} yet", code="E002")
-        page = max(pages, key=lambda one: one.stat().st_mtime)
-        return {"overview": str(page.parent), "status": "completed"}
     runs = [p.parent for p in Path(folder).glob("runs/*/outcome.json")]
     if not runs:
         raise NotFoundError(f"no run in {folder} yet", code="E002")

@@ -259,6 +259,11 @@ class Site:
     provenance: tuple = ()  # where each of them comes from, the entries of `data.source`
 
     @property
+    def without_ground(self) -> bool:
+        """Whether the site is a bare box, known by its place and with no altitude."""
+        return self.routed is None and not self.synthetic and not np.isfinite(self.dem).any()
+
+    @property
     def shape(self) -> tuple[int, int]:
         """Number of rows and of columns of the DEM."""
         return self.dem.shape
