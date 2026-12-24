@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from hydromodpy.data.rasters import MapEntry
 from hydromodpy.errors import ConfigError, MeshError, SolverError
 from hydromodpy.grid import Grid
 from hydromodpy.model.column import Column
@@ -277,6 +278,25 @@ def test_cross_section_rules():
     model = ModelOptions(K={"map": "m"})
     data = SimpleNamespace(maps={})
     assert RULES["refuse_a_map_the_data_do_not_hold"][1](model, data) is not None
+
+
+@pytest.mark.parametrize(
+    ("map_unit", "property_unit", "refused"),
+    [
+        ("m/day", "m/day", True),
+        ("m/s", "m/s", True),
+        ("m/day", None, False),
+        (None, "m/day", False),
+    ],
+)
+def test_the_unit_of_a_map_is_written_once(map_unit, property_unit, refused):
+    model = ModelOptions(K={"map": "m", "unit": property_unit})
+    data = SimpleNamespace(maps={"m": MapEntry(path="k.tif", unit=map_unit)})
+    said = RULES["refuse_a_map_unit_written_twice"][1](model, data)
+    if refused:
+        assert "[data.maps.m] and [model.K] both give the unit" in said
+    else:
+        assert said is None
 
 
 def test_require_positive_storage_laws():

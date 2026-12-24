@@ -662,7 +662,8 @@ class PropertyValue(Options):
         None,
         unset="SI",
         examples=["m/day"],
-        description="Unit of the map, of the values of the zones or of the table.",
+        description="Unit of the map, of the values of the zones or of the table. A map whose "
+        "entry in [data.maps] has a unit takes none here.",
     )
     factor: float = user(
         1.0,
@@ -826,6 +827,31 @@ def maps_exist(model, data) -> str | None:
     return f"{readers}, which [data.maps] does not hold (it holds {sorted(data.maps) or 'nothing'})"
 
 
+def refuse_a_map_unit_written_twice(model, data) -> str | None:
+    """Refuse a property whose unit is on the map and on the property, which converts it twice.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    data : DataOptions
+        The `[data]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when each unit is given once.
+    """
+    for pid, field in properties_of(model, transient=False).items():
+        entry = None if field.map is None else data.maps.get(field.map)
+        if entry is not None and entry.unit is not None and field.unit is not None:
+            return (
+                f"[data.maps.{field.map}] and [model.{pid}] both give the unit of the map, "
+                f"which would convert it twice: remove unit from [model.{pid}]"
+            )
+    return None
+
+
 def _profile_transmissivity_error_pct(
     profile: VerticalProfile, layers: Layers, depth_m: float
 ) -> float:
@@ -916,5 +942,6 @@ TRAITS = {
 
 RULES = {
     "refuse_a_map_the_data_do_not_hold": (("model", "data"), maps_exist),
+    "refuse_a_map_unit_written_twice": (("model", "data"), refuse_a_map_unit_written_twice),
     "warn_a_k_profile_on_few_layers": (("model",), warn_a_k_profile_on_few_layers),
 }

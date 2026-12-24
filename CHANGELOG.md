@@ -99,6 +99,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- A map whose unit is written both in `[data.maps]` and on the property that reads it is refused (E101). It was converted twice without a word, so a K of 20 m/day became 2.3e-4 m/day.
 - A DEM, a map or a table served from an address with no suffix, as a WCS does, takes the format its answer names. It was kept as `.bin`, then refused. The error message a map service sends in place of a file is shown.
 - `hmp check` refuses a DEM file that does not exist and an outlet outside the DEM. Both passed before and stopped the run.
 - A run stopped just after its folder was made no longer stays marked `running`. It ends `stopped`, as at any other moment.
