@@ -1,20 +1,20 @@
 sphinx==9.0.4
-pydata-sphinx-theme==0.23.0
-myst-parser==5.1.0
+pydata-sphinx-theme==0.25.0
+myst-parser==5.2.1
 sphinx-copybutton==0.5.2
-sphinx-design==0.7.0
+sphinx-design==0.8.0
 sphinxcontrib-bibtex
 sphinx-favicon==1.1.0
 sphinx-sitemap
 sphinx-last-updated-by-git
 sphinxext-opengraph
 sphinxext-rediraffe
-pagefind[bin]==1.5.2
+pagefind[bin]==1.6.0
 
 numpy>=2.4.4,<3
 pandas>=2.3.3,<3
 pandera>=0.31.1,<1
-pyarrow>=23.0.1,<27
+pyarrow>=23.0.1,<28
 scipy>=1.17.1,<2
 matplotlib>=3.10.8,<4
 shapely>=2.1,<3

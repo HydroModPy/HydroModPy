@@ -66,7 +66,7 @@ dependencies = [
     "pint>=0.25.3,<1",
     "pydantic-pint>=0.6,<1",
     "py7zr>=1.0,<2",
-    "pyarrow>=23.0.1,<27",
+    "pyarrow>=23.0.1,<28",
     "pyproj>=3.7.2,<4",
     "rasterio>=1.4.3,<2",
     "requests>=2.32.5,<3",
@@ -96,7 +96,7 @@ dependencies = [
 
 [project.optional-dependencies]
 calibration = ["cma>=4.4.4,<5", "cmaes>=0.12.0,<1"]
-mesh = ["gmsh>=4.15.2,<5"]
+mesh = ["gmsh>=4.15.2,<6"]
 metrics = ["psutil"]
 mf6api = [
     "modflowapi>=0.2",
@@ -108,12 +108,12 @@ viz = [
 ]
 # pystac checks a STAC item of the annex view, so it serves only a checkout.
 fair = ["pystac>=1.10,<2"]
-sftp = ["paramiko>=3.4,<5"]
+sftp = ["paramiko>=3.4,<6"]
 # Every functional extra. The test, docs, ide and dev extras are for contributors.
 all = ["hydromodpy[calibration,mesh,mf6api,viz,fair,metrics,sftp]"]
 test = [
     # pytest 9.2 failed the CI when it came out, on 2026-11-05.
-    "pytest<9.2",
+    "pytest<9.3",
     "pytest-xdist",
     "pytest-timeout",
     "pytest-cov",
@@ -132,7 +132,7 @@ docs = [
     "sphinx>=9.0,<9.1",
     "myst-parser>=5.1,<6",
     "sphinx-autobuild",
-    "pydata-sphinx-theme==0.23.0",
+    "pydata-sphinx-theme==0.25.0",
     "sphinx-design>=0.7",
     "sphinx-copybutton",
     "sphinxcontrib-bibtex",
@@ -153,7 +153,7 @@ ide = [
 ]
 dev = [
     # The same version as the pre-commit hook and main-ci.yml.
-    "ruff==0.17.6",
+    "ruff==0.17.8",
     "pre-commit>=4.0",
     "mypy>=1.13",
     "types-requests",
