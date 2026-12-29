@@ -254,6 +254,11 @@ def _change_of_sign(space: Space, swept: list[Trial]) -> tuple[tuple[Trial, Tria
 
 METHODS = {
     "bisection": Method(
-        bisection, BisectionOptions, trials=trials_needed, one_parameter=True, signed=True
+        bisection,
+        BisectionOptions,
+        trials=trials_needed,
+        one_parameter=True,
+        signed=True,
+        walks=False,
     )
 }

@@ -206,12 +206,16 @@ key	calibration.phases.parameters
 key	calibration.phases.period	
 key	calibration.phases.regime	
 key	calibration.phases.set	
+key	calibration.phases.starts	
 key	calibration.phases.targets	
 key	calibration.report	
+key	calibration.report.apart_share	
 key	calibration.report.at_bound_share	
+key	calibration.report.good_cost_share	
 key	calibration.report.kept_draws	
 key	calibration.report.recharge_tolerance	
 key	calibration.seed	
+key	calibration.starts	
 key	calibration.stopping	
 key	calibration.stopping.failures_in_a_row	
 key	calibration.stopping.open_budget	

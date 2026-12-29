@@ -60,6 +60,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - Every destination of `deliver_to` is checked before the first step of a run, a calibration or a campaign, and by `hmp check`: the host is allowed, the password is known, the server answers and enters the folder. A folder that is not on the server is refused, where it was made after the solve.
 - `hmp export <run> --deliver` sends again the exports that did not arrive or changed since. `published.jsonl` also holds the deliveries that failed.
 - `[sites.hubeau]` writes the sites table from the discharge gauges of a rectangle when its file is not there yet, with bounds on the years and on the area. `hydromodpy.sites.from_hubeau` gives the same table in Python.
+- `[calibration] starts`, or `starts` in a phase, plays the search again from other starts. The report has a row per start and warns when two of them end as good as each other at other values.
+- The report of a calibration gives the values of every trial that cost at most `[calibration.report] good_cost_share` more than the best one, without a new solve.
 - `hmp note <run> "..."` and `hydromodpy.runs.note` write a note on a finished run. `hmp status`, `hmp show` and the report give it.
 - `hmp status` and `hmp query` read several projects at once, with a column `project`. So do `hydromodpy.runs.find` and `hydromodpy.runs.query`.
 

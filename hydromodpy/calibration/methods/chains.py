@@ -435,4 +435,4 @@ def da_mh_gp(
     return Answer(nearest, sample=sample, settled=settled, says=says)
 
 
-METHODS = {"da_mh_gp": Method(da_mh_gp, DaMhGpOptions)}
+METHODS = {"da_mh_gp": Method(da_mh_gp, DaMhGpOptions, walks=False)}

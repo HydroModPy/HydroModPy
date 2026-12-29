@@ -203,6 +203,9 @@ class Method:
         True when the method takes one parameter only.
     signed : bool, optional
         True when it reads the sign of the misfit.
+    walks : bool, optional
+        True when it goes from a start or a first draw towards one minimum, so another start may end
+        elsewhere. False for a plan of points, a bisection and a chain.
     """
 
     propose: Callable[[Space, Any, np.random.Generator, int], Proposals]
@@ -211,6 +214,7 @@ class Method:
     streams: bool = False
     one_parameter: bool = False
     signed: bool = False  # it reads the sign of the misfit
+    walks: bool = True  # another start may end elsewhere
 
 
 def best_of(trials: list[Trial]) -> Trial | None:

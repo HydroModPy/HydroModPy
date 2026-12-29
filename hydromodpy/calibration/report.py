@@ -178,6 +178,68 @@ def _failures(failed: Mapping[Any, str | None]) -> list[str]:
     return [f"Trial {number} failed: {why}." for why, number in first.items()]
 
 
+def _starts(phase: Mapping[str, Any]) -> list[str]:
+    """Where each start of a phase ended, as a table, when it played several.
+
+    Parameters
+    ----------
+    phase : Mapping[str, Any]
+        Phase of the session document. Set in `calibration.report._phase`.
+
+    Returns
+    -------
+    list[str]
+        Lines of Markdown, empty for one start.
+    """
+    rows = phase.get("starts")
+    if not rows:
+        return []
+    names = list(rows[0]["from"])
+    lines = [
+        "",
+        f"The search was played from {len(rows)} starts.",
+        "",
+        f"| start | {' | '.join(f'{n} from' for n in names)} | {' | '.join(names)} | cost | trials |",
+        "|---" * (2 * len(names) + 3) + "|",
+    ]
+    for k, row in enumerate(rows, 1):
+        first = [_number(row["from"][n]) for n in names]
+        if row["values"] is None:
+            ended = [*([""] * len(names)), f"no answer, {row['error']}", ""]
+        else:
+            stopped = "" if row["settled"] else ", did NOT converge"
+            ended = [_number(row["values"][n]) for n in names]
+            ended += [_number(row["cost"]), f"{row['trials'][0]} to {row['trials'][1]}{stopped}"]
+        lines.append(f"| {k} | {' | '.join([*first, *ended])} |")
+    return [*lines, ""]
+
+
+def _good(phase: Mapping[str, Any]) -> list[str]:
+    """The values of the trials that are as good as the best one, in one sentence.
+
+    Parameters
+    ----------
+    phase : Mapping[str, Any]
+        Phase of the session document. Set in `calibration.report._phase`.
+
+    Returns
+    -------
+    list[str]
+        One sentence, none when the best trial is alone.
+    """
+    good = phase.get("good")
+    if not good:
+        return []
+    ranges = ", ".join(
+        f"{name} from {_number(low)} to {_number(high)}"
+        for name, (low, high) in good["ranges"].items()
+    )
+    return [
+        f"{good['trials']} trials cost at most {100 * good['share']:g} % more than the best one, "
+        f"with {ranges}. The search did not try every value, so values outside may be as good"
+    ]
+
+
 def _phase(phase: Mapping[str, Any]) -> list[str]:
     """Write the section of one phase, or of one of its sites.
 
@@ -212,6 +274,7 @@ def _phase(phase: Mapping[str, Any]) -> list[str]:
     lines += _failures(phase["failed"])
     if phase["says"]:
         lines.append(f"{phase['says'][0].upper()}{phase['says'][1:]}.")
+    lines += _starts(phase)
     if best["at_bounds"]:
         lines.append(
             f"{', '.join(best['at_bounds'])} ended on a bound: the best value may be outside."
@@ -220,5 +283,5 @@ def _phase(phase: Mapping[str, Any]) -> list[str]:
         lines += ["", *_parts(best["parts"])]
     if phase.get("laws"):
         lines += ["", *(f"- {law}" for law in phase["laws"])]
-    said = (phase.get("uncertainty") or {}).get("sentences") or []
+    said = [*((phase.get("uncertainty") or {}).get("sentences") or []), *_good(phase)]
     return [*lines, *([""] if said else []), *(f"- {text}" for text in said)]

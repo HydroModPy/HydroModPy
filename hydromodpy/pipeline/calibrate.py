@@ -42,10 +42,11 @@ from hydromodpy.calibration.options import (
     ReportNumbers,
     method_of,
 )
-from hydromodpy.calibration.parameters import Parameter
+from hydromodpy.calibration.parameters import Parameter, Space
 from hydromodpy.calibration.report import report_of
 from hydromodpy.calibration.search import Search
 from hydromodpy.calibration.sharing import Shared, is_shared, shared
+from hydromodpy.calibration.starts import far_apart
 from hydromodpy.calibration.targets import MEAN_RECHARGE, check_the_exits
 from hydromodpy.calibration.workers import Workers
 from hydromodpy.call import Call, Clock, StopRequested, profile_table, stop_flag_of
@@ -58,7 +59,7 @@ from hydromodpy.io import atomic_write_text, sha256_file, sha256_value
 from hydromodpy.pipeline.figures import draw_asked, draw_run, write_report
 from hydromodpy.pipeline.prepare import prepare_inputs, prepare_model
 from hydromodpy.pipeline.run import parents_named, record_solved
-from hydromodpy.pipeline.search import Group, Stage, search_group
+from hydromodpy.pipeline.search import Group, Stage, search_group, starts_of
 from hydromodpy.pipeline.trial import (
     Brief,
     bounds_in_si,
@@ -231,6 +232,9 @@ def _check_every_phase(
     """
     _check_the_check_periods(options, steps)
     for phase in steps:
+        name, _ = method_of(phase.method or options.method)
+        if name is not None:  # else it is chosen once the targets are read
+            starts_of(options, phase, name)
         targets = {name: options.targets[name] for name in phase.targets}
         documents = {site: phase_document(case.project, phase, {}) for site, case in cases.items()}
         keys = {name: _key_of(options, name) for name in phase.parameters}
@@ -663,6 +667,7 @@ class _Play:
                 *(f"the run {name} could not be made: {why}" for name, why in lost.items()),
                 *double_uses(self.options, self.journal.document["sources"]),
                 *self.doubts,
+                *two_answers(rows, self.options.report),
                 *moved_recharge(
                     lines_of(self.journal.path), self.options.report.recharge_tolerance
                 ),
@@ -1062,6 +1067,7 @@ def plan(
                     stopping=options.stopping,
                     **chosen,
                 )
+                starts = starts_of(options, phase, seeking.name)
                 row |= {
                     "parameters": {n: [p.low, p.high] for n, p in space.parameters.items()},
                     "targets": {
@@ -1069,7 +1075,8 @@ def plan(
                         for target in briefs[0].sizes
                     },
                     "method": seeking.name,
-                    "max_trials": seeking.max_trials,
+                    "starts": starts,
+                    "max_trials": starts * seeking.max_trials,
                     "cells": sum(brief.cells for brief in briefs),
                 }
     return rows
@@ -1287,6 +1294,37 @@ def far_streams(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, 
                         "can tell: the value may hold for a network that is not the real one"
                     )
     return list(out.values())
+
+
+def two_answers(rows: Iterable[Mapping[str, Any]], numbers: ReportNumbers) -> list[str]:
+    """A sentence for each search whose starts ended as good as each other at other values.
+
+    Parameters
+    ----------
+    rows : Iterable[Mapping[str, Any]]
+        Rows of the phases played. Set in `pipeline.calibrate._Play.phases`.
+    numbers : ReportNumbers
+        What counts as good and as another answer, from `[calibration.report]`.
+
+    Returns
+    -------
+    list[str]
+        One sentence per phase, or per site of a phase searched site by site.
+    """
+    out = []
+    for phase in rows:
+        for site, row in (phase.get("sites") or {None: phase}).items():
+            if not row.get("starts"):
+                continue
+            space = Space({name: Parameter(**one) for name, one in row["parameters"].items()})
+            if far_apart(space, row["starts"], numbers.good_cost_share, numbers.apart_share):
+                where = phase["name"] if site is None else f"{phase['name']} at {site}"
+                out.append(
+                    f"two starts of {where} ended as good as each other at other values: the "
+                    "measurements do not choose between them, so give both, or add a target that "
+                    "tells them apart"
+                )
+    return out
 
 
 def lost_dates(rows: Iterable[Mapping[str, Any]], lines: Iterable[Mapping[str, Any]]) -> list[str]:

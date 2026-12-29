@@ -41,6 +41,15 @@ the report says that the data do not separate them and keeps both widths, so rea
 wide interval and a narrow one both assume that the structure of the model is right. A narrow one can
 also come from data that only look precise.
 
+The report also gives the values of every trial that cost at most 10 % more than the best one
+({toml}`calibration.report.good_cost_share`). It solves nothing more, since these trials were
+played anyway. The range holds only values the search tried, so values outside it may be as good.
+A search that went straight to its answer gives a short range, and that is no proof. When the best
+cost is close to zero, 10 % of it is almost nothing, and the range says little.
+
+A search from several starts ({toml}`calibration.starts`) shows whether there is a second answer.
+No width around the first one can show it.
+
 To see how much an assumed value matters, give its plausible range in
 {toml}`calibration.fixed_range`. Two more solves then say how far the fitted values would move.
 

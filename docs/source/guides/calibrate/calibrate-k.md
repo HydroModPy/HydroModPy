@@ -74,6 +74,29 @@ or change the mode for one command with `--set run.mode=simulation`.
 {toml}`calibration.parallel` says how many trials are played at once. A session that stopped goes on with the same command. `hmp stop <session>` asks it to stop
 at its next trial.
 
+## Play the search from several starts
+
+A method such as `scipy_nelder_mead`, `cma_es` or `scipy_de` goes down the cost and stops in the
+minimum it falls into. There may be another one. {toml}`calibration.starts` plays the whole search
+again from other places:
+
+```toml
+[calibration]
+method = "scipy_nelder_mead"
+max_trials = 40
+starts = 5
+```
+
+This makes 200 trials at most, and `hmp check project.toml --inputs` gives that total. The first
+start is the one of the project, and the others are spread over the bounds. The best one is the
+answer. The report has one row per start, and it warns when two starts ended by their own rule at
+a cost as low and at different values. The measurements then do not choose between the two, so
+give both, or add a target that tells them apart.
+
+A grid, a `lhs`, a `bisection` or a chain has no start, so a calibration with such a method refuses
+the key. With phases, {toml}`calibration.starts` holds for the phases that have a start, and the
+others play once. A phase may have its own {toml}`starts|calibration.phases.starts`.
+
 ## Read the result
 
 `sessions/nancon_calibration/` holds the session: `session.json` for a program, `trials.jsonl`

@@ -333,10 +333,15 @@ METHODS = {
         trials=lambda space, options: math.prod(
             _grid_shape(space, options) or [options.auto_points] * space.size
         ),
+        walks=False,
     ),
-    "random_search": Method(random_search),
-    "lhs": Method(lhs, LhsOptions),
+    "random_search": Method(random_search, walks=False),
+    "lhs": Method(lhs, LhsOptions, walks=False),
     "lhs_zoom": Method(
-        lhs_zoom, ZoomOptions, trials=lambda space, options: sum(options.levels), one_parameter=True
+        lhs_zoom,
+        ZoomOptions,
+        trials=lambda space, options: sum(options.levels),
+        one_parameter=True,
+        walks=False,
     ),
 }

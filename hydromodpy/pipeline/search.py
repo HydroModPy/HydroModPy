@@ -27,14 +27,17 @@ import numpy as np
 
 from hydromodpy.calibration.journal import Journal, Mark, case_line, line_of, mark_of
 from hydromodpy.calibration.method import Score, Trial, what_failed
+from hydromodpy.calibration.methods import method_named
 from hydromodpy.calibration.options import (
     CalibrationOptions,
     PhaseOptions,
     ReportNumbers,
     method_of,
 )
+from hydromodpy.calibration.parameters import Space
 from hydromodpy.calibration.search import Result, Search, drive
 from hydromodpy.calibration.sharing import Shared
+from hydromodpy.calibration.starts import endings, good_ranges, renumbered, spread, together
 from hydromodpy.calibration.uncertainty import Misfit, Signed, linearised, steps
 from hydromodpy.calibration.workers import Workers
 from hydromodpy.call import Call, Clock
@@ -147,7 +150,9 @@ class Stage:
     on_trial: Callable[[dict], None] | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def each_of(self, items: list, function: Callable[[Any], Any]) -> list:
+    def each_of(
+        self, items: list, function: Callable[[Any], Any], at_once: int | None = None
+    ) -> list:
         """The function on every item, side by side in threads: the processes do the work.
 
         The first error ends the others too, and is raised once nothing runs any more: a site that
@@ -159,6 +164,8 @@ class Stage:
             Items the function is applied to.
         function : Callable[[Any], Any]
             Function of one item, run in a thread when there are several items.
+        at_once : int | None, optional
+            Most threads, None for `parallel` of [calibration].
 
         Returns
         -------
@@ -167,7 +174,7 @@ class Stage:
         """
         if len(items) == 1:
             return [function(items[0])]
-        threads = ThreadPoolExecutor(self.options.parallel)
+        threads = ThreadPoolExecutor(at_once or self.options.parallel)
         # the context goes with it: what a thread says goes to the step that is open here
         futures = [threads.submit(copy_context().run, function, item) for item in items]
         try:
@@ -216,6 +223,41 @@ class Stage:
         return played.score
 
 
+def starts_of(options: CalibrationOptions, phase: PhaseOptions, method: str) -> int:
+    """The number of starts of a phase, one when its method has no start.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Options of the calibration.
+    phase : PhaseOptions
+        Phase to play.
+    method : str
+        Name of the method of the phase.
+
+    Returns
+    -------
+    int
+        Number of searches to play.
+
+    Raises
+    ------
+    CalibrationError
+        When `starts` is asked for this method alone, which ends at the same place each time.
+    """
+    asked = phase.starts or options.starts
+    if asked == 1 or method_named(method)[1].walks:
+        return asked
+    if phase.starts or not options.phases:
+        raise CalibrationError(
+            f"starts = {asked} plays the search again from elsewhere, and {method} has no "
+            "start: take starts out, or use a method that walks down the cost such as "
+            "scipy_nelder_mead or cma_es",
+            code="E602",
+        )
+    return 1
+
+
 def search_group(
     stage: Stage, group: Group, at_once: int, keep: str | int, last: bool
 ) -> tuple[Result, dict]:
@@ -253,17 +295,37 @@ def search_group(
     space = group.shared.space
     signed = all(brief.signed for brief in group.briefs.values())
     asked = phase.max_trials or stage.options.max_trials
-    seeking = Search(
-        space,
-        name,
-        max_trials=asked,
-        seed=stage.options.seed,
-        parallel=at_once,
-        known=trials.known,
-        signed=signed,
-        stopping=stage.options.stopping,
-        **options,
-    )
+
+    def seeking_in(space: Space, seed: int, at_once: int) -> Search:
+        """One search of the phase.
+
+        Parameters
+        ----------
+        space : Space
+            Parameters of the search, with its start.
+        seed : int
+            Seed of its draws.
+        at_once : int
+            Number of its trials played at once.
+
+        Returns
+        -------
+        Search
+            Search ready to be played.
+        """
+        return Search(
+            space,
+            name,
+            max_trials=asked,
+            seed=seed,
+            parallel=at_once,
+            known=trials.known,
+            signed=signed,
+            stopping=stage.options.stopping,
+            **options,
+        )
+
+    seeking = seeking_in(space, stage.options.seed, at_once)
     if seeking.method.signed and not signed:
         raise CalibrationError(
             f"{seeking.name} follows a misfit that has a sign, which the targets of "
@@ -271,7 +333,21 @@ def search_group(
             "method",
             code="E602",
         )
-    lowest = math.inf
+    starts = starts_of(stage.options, phase, seeking.name)
+    if starts < stage.options.starts and phase.starts is None:
+        note(f"phase {phase.name} plays its search once, {seeking.name} has no start")
+    budget, spaces = seeking.max_trials, spread(space, starts, stage.options.seed)
+    side_by_side = min(starts, at_once)
+    if starts > 1:
+        # each search numbers its trials after the ones the searches before it may play
+        searches = {
+            k * budget: seeking_in(one, stage.options.seed + k, at_once // side_by_side)
+            for k, one in enumerate(spaces)
+        }
+    else:
+        searches = {0: seeking}
+    lowest, played, telling = math.inf, 0, threading.Lock()
+    lost: dict[int, str] = {}  # the searches without an answer, and why
 
     def ended(trial: Trial) -> None:
         """Record an ended trial, count it and note a new lowest cost.
@@ -279,19 +355,54 @@ def search_group(
         Parameters
         ----------
         trial : Trial
-            Trial that ended.
+            Trial that ended, with its number in the phase.
         """
-        nonlocal lowest
+        nonlocal lowest, played
         trials.ended(trial)
-        count(trial.number, seeking.max_trials, f"{trial.number} of {seeking.max_trials} trials")
-        if not trial.failed and trial.cost < lowest:
-            lowest = trial.cost
-            values = ", ".join(f"{name} {value:.3g}" for name, value in trial.values.items())
-            note(f"trial {trial.number}, cost {lowest:.4g}, {values}")
+        with telling:
+            played += 1
+            count(played, starts * budget, f"{played} of {starts * budget} trials")
+            if not trial.failed and trial.cost < lowest:
+                lowest = trial.cost
+                values = ", ".join(f"{name} {value:.3g}" for name, value in trial.values.items())
+                note(f"trial {trial.number}, cost {lowest:.4g}, {values}")
+
+    def search_from(before: int) -> Result | None:
+        """Play one of the searches to its end.
+
+        Parameters
+        ----------
+        before : int
+            Most trials of the searches before it, which its numbers follow.
+
+        Returns
+        -------
+        Result | None
+            Its result, None when none of its trials gave a score and there are other starts.
+        """
+        try:
+            return drive(
+                searches[before],
+                lambda trial: trials.play(renumbered(trial, before)),
+                stage.call,
+                lambda trial: ended(renumbered(trial, before)),
+                stage.workers.give_up,
+            )
+        except CalibrationError as error:
+            if starts == 1 or not searches[before].done:
+                raise
+            lost[before] = error.message
+            return None
 
     where = "" if group.site is None else f"{group.site} "
     with doing(stage.call, f"{where}search"):
-        result = drive(seeking, trials.play, stage.call, ended, stage.workers.give_up)
+        ends = stage.each_of(list(searches), search_from, side_by_side)
+        found = {before: one for before, one in zip(searches, ends, strict=True) if one}
+        if not found:
+            raise CalibrationError(
+                f"none of the {starts} starts gave a score: {lost[0]}", code="E600"
+            )
+        result = together(space, found, stage.options.seed)
     with doing(stage.call, f"{where}runs"):
         runs, unrecorded = trials.record(result, last)
         note(", ".join(runs.values()) or "none kept")
@@ -307,7 +418,7 @@ def search_group(
         "options": seeking.options.model_dump(mode="json"),
         "seed": result.seed,
         "parallel": at_once,
-        "max_trials": result.max_trials,
+        "max_trials": starts * budget,
         "trials": len(result.trials),
         "failed": {t.number: t.error for t in result.trials if t.failed},
         "parameters": {
@@ -324,6 +435,8 @@ def search_group(
             "runs": runs,
         },
         "unrecorded": unrecorded,
+        "starts": endings(spaces, found, lost, budget) if starts > 1 else None,
+        "good": good_ranges(result, stage.options.report.good_cost_share),
         "laws": group.shared.laws(result.values),
         "uncertainty": sure,
         "sample": sample_of(result, stage.options.report.kept_draws),

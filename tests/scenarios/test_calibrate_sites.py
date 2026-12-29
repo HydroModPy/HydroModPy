@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from hydromodpy.api.verbs import report
 from hydromodpy.call import Call
 from hydromodpy.campaign.calibrate import calibrate, site_projects
 from hydromodpy.config.load import load
@@ -174,6 +175,32 @@ def test_a_straight_line_in_a_column(folder):
             + share * __import__("math").log10(high)
         )
         assert session.site_values[site]["K"] == pytest.approx(expected, rel=1e-9)
+
+
+@pytest.mark.parametrize("mode", ["independent", "shared", "classes"])
+def test_several_starts_on_several_sites(folder, mode):
+    param, _, table = MODES[mode]
+    file = folder / f"starts_{mode}.toml"
+    text = CAL.format(name=f"starts_{mode}", param=param, budget=40, table=table)
+    method = '"scipy_nelder_mead"\nstarts=2\nparallel=4'
+    text = text.replace('{ name = "grid", points = 2 }', method)
+    file.write_text(STEADY + text)
+    session = calibrate(load(file))
+    phase = session.document["phases"][0]
+    searches = phase.get("sites") or {None: phase}
+    assert len(searches) == (4 if mode == "independent" else 1)
+    page = (session.path / "report.md").read_text()
+    assert page.count("played from 2 starts") == len(searches)
+    for row in searches.values():
+        assert [one["trials"][0] for one in row["starts"]] == [1, 41]
+        assert row["best"]["cost"] == min(one["cost"] for one in row["starts"])
+    if mode == "independent":  # one K for one head, so both starts of a site end at one K
+        for row in searches.values():
+            first, second = row["starts"]
+            assert first["values"]["K"] == pytest.approx(second["values"]["K"], rel=0.01)
+            assert row["best"]["cost"] < 1e-3  # m, the stored head it is fitted on is rounded
+    drawn = Path(report(str(session.path))["report"]).read_text()
+    assert "could not" not in drawn
 
 
 def test_one_site_that_fails_makes_the_trial_fail_with_its_name(folder):

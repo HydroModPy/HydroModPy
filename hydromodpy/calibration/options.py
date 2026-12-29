@@ -44,6 +44,21 @@ class ReportNumbers(Numbers):
         description="Relative change of the mean recharge between two trials under which they "
         "count as the same one. Past it, the report warns that K goes with the recharge.",
     )
+    good_cost_share: float = expert(
+        0.1,
+        ge=0,
+        unit="-",
+        description="A trial is as good as the best one when its cost is above it by this share "
+        "at most. The report gives the values of these trials, and the starts that ended so.",
+    )
+    apart_share: float = expert(
+        0.1,
+        gt=0,
+        lt=1,
+        unit="-",
+        description="Two starts found two answers when a parameter differs by more than this "
+        "share of its bounds, on the scale of the search.",
+    )
     kept_draws: int = dev(
         1000,
         ge=1,
@@ -161,6 +176,12 @@ class PhaseOptions(Options):
         unset="max_trials of [calibration]",
         examples=[40],
     )
+    starts: PositiveInt | None = expert(
+        None,
+        description="Number of times this phase plays its search, each from another start.",
+        unset="starts of [calibration]",
+        examples=[5],
+    )
     bounds: dict[str, tuple[float | str, float | str]] = expert(
         default_factory=dict,
         description="Narrower bounds of some parameters for this phase only.",
@@ -244,6 +265,14 @@ class CalibrationOptions(Options):
         "auto",
         description="Largest number of trials. auto: what the method needs, else "
         "[calibration.stopping] open_budget.",
+    )
+    starts: PositiveInt = expert(
+        1,
+        description="Number of times the search is played, each from another start and with "
+        "`max_trials` of its own. The best one is the answer, and the report says when another "
+        "ended as good at other values. A phase whose method has no start plays once.",
+        words="multistart restarts second local minimum equifinality",
+        examples=[5],
     )
     seed: int = expert(0, ge=0, description="The same seed gives the same trials.")
     parallel: int = expert(

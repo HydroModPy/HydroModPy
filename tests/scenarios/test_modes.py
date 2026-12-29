@@ -18,8 +18,8 @@ from hydromodpy.api import verbs
 from hydromodpy.api.job import job, progress
 from hydromodpy.call import Call
 from hydromodpy.cli.main import main
-from hydromodpy.config.load import load
-from hydromodpy.errors import ConfigError, UsageError
+from hydromodpy.config.load import load, read_assignments
+from hydromodpy.errors import CalibrationError, ConfigError, UsageError
 from tests.small_project import TEXT, small, small_file, write_record
 
 SEARCH = """
@@ -289,3 +289,41 @@ def test_a_check_of_every_mode_solves_nothing(both):
         assert (said["mode"], said["valid"]) == (mode, True)
         assert said.get("not_played") == (None if mode == "calibration" else "[calibration]")
     assert not (both.parent / "runs").exists() and not (both.parent / "sessions").exists()
+
+
+# -- a search from several starts ---------------------------------------------------------------
+
+WALK = [
+    *_mode("calibration"),
+    'calibration.method="scipy_nelder_mead"',
+    "calibration.max_trials=8",
+    "calibration.starts=3",
+]
+
+
+def test_a_calibration_from_several_starts(both):
+    said = verbs.check(str(both), set=WALK, inputs=True)
+    (phase,) = said["phases"]
+    assert (phase["starts"], phase["max_trials"]) == (3, 24)
+    session = hmp.run(load(both, set=read_assignments([*WALK, "calibration.parallel=4"])))
+    (phase,) = session.document["phases"]
+    rows, trials = phase["starts"], session.trials()
+    assert len(rows) == 3 and trials["trial"].is_unique
+    assert [row["trials"][0] for row in rows] == [1, 9, 17]
+    assert phase["best"]["cost"] == min(row["cost"] for row in rows) == trials["cost"].min()
+    # the best trial is found by its number, as `promote` and the series do
+    best = trials.set_index("trial").loc[phase["best"]["trial"]]
+    assert best["K"] == session.values["K"]
+    assert session.series(trial=17).size > 0
+    page = (session.path / "report.md").read_text()
+    assert "played from 3 starts" in page and "trials cost at most 10 % more" in page
+    # one trial at a time asks the same trials
+    alone = hmp.calibrate(load(both, set=read_assignments(WALK)), force=True).trials()
+    pd.testing.assert_frame_equal(alone[["trial", "K", "cost"]], trials[["trial", "K", "cost"]])
+
+
+def test_a_method_without_a_start_refuses_several(both):
+    with pytest.raises(CalibrationError, match="E602.*grid has no start"):
+        verbs.run(str(both), set=[*_mode("calibration"), "calibration.starts=3"])
+    with pytest.raises(CalibrationError, match="E602"):  # and by a check that reads no input
+        verbs.check(str(both), set=[*_mode("calibration"), "calibration.starts=3"])
