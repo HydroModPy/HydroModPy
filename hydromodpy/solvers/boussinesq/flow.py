@@ -35,7 +35,7 @@ from hydromodpy.events import count, warn
 from hydromodpy.grid import geometry
 from hydromodpy.grid import locate as locate_point
 from hydromodpy.model import Model
-from hydromodpy.model.boundaries import Drain, FixedHead, merge_fixed_heads
+from hydromodpy.model.boundaries import Drain, FixedHead, merge_fixed_heads, traits_read
 from hydromodpy.model.column import centre_column
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.initial import HeadRule, SteadyStart, start_heads, steady_forcing
@@ -65,14 +65,9 @@ from hydromodpy.units import Length
 
 KIND = "flow"
 REQUIRES = ()
-SUPPORTS = frozenset(
+BOUNDARY_TYPES = (FixedHead, Drain)
+SUPPORTS = traits_read(BOUNDARY_TYPES) | frozenset(
     {
-        "west",
-        "east",
-        "north",
-        "south",
-        "ocean",
-        "drain",
         "drain_bed_thickness",
         "head_rule",
         "start_level",
@@ -82,7 +77,6 @@ SUPPORTS = frozenset(
         "properties",
     }
 )
-BOUNDARY_TYPES = (FixedHead, Drain)
 MESHES = frozenset({"triangle"})
 COLUMN = centre_column
 MUTABLE = frozenset()

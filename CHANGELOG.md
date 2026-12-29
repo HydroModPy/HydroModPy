@@ -20,6 +20,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- `[model.boundaries.<place>] conductance` makes the head the one of a far water body: each cell exchanges `conductance * (head - head of the cell)` with it, the GHB package of MODFLOW 6, stored as `budget_general_head`. MODFLOW-NWT and Boussinesq refuse it when the project is read.
 - A calibration parameter needs no `key` when it is named like a quantity of the project, anywhere in it: `[calibration.parameters.capacity]` fits `model.soil.capacity`. A name the project has twice, such as the `bed_leakance` of two lakes, is refused with the keys to write. `hmp explain calibration.parameters --project <file>` lists the quantities of a project with their value, `hmp check` says the key of each parameter, and `hmp explain RU` finds a key by its other names.
 - `hmp check` says the method each phase uses when none is written, `bisection` or `scipy_nelder_mead`. It showed `None`.
 - `locations` of a file source gives the place of one or several stations in the project, so a series needs no location file. A station `F4` reads `F4.csv`, or the name in its `file`, which is also a column a location file may have.
@@ -111,6 +112,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `tolerance_flux` and `tolerance_head` of the Boussinesq solver no longer take an empty value. Their default is 1e-9, the value used before.
 - `Bounds.timeout_s` also holds for the data sources that named their own wait.
 - What a data source downloads goes in `downloads/<variable>/` of the project, or of `[data] folder`, instead of `data/<variable>/`, so it is told apart from the files of the user in `inputs/`. The OCS GE archives go there too, in `downloads/ocsge/`, and `hmp init --example` puts the files it copies in `inputs/`. Rename the `data/` folder of a project to keep its downloads, then run `hmp lock` again if it has a lockfile.
+- A boundary class says itself which of its fields vary in time (`per_period`), so a new kind of boundary takes two files of the package. A class that does not say it is refused before the solve. A script that adds one writes `per_period: ClassVar = ()` in it when nothing varies.
 - A run made before is solved again when its project is played again, because the new keys enter the key of a solution.
 - In the mesh report of a run, `frac_gt_30` and `share_gt_30` are now `share_skewed`, `share_gt_1_5` is `share_uneven`, `n_cells_gt_0_25` is `n_cells_off_middle` and `n_triangles_lt_20` is `n_sharp_triangles`. In `reports.soil_budget.ru_closing`, the names that held 5 % or 10 mm are `rain_minus_bias_mm`, `rain_plus_bias_mm`, `gauge_minus_bias_mm`, `gauge_plus_bias_mm` and `evaporation_shift_mm`.
 - In a script, `theme.COLOURS` and the size constants of the figures are replaced by `theme.Style()`, and the options of MODFLOW 6 are in `hydromodpy.solvers.modflow6.options`.

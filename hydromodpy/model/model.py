@@ -222,7 +222,7 @@ class Model:
     catchment_runoff: np.ndarray | None = None  # (nper,) m3/s, the same, whatever routes it
     # the start and the features
     initial: object = None  # one of the start states of `model/initial.py`
-    boundaries: tuple = ()  # FixedHead rows then Drain
+    boundaries: tuple = ()  # FixedHead and GeneralHead rows, then Drain
     wells: tuple[Well, ...] = ()
     barriers: tuple[Barrier, ...] = ()  # lake cutoff walls then flow barriers
     lakes: tuple[Lake, ...] = ()

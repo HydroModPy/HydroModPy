@@ -34,7 +34,7 @@ from hydromodpy.budget import RELEASE_TERMS
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import CalibrationError
 from hydromodpy.model import Model
-from hydromodpy.model.boundaries import Drain, DrainOptions
+from hydromodpy.model.boundaries import Drain, DrainOptions, FixedHead
 from hydromodpy.model.dated import Series
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.model.properties import CONDUCTIVITY_IDS
@@ -685,7 +685,7 @@ def _boundary_cells(name: str, boundary: str, model: Model) -> np.ndarray:
     CalibrationError
         When the model has no such boundary.
     """
-    rows = [row for row in model.boundaries if hasattr(row, "head")]
+    rows = [row for row in model.boundaries if isinstance(row, FixedHead)]
     mask = np.zeros(np.asarray(model.column.botm).shape, dtype=bool)
     names: list[str] = []
     for row in rows:

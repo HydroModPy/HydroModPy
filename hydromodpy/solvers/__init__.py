@@ -70,6 +70,7 @@ from hydromodpy.events import doing, note
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.model import Model, changed
 from hydromodpy.model.initial import CyclicStart, HeadRule, PriorState, SteadyStart
+from hydromodpy.model.periods import varying
 from hydromodpy.model.properties import require_positive_storage
 from hydromodpy.registry import with_plugins
 from hydromodpy.store import TABLES
@@ -530,7 +531,8 @@ def check_content(model: Model, solver: ModuleType) -> None:
     Raises
     ------
     SolverError
-        When the Model holds a part or a boundary the solver does not read (E407).
+        When the Model holds a part or a boundary the solver does not read (E407), or a boundary
+        that does not say what varies in time (E405).
     """
     dropped = [
         name for name, uses in CONTENT_TRAITS.items() if name not in solver.SUPPORTS and uses(model)
@@ -543,6 +545,8 @@ def check_content(model: Model, solver: ModuleType) -> None:
             "the model, or run a solver that lists it in SUPPORTS or BOUNDARY_TYPES",
             code="E407",
         )
+    for boundary in model.boundaries:
+        varying(boundary)  # refused here, not only on the day a run is cut in windows
 
 
 def check_uptake(model: Model, solver: ModuleType) -> None:

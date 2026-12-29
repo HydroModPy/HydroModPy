@@ -58,7 +58,7 @@ from hydromodpy.grid import Grid, geometry
 from hydromodpy.mesh.quality import edge_nonorthogonality
 from hydromodpy.model import Model
 from hydromodpy.model import column as columns
-from hydromodpy.model.boundaries import Drain, FixedHead, merge_fixed_heads
+from hydromodpy.model.boundaries import Drain, FixedHead, GeneralHead, merge_fixed_heads
 from hydromodpy.model.initial import (
     PriorState,
     SolvedState,
@@ -862,7 +862,7 @@ def recharged_layer(idomain: np.ndarray) -> np.ndarray | None:
     return np.maximum(columns.top_active_layer(idomain), 0)
 
 
-# --- fixed heads and drains (CHD, DRN) --------------------------------------------------------
+# --- fixed heads, general heads and drains (CHD, GHB, DRN) ------------------------------------
 
 
 def write_fixed_heads(gwf, model: Model, rows: list[FixedHead]) -> None:
@@ -890,6 +890,35 @@ def write_fixed_heads(gwf, model: Model, rows: list[FixedHead]) -> None:
             for kper in changing_periods(merged.head)
         },
     )
+
+
+def write_general_heads(gwf, model: Model, rows: list[GeneralHead]) -> None:
+    """GHB: inflow = conductance * (head of the water body - head of the cell), m3/s.
+
+    Parameters
+    ----------
+    gwf : flopy.mf6.ModflowGwf
+        Flow model that receives the package.
+    model : Model
+        Model of the run.
+    rows : list[GeneralHead]
+        General heads of the Model.
+    """
+    import flopy
+
+    where = [(int(k), int(c)) for row in rows for k, c in zip(row.layers, row.cells, strict=True)]
+    if not where:
+        return
+    head = np.concatenate([row.head for row in rows], axis=1)
+    conductance = np.concatenate([row.conductance for row in rows]).tolist()
+    data = {
+        kper: [
+            [*cell, h, c]
+            for cell, h, c in zip(where, head[kper].tolist(), conductance, strict=True)
+        ]
+        for kper in changing_periods(head)
+    }
+    flopy.mf6.ModflowGwfghb(gwf, pname="GHB", stress_period_data=data)
 
 
 def write_drains(gwf, model: Model, rows: list[Drain], depth: float | None = None) -> None:
@@ -961,7 +990,11 @@ def drain_period_data(model: Model, rows: list[Drain], depth: float | None) -> d
 DRAIN_DEPTH_COLUMN = {"auxiliary": ["drain_depth"], "auxdepthname": "drain_depth"}
 """The name DRN gives to the column of its rows that holds `drain_depth`."""
 
-BOUNDARY_PACKAGES = {FixedHead: write_fixed_heads, Drain: write_drains}
+BOUNDARY_PACKAGES = {
+    FixedHead: write_fixed_heads,
+    GeneralHead: write_general_heads,
+    Drain: write_drains,
+}
 """Class of a boundary of the Model -> the function `(gwf, model, rows)` that writes its package."""
 
 # --- wells and walls (WEL, HFB) ---------------------------------------------------------------

@@ -6,6 +6,7 @@ of MODFLOW 6: Q = C (h - elev) while h > elev, C = K A / b when no conductance i
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from hydromodpy.model.boundaries import (
     BoundaryOptions,
     DrainOptions,
     FixedHead,
+    GeneralHead,
     active_layer_cells,
     build_boundaries,
     check_heads_above_bottom,
@@ -397,6 +399,24 @@ def test_build_boundaries_sides_named_cells_and_drain():
     assert west.head.tolist() == [[8.0] * 4]
     assert drain.cells.tolist() == [0, 2, 3, 5]  # the named cells 1 and 4 are not drained
     assert drain.elevation.tolist() == [10.0, 12.0, 13.0, 15.0]
+
+
+def test_a_conductance_makes_a_general_head_shared_by_the_layers():
+    grid = with_sides(quads(), rivers=(1, 4))
+    thin = column()
+    thin = dataclasses.replace(thin, botm=np.vstack([TOP - 2.0, TOP - 10.0]))
+    bcs = {
+        "west": bc(value=15.0, conductance="1e-3 m2/s"),
+        "channel": bc(value=15.0, cells="stream", conductance=2e-3),
+    }
+    channel, west, drain = build_boundaries(bcs, grid, TOP, k(), DrainOptions(), column=thin)
+    assert isinstance(west, GeneralHead) and isinstance(channel, GeneralHead)
+    np.testing.assert_allclose(west.conductance, [2e-4, 2e-4, 8e-4, 8e-4])  # 2 m then 8 m
+    # cell 4 has one active layer, which takes the whole conductance
+    assert channel.cells.tolist() == [1, 1, 4]
+    np.testing.assert_allclose(channel.conductance, [4e-4, 1.6e-3, 2e-3])
+    assert channel.head.tolist() == [[15.0] * 3]
+    assert drain.cells.tolist() == [0, 1, 2, 3, 4, 5]  # no cell is held, so all are drained
 
 
 def test_build_boundaries_ocean_and_dem_mask():

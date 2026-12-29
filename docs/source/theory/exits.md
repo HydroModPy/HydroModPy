@@ -34,6 +34,7 @@ package-flow cell
 | Evapotranspiration from the water table | linear in depth | EVTA | EVT | {toml}`model.evapotranspiration`, a soil, or a negative recharge | {doc}`exits/drains-and-et` |
 | Sea | fixed head | CHD | CHD | `[model.boundaries.ocean]` | {doc}`exits/head-boundaries` |
 | River head, side heads | fixed head | CHD | CHD | {toml}`model.boundaries` | {doc}`exits/head-boundaries` |
+| Water body further away | head dependent, both ways | GHB | none | {toml}`conductance|model.boundaries.<name>.conductance` | {doc}`exits/head-boundaries` |
 | Lake or reservoir | storage, head dependent bed and banks | LAK | none | {toml}`model.lakes` | {doc}`exits/lakes` |
 | Stream network | routed flow, head dependent streambed | SFR | none | {toml}`model.streams` | {doc}`exits/streams-and-mover` |
 | Transfer between exits | a rule on a provider flow | MVR | none | a mover key of an exit | {doc}`exits/streams-and-mover` |
@@ -87,7 +88,8 @@ package budgets of SFR and LAK close the rest.
 
 ## Assumptions common to every exit
 
-- A drain acts on the top layer. A fixed head acts on every layer of its column.
+- A drain acts on the top layer. A fixed or a general head acts on every layer of its
+  column.
   A reach and a lake exchange with the cells that hold them.
 - The recharge, the rain and the ETP are constant over a stress period.
 - Water routed by the mover reaches its receiver in the same period.

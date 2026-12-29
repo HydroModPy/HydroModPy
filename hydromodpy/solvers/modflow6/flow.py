@@ -18,6 +18,7 @@ from contextlib import closing
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
+from hydromodpy.model.boundaries import traits_read
 from hydromodpy.model.column import layered_column
 from hydromodpy.model.descent import catchment_cells
 from hydromodpy.platform import bin_dir, binary_name
@@ -36,12 +37,6 @@ KIND = "flow"
 REQUIRES = ()
 SUPPORTS = frozenset(
     {
-        "west",
-        "east",
-        "north",
-        "south",
-        "ocean",
-        "drain",
         "lake",
         "sfr",
         "skip_depressions",
@@ -65,7 +60,7 @@ SUPPORTS = frozenset(
         "layers",
         "pass_through",
     }
-)
+) | traits_read(BOUNDARY_PACKAGES)
 MESHES = frozenset({"regular", "triangle", "voronoi"})
 COLUMN = layered_column
 MODEL_NAME = "model"
@@ -79,12 +74,11 @@ WRITES = (
     "connection_cells",
     "budget_recharge",
     "budget_evapotranspiration",
-    "budget_drain",
     "budget_drain_to_mover",
     "budget_well",
     "budget_lake",
     "budget_stream",
-    "budget_constant_head",
+    *(kind.budget for kind in BOUNDARY_PACKAGES),
     "constant_head_stream",
     "budget_storage_elastic",
     "budget_storage_yield",

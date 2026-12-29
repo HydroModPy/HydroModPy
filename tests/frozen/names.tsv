@@ -1541,6 +1541,7 @@ key	model.boundaries
 key	model.boundaries.<name>.by_month	
 key	model.boundaries.<name>.by_season	
 key	model.boundaries.<name>.cells	
+key	model.boundaries.<name>.conductance	
 key	model.boundaries.<name>.date_column	
 key	model.boundaries.<name>.date_format	
 key	model.boundaries.<name>.level	

@@ -2,7 +2,9 @@
 
 A Model holds each forcing as an array whose first axis is the stress period: recharge, evaporation,
 wells, fixed heads, lakes, streams, and the drains when their conductance moves. `over_periods`
-applies one operation to all of them, so the list of what varies is written once. Two callers:
+applies one operation to all of them, so the list of what varies is written once. What it does not
+know is refused: a field of the Model in neither list, a boundary that does not say what varies in it.
+Two callers:
 `initial.steady_forcing` takes the mean over the run, and `window_of` keeps the periods of one window.
 
 A long run may be cut in windows, each one started from the end of the one before. The Model is built
@@ -19,8 +21,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from hydromodpy.errors import ConfigError
-from hydromodpy.model.boundaries import Drain, FixedHead
+from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.model.boundaries import Drain
 from hydromodpy.time import TimeAxis, parse_step
 
 if TYPE_CHECKING:
@@ -29,11 +31,56 @@ if TYPE_CHECKING:
 Rows = Callable[[np.ndarray], np.ndarray]
 """An operation on the first axis of an array, (nper, ...) to (any, ...)."""
 
+STILL = frozenset(
+    "grid column ground K K33 K22 angles Sy Ss K_over_Kv thickness params "
+    "recharge_native initial barriers lake_bed transfers descent".split()
+)
+"""The fields of the Model that hold no value per stress period. `over_periods` changes the others."""
+
+
+def varying(boundary: object) -> tuple[str, ...]:
+    """The fields of a boundary whose first axis is the stress period, as its class declares them.
+
+    Parameters
+    ----------
+    boundary : object
+        Boundary of the Model. From `Model.boundaries`.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Names of the fields, empty when nothing varies.
+
+    Raises
+    ------
+    SolverError
+        When the class does not say it, or leaves a table of rows out (E405).
+    """
+    kind = type(boundary)
+    names = getattr(kind, "per_period", None)
+    if names is None:
+        raise SolverError(
+            f"the boundary {kind.__name__} does not say what varies in time: write "
+            'per_period: ClassVar = ("head",) in the class, with the fields that hold one row per '
+            "period, or () when none does",
+            code="E405",
+        )
+    tables = [
+        f.name for f in dataclasses.fields(boundary) if np.ndim(getattr(boundary, f.name)) > 1
+    ]
+    if missed := sorted(set(tables) - set(names)):
+        raise SolverError(
+            f"the boundary {kind.__name__} holds a table in {', '.join(missed)} that its "
+            "per_period leaves out: add it there, or give one value per cell",
+            code="E405",
+        )
+    return tuple(names)
+
 
 def over_periods(
     model: Model, time: TimeAxis, rates: Rows, heads: Rows, drain: Callable[[Drain], Drain]
 ) -> Model:
-    """The Model on another time axis: `rates` changes each flux, `heads` each fixed head.
+    """The Model on another time axis: `rates` changes each flux, `heads` each boundary.
 
     Parameters
     ----------
@@ -45,7 +92,7 @@ def over_periods(
     rates : Rows
         Operation on the first axis of each flux array, (nper, ...) to (any, ...).
     heads : Rows
-        Operation on the first axis of each fixed head.
+        Operation on the first axis of what varies in each boundary but the drains.
     drain : Callable[[Drain], Drain]
         Operation that returns each `Drain` boundary on the new periods.
 
@@ -53,6 +100,11 @@ def over_periods(
     -------
     Model
         Copy of the Model on the new time axis.
+
+    Raises
+    ------
+    SolverError
+        When a field of the Model or a boundary is not known here (E405).
     """
 
     def maybe(values: np.ndarray | None) -> np.ndarray | None:
@@ -74,11 +126,9 @@ def over_periods(
     if evaporation is not None:
         evaporation = dataclasses.replace(evaporation, rate=rates(evaporation.rate))
     boundaries = tuple(
-        dataclasses.replace(b, head=heads(b.head))
-        if isinstance(b, FixedHead)
-        else drain(b)
+        drain(b)
         if isinstance(b, Drain)
-        else b
+        else dataclasses.replace(b, **{name: heads(getattr(b, name)) for name in varying(b)})
         for b in model.boundaries
     )
     lakes = tuple(
@@ -94,8 +144,7 @@ def over_periods(
         dataclasses.replace(net, **{name: maybe(getattr(net, name)) for name in moving})
         for net in model.rivers
     )
-    return dataclasses.replace(
-        model,
+    changes = dict(
         time=time,
         recharge=maybe(model.recharge),
         recharge_deficit=maybe(model.recharge_deficit),
@@ -108,6 +157,13 @@ def over_periods(
         lakes=lakes,
         rivers=rivers,
     )
+    if unknown := {f.name for f in dataclasses.fields(model)} - STILL - changes.keys():
+        raise SolverError(
+            f"the field {', '.join(sorted(unknown))} of the Model is not known here: change it in "
+            "over_periods when it varies in time, or add it to STILL (model/periods.py)",
+            code="E405",
+        )
+    return dataclasses.replace(model, **changes)
 
 
 def windows(time: TimeAxis, length: str) -> list[slice]:

@@ -16,7 +16,14 @@ import pytest
 from pydantic import ValidationError
 
 from hydromodpy.errors import ConfigError, SolverError
-from hydromodpy.model.boundaries import BoundaryOptions, DrainOptions, build_boundaries
+from hydromodpy.model.boundaries import (
+    BoundaryOptions,
+    DrainOptions,
+    FixedHead,
+    GeneralHead,
+    build_boundaries,
+    check_heads_above_bottom,
+)
 from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.wells import WellOptions, well_cell, well_rates
 from hydromodpy.time import axis
@@ -98,6 +105,34 @@ OPTIONS = [
     ),
     pytest.param(
         lambda: drain(band_depth=-1.0), ValidationError, None, "band_depth", id="negative_band"
+    ),
+    pytest.param(
+        lambda: places(ocean={"value": 0.0, "conductance": 1e-4}),
+        ValidationError,
+        None,
+        "remove conductance",
+        id="ocean_conductance",
+    ),
+    pytest.param(
+        lambda: places(stream={"value": 0.0, "cells": "stream", "conductance": 1e-4}),
+        ValidationError,
+        None,
+        "write [model.streams]",
+        id="stream_conductance",
+    ),
+    pytest.param(
+        lambda: places(west={"value": 0.0, "conductance": 0.0}),
+        ValidationError,
+        None,
+        "conductance",
+        id="no_conductance",
+    ),
+    pytest.param(
+        lambda: places(west={"value": 0.0, "conductance": "1e-4 m/s"}),
+        ValidationError,
+        None,
+        "conductance",
+        id="conductance_unit",
     ),
     # wells
     pytest.param(
@@ -246,11 +281,16 @@ def test_a_direct_refusal(build, error, code, word):
     assert word in str(raised.value)
 
 
-def test_heads_below_the_bottom_refusal():
-    from hydromodpy.model.boundaries import FixedHead, check_heads_above_bottom
-
-    heads = (FixedHead("west", "west", np.array([0]), np.array([0]), np.array([[1.0]])),)
+@pytest.mark.parametrize(
+    "head",
+    [
+        FixedHead("west", "west", np.array([0]), np.array([0]), np.array([[1.0]])),
+        GeneralHead("west", np.array([0]), np.array([0]), np.array([[1.0]]), np.array([1e-4])),
+    ],
+)
+def test_heads_below_the_bottom_refusal(head):
+    heads = (head,)
     with pytest.raises(SolverError) as raised:
         check_heads_above_bottom(with_sides(quads()), column(), heads)
     assert raised.value.code == "E405"
-    assert "bottom" in str(raised.value)
+    assert "model.boundaries.west" in str(raised.value) and "bottom" in str(raised.value)

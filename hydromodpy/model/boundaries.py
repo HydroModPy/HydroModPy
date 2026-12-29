@@ -1,8 +1,9 @@
-"""Fixed heads of `[model.boundaries]` and surface drainage of `[model] drain`.
+"""Heads of `[model.boundaries]` and surface drainage of `[model] drain`.
 
-A fixed head holds the head `h` (m) on its cells. A drain takes `Q = C (h - elev)` (m3/s)
-out of the aquifer while `h > elev`, with a conductance `C` in m2/s. Without a written
-conductance, `C = K A / b`: cell conductivity `K` (m/s), cell area `A` (m2) and bed
+A fixed head holds the head `h` (m) on its cells. A general head exchanges `Q = C (h_far - h)`
+(m3/s) with a water body of head `h_far` through a conductance `C` (m2/s). A drain takes
+`Q = C (h - elev)` (m3/s) out of the aquifer while `h > elev`, with a conductance `C` in m2/s.
+Without a written conductance, `C = K A / b`: cell conductivity `K` (m/s), cell area `A` (m2) and bed
 thickness `b` (m). With a discharge band of depth `d`, the drain sits at `top - d / 2` and
 `C` is scaled by `b / d` (a conductance read from K then becomes `K A / d`). The sea holds
 every active cell whose ground stands at or under the highest level of its series.
@@ -10,13 +11,18 @@ every active cell whose ground stands at or under the highest level of its serie
 A cell claimed by several fixed heads is written once, held by the most physical claimant:
 the sea, then a group of cells named by the user, then a side of the box, which is only
 where the model stops. Of two sides that meet at a corner, the later of `SIDE_ORDER` wins.
+
+Each class of boundary says three things the rest of the library reads: `per_period`, its fields
+whose first axis is the stress period, `traits`, the names of `TRAITS` it answers for, and `budget`,
+the field of its flux. A new class needs nothing else outside this file but its writer in a solver.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import numpy as np
 from pydantic import BeforeValidator, model_validator
@@ -58,6 +64,10 @@ class FixedHead:
         Boundary name of each row, set by `model.boundaries.merge_fixed_heads`, None before.
     """
 
+    per_period: ClassVar = ("head",)
+    traits: ClassVar = ("west", "east", "north", "south", "ocean")
+    budget: ClassVar = "budget_constant_head"
+
     name: str
     where: str
     layers: np.ndarray  # int64 (n,)
@@ -86,11 +96,60 @@ class Drain:
         constant.
     """
 
+    per_period: ClassVar = ("conductance",)
+    traits: ClassVar = ("drain",)
+    budget: ClassVar = "budget_drain"
+
     layers: np.ndarray  # int64 (n,)
     cells: np.ndarray  # int64 (n,)
     elevation: np.ndarray  # m, (n,)
     conductance: np.ndarray  # m2/s, (n,) or (k, n)
     periods: np.ndarray | None = None  # int64 (k,), None = constant
+
+
+@dataclass(frozen=True)
+class GeneralHead:
+    """An exchange with a far water body of known head, through a conductance.
+
+    Parameters
+    ----------
+    name : str
+        Name of the boundary.
+    layers : np.ndarray
+        Layer of each row, (n,).
+    cells : np.ndarray
+        Cell id of each row, (n,).
+    head : np.ndarray
+        Head of the water body for each period and row, (nper, n), in m.
+    conductance : np.ndarray
+        Conductance of each row, (n,), in m2/s.
+    """
+
+    per_period: ClassVar = ("head",)
+    traits: ClassVar = ("general_head",)
+    budget: ClassVar = "budget_general_head"
+
+    name: str
+    layers: np.ndarray  # int64 (n,)
+    cells: np.ndarray  # int64 (n,)
+    head: np.ndarray  # m, (nper, n)
+    conductance: np.ndarray  # m2/s, (n,)
+
+
+def traits_read(kinds: Iterable[type]) -> frozenset[str]:
+    """The names of `TRAITS` a solver reads through its boundary classes.
+
+    Parameters
+    ----------
+    kinds : Iterable[type]
+        Boundary classes the solver reads, its `BOUNDARY_TYPES`.
+
+    Returns
+    -------
+    frozenset[str]
+        Their traits, for the `SUPPORTS` of the solver.
+    """
+    return frozenset(trait for kind in kinds for trait in kind.traits)
 
 
 # -- cell resolution, merging and drain assembly -----------------------------------------
@@ -382,8 +441,10 @@ def _cell_name(grid: Grid, layer: int, cell: int) -> str:
     return f"layer {layer} cell {cell}"
 
 
-def check_heads_above_bottom(grid: Grid, column: Column, heads: tuple[FixedHead, ...]) -> None:
-    """Refuse a merged fixed head below the bottom of its active cell.
+def check_heads_above_bottom(
+    grid: Grid, column: Column, heads: tuple[FixedHead | GeneralHead, ...]
+) -> None:
+    """Refuse a head below the bottom of its active cell, once the fixed heads are merged.
 
     Parameters
     ----------
@@ -391,8 +452,8 @@ def check_heads_above_bottom(grid: Grid, column: Column, heads: tuple[FixedHead,
         Mesh of the model. From `Given.grid`.
     column : Column
         Column of the model. Set in `model.boundaries.build_boundaries`.
-    heads : tuple[FixedHead, ...]
-        Fixed heads before the merge. Set in `model.boundaries.build_boundaries`.
+    heads : tuple[FixedHead | GeneralHead, ...]
+        Fixed heads before the merge, and general heads. Set in `model.boundaries.build_boundaries`.
 
     Raises
     ------
@@ -401,25 +462,27 @@ def check_heads_above_bottom(grid: Grid, column: Column, heads: tuple[FixedHead,
     """
     if not heads:
         return
-    merged = merge_fixed_heads(heads, int(np.asarray(heads[0].head).shape[0]))
-    if merged is None:
-        return
+    fixed = tuple(b for b in heads if isinstance(b, FixedHead))
+    merged = merge_fixed_heads(fixed, int(np.asarray(heads[0].head).shape[0]))
+    rows = [] if merged is None else [(merged, merged.boundary)]
+    rows += [(b, [b.name] * b.cells.size) for b in heads if isinstance(b, GeneralHead)]
     idomain = np.asarray(column.idomain)
     botm = np.asarray(column.botm, dtype=float)
-    for i in range(merged.layers.size):
-        lay, cell = int(merged.layers[i]), int(merged.cells[i])
-        if idomain[lay, cell] <= 0:
-            continue
-        bottom = float(botm[lay, cell])
-        for kper in range(merged.head.shape[0]):
-            value = float(merged.head[kper, i])
-            if value < bottom:
-                raise SolverError(
-                    f"model.boundaries.{merged.boundary[i]}: head {value:.2f} m is below bottom "
-                    f"{bottom:.2f} m of {_cell_name(grid, lay, cell)} in period {kper + 1}; "
-                    "raise the head or remove the boundary",
-                    code="E405",
-                )
+    for row, names in rows:
+        for i in range(row.layers.size):
+            lay, cell = int(row.layers[i]), int(row.cells[i])
+            if idomain[lay, cell] <= 0:
+                continue
+            bottom = float(botm[lay, cell])
+            for kper in range(row.head.shape[0]):
+                value = float(row.head[kper, i])
+                if value < bottom:
+                    raise SolverError(
+                        f"model.boundaries.{names[i]}: head {value:.2f} m is below bottom "
+                        f"{bottom:.2f} m of {_cell_name(grid, lay, cell)} in period {kper + 1}; "
+                        "raise the head or remove the boundary",
+                        code="E405",
+                    )
 
 
 def _active_tops(column: Column) -> np.ndarray:
@@ -572,6 +635,39 @@ def _fixed_head(
     return FixedHead(name=name, where=where, layers=layers, cells=rows, head=head, static=static)
 
 
+def _general_head(
+    name: str, column: Column, cells: np.ndarray, series: np.ndarray, conductance: float
+) -> GeneralHead:
+    """Build one general head on the active layers of its cells.
+
+    Parameters
+    ----------
+    name : str
+        Name of the boundary.
+    column : Column
+        Column of the model. Set in `model.boundaries.build_boundaries`.
+    cells : np.ndarray
+        Cell ids of the boundary. Set in `model.boundaries.build_boundaries`.
+    series : np.ndarray
+        Head of the water body in each period, in m. Set in `model.boundaries.build_boundaries`.
+    conductance : float
+        Conductance of one cell in m2/s, shared by its active layers in proportion to their
+        thickness. From `BoundaryOptions.conductance`.
+
+    Returns
+    -------
+    GeneralHead
+        General head with the same series on every row.
+    """
+    layers, rows = active_layer_cells(column.idomain, cells)
+    botm = np.asarray(column.botm, dtype=float)
+    thick = np.vstack([np.asarray(column.top, dtype=float)[None, :], botm[:-1]]) - botm
+    share = thick[layers, rows]
+    share = share / np.bincount(rows, weights=share, minlength=botm.shape[1])[rows]
+    head = np.repeat(np.asarray(series, dtype=float)[:, None], layers.size, axis=1)
+    return GeneralHead(name, layers, rows, head, float(conductance) * share)
+
+
 def build_boundaries(
     bc: dict[str, BoundaryOptions],
     grid: Grid,
@@ -587,12 +683,12 @@ def build_boundaries(
     drop_mask: np.ndarray | None = None,
     sink: np.ndarray | None = None,
 ) -> tuple:
-    """The fixed heads of `[model.boundaries]`, then the drain rows of `[model] drain`.
+    """The heads of `[model.boundaries]`, then the drain rows of `[model] drain`.
 
     `ground` (m) sets the cells under the sea, `column` is the final column, `dem_mask` the
     closed cells, `drop_mask` the cells whose drain row goes (lakes, reaches) and `sink` the
-    closed depressions. The cells of a named group take no drain, like the sea. Without a
-    `drain`, only the fixed heads are built.
+    closed depressions. The cells of a named group held at a head take no drain, like the sea.
+    Without a `drain`, only the heads are built.
 
     Parameters
     ----------
@@ -627,7 +723,7 @@ def build_boundaries(
     Returns
     -------
     tuple
-        Fixed heads, followed by the drain when it is given.
+        Fixed and general heads, followed by the drain when it is given.
     """
     n = grid.n_cells
     ground = np.asarray(ground, dtype=float)
@@ -663,7 +759,7 @@ def build_boundaries(
         boundary = bc[name]
         cells = support_cells(grid, name, boundary)
         cells = cells[~dem_mask[cells]]
-        if name not in SIDE_ORDER:
+        if name not in SIDE_ORDER and boundary.conductance is None:
             held[cells] = True
         series = head_series(
             boundary,
@@ -672,6 +768,9 @@ def build_boundaries(
             coverage_policy=coverage_policy,
             label=f"model.boundaries.{name}",
         )
+        if boundary.conductance is not None:
+            out.append(_general_head(name, column, cells, series, boundary.conductance))
+            continue
         where = name if name in SIDE_ORDER else "top"
         out.append(
             _fixed_head(
@@ -688,7 +787,7 @@ def build_boundaries(
         dropped = drop_mask | held
         out.append(drain_rows(grid, column, k, series, drain, dem_mask, ocean, dropped, sink))
     if check:
-        check_heads_above_bottom(grid, column, tuple(b for b in out if isinstance(b, FixedHead)))
+        check_heads_above_bottom(grid, column, tuple(b for b in out if not isinstance(b, Drain)))
     return tuple(out)
 
 
@@ -747,8 +846,17 @@ def written_numbers(series: Series, kind: str) -> np.ndarray:
     return np.asarray(numbers, dtype=float)
 
 
+Conductance = Annotated[
+    float, BeforeValidator(lambda v: read_si(v, "diffusivity"), json_schema_input_type=float | str)
+]
+
+
 class BoundaryOptions(Series):
-    """[model.boundaries.<place>] a fixed head in m on a side, on the sea or on named cells."""
+    """[model.boundaries.<place>] a head in m on a side, on the sea or on named cells.
+
+    The cells are held at this head, or exchange with a water body of this head when `conductance`
+    is written.
+    """
 
     choices = (
         {
@@ -776,6 +884,19 @@ class BoundaryOptions(Series):
         examples=["west"],
         description="Side of the model, or group of cells of the mesh, that holds this head.",
     )
+    conductance: Conductance | None = user(
+        None,
+        gt=0.0,
+        unit="m2/s",
+        unset="the cells are held at the head",
+        examples=["1e-4 m2/s"],
+        description="Makes the head the one of a far water body: each cell takes conductance * "
+        "(head - head of the cell) from it, or gives it when it is lower. It is the conductance of "
+        "one cell, shared by its layers by thickness, so smaller cells need a smaller one. Read by "
+        "MODFLOW 6 only.",
+        words="GHB general head boundary",
+        fit="log",
+    )
 
     @model_validator(mode="after")
     def _is_written_once(self) -> BoundaryOptions:
@@ -791,6 +912,14 @@ def check_boundaries(boundaries: dict[str, BoundaryOptions]) -> dict[str, Bounda
     for name, bc in boundaries.items():
         if name == "ocean" and bc.cells is not None:
             raise ValueError("boundaries.ocean is the cells under the sea level: remove cells")
+        if name == "ocean" and bc.conductance is not None:
+            raise ValueError("boundaries.ocean is held at the sea level: remove conductance")
+        if name == "stream" and bc.conductance is not None:
+            # the discharge counts the flux of its fixed heads, and would miss this exchange
+            raise ValueError(
+                "boundaries.stream is a river held at its head: write [model.streams] for a river "
+                "with a bed, or give the boundary another name"
+            )
         if name != "ocean" and bc.level is not None:
             raise ValueError(f"boundaries.{name}: level is for ocean, write a head")
         if name not in BOUNDARIES and bc.cells is None:
@@ -798,11 +927,6 @@ def check_boundaries(boundaries: dict[str, BoundaryOptions]) -> dict[str, Bounda
                 f"boundaries.{name}: write {', '.join(BOUNDARIES)}, or add cells = '<cell group>'"
             )
     return boundaries
-
-
-Conductance = Annotated[
-    float, BeforeValidator(lambda v: read_si(v, "diffusivity"), json_schema_input_type=float | str)
-]
 
 
 class DrainOptions(Options):
@@ -983,6 +1107,10 @@ TRAITS = {
     "north": ("model.boundaries", lambda bc: "north" in bc),
     "south": ("model.boundaries", lambda bc: "south" in bc),
     "ocean": ("model.boundaries", lambda bc: "ocean" in bc),
+    "general_head": (
+        "model.boundaries",
+        lambda bc: any(one.conductance is not None for one in bc.values()),
+    ),
     "drain": ("model.drain", lambda drain: drain is not None),
     "skip_depressions": ("model.drain", lambda drain: _set(drain, "skip_depressions")),
     "drain_band_depth": ("model.drain", lambda drain: _set(drain, "band_depth")),

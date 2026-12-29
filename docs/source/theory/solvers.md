@@ -121,13 +121,14 @@ when the model holds what feeds it. Each package name links its input-guide page
 | [EVTA](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-evta.html) | if the model holds an evaporation |
 | [DRN](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-drn.html) | if a drain is declared |
 | [CHD](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-chd.html) | if a fixed head is declared |
+| [GHB](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-ghb.html) | if a head with a conductance is declared |
 | [WEL](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-wel.html) | if a well exists |
 | [LAK](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-lak.html) | if a lake is declared |
 | [HFB](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-hfb.html) | if a barrier exists |
 | [SFR](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-sfr.html) | if a stream network is declared |
 | [MVR](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-mvr.html) | if a transfer exists |
 
-HydroModPy writes no UZF, GHB or RIV package. Three notes on the table.
+HydroModPy writes no UZF or RIV package. Three notes on the table.
 
 - **Storage.** STO receives $S_y$ and $S_s$ and a steady or transient flag per period. The
   flags are written only where they change.
@@ -380,7 +381,7 @@ the matrix non-symmetric. The model holds
 
 Only the recharge brings the solute in, at the concentration
 {toml}`recharge_concentration|transport.<name>.recharge_concentration` gives for
-each stress period. Fixed heads and injection wells bring water in at concentration zero.
+each stress period. Fixed heads, general heads and injection wells bring water in at concentration zero.
 
 ### MODFLOW 6 particle tracking
 
@@ -435,7 +436,7 @@ The refusals are these.
   with another engine is refused when it is read.
 - **Lakes, streams and barriers.** They need MODFLOW 6. With {toml}`solver.name` at
   `modflow_nwt`, the file is refused when it is read if it declares a stream network, a lake or
-  flow barriers. A fixed head on named cells, such as the river cells, is a boundary that the
+  flow barriers, or a head with a conductance. A fixed head on named cells, such as the river cells, is a boundary that the
   three grid solvers read.
 - **Layers and tensor.** MODFLOW-NWT has no pass-through cell: `pass_through` is refused when
   the file is read. `K22` and the angles need MODFLOW 6, and the file is refused with

@@ -209,7 +209,7 @@ def reservoir_options():
 
 
 @dataclasses.dataclass(frozen=True)
-class GeneralHead:
+class Seepage:
     """A boundary no solver of the library reads."""
 
     cells: np.ndarray
@@ -225,11 +225,11 @@ WALL = Barrier("w", np.array([1]), np.array([2]), np.array([0]), np.array([1e-9]
         ("modflow_nwt", {"K22": np.full((1, 5), 1e-5)}, "k_tensor"),
         ("modflow_nwt", {"angles": {"angle1": np.full((1, 5), 30.0)}}, "k_tensor"),
         ("modflow_nwt", {"initial": CyclicStart(CyclicSpinupStrategy(4, 0.01))}, "cyclic_start"),
-        ("modflow_nwt", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
+        ("modflow_nwt", {"boundaries": (Seepage(np.array([1])),)}, "Seepage"),
         ("boussinesq", {"rivers": ("a network",)}, "sfr"),
         ("boussinesq", {"lakes": ("a lake",)}, "lake"),
-        ("boussinesq", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
-        ("modflow6", {"boundaries": (GeneralHead(np.array([1])),)}, "GeneralHead"),
+        ("boussinesq", {"boundaries": (Seepage(np.array([1])),)}, "Seepage"),
+        ("modflow6", {"boundaries": (Seepage(np.array([1])),)}, "Seepage"),
     ],
 )
 def test_a_model_part_the_solver_would_drop_is_refused(name, changes, said, scratch):

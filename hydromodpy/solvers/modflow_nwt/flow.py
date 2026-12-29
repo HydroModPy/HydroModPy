@@ -36,7 +36,7 @@ from hydromodpy.budget import budget_rows, outflow_per_cell, percent_error, wate
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, SolverError
 from hydromodpy.model import Model
-from hydromodpy.model.boundaries import Drain, FixedHead, by_precedence
+from hydromodpy.model.boundaries import Drain, FixedHead, by_precedence, traits_read
 from hydromodpy.model.column import layered_column
 from hydromodpy.model.column import top_active_layer as column_top_active_layer
 from hydromodpy.model.descent import catchment_cells
@@ -58,14 +58,14 @@ from hydromodpy.time import ends_epoch_s, lengths
 
 KIND = "flow"
 REQUIRES = ()
-SUPPORTS = frozenset(
-    "west east north south ocean drain skip_depressions "
+BOUNDARY_TYPES = (FixedHead, Drain)
+SUPPORTS = traits_read(BOUNDARY_TYPES) | frozenset(
+    "skip_depressions "
     "drain_band_depth drain_bed_thickness drain_floor drain_cells "
     "head_rule start_level steady_start recharge wells etp properties layers".split()
 )
 """The traits of [model] this solver honors; the rest are refused by `rules`."""
 
-BOUNDARY_TYPES = (FixedHead, Drain)
 MESHES = frozenset({"regular"})
 COLUMN = layered_column
 MODEL_NAME = "model"
