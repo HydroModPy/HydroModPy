@@ -30,10 +30,13 @@ GEOLOGY = {"a": "granite", "b": "granite", "c": "schist", "d": "schist"}
 LAW = {
     "independent": {"a": 1e-5, "b": 3e-5, "c": 8e-6, "d": 2e-5},
     "shared": {site: 2e-5 for site in RELIEF_M},
-    "classes": {"a": 3e-5, "b": 3e-5, "c": 8e-6, "d": 8e-6},
+    "classes": {"a": 3e-5, "b": 3e-5, "c": 2e-5, "d": 2e-5},
     "along": {site: 10.0 ** (-5.0 + 0.02 * relief) for site, relief in RELIEF_M.items()},
 }
-"""The K each site was run with, m/s, by mode."""
+"""The K each site was run with, m/s, by mode.
+
+Two values are searched at once in `classes`, so each needs a head that moves with its K. Under
+8e-6 m/s the drains hold the head of c and d at the ground, and the search ends anywhere there."""
 
 SHARING = {
     "independent": "",

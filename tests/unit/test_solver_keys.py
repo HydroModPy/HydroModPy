@@ -264,7 +264,7 @@ STEPS = {"first": "1 h", "longest": "5 h", "outer_fraction": 0.4, "river_courant
     [
         (
             seeping_model,
-            {"matrix_solver": MATRIX, "inner_rclose": 1e-7},
+            {"matrix_solver": MATRIX, "backtracking_number": 4, "inner_rclose": 1e-7},
             ".ims",
             [
                 "under_relaxation_gamma 0.3",
@@ -370,6 +370,7 @@ def test_a_river_that_stores_water_limits_the_adaptive_step(scratch):
         ({"under_relaxation": "none", "matrix_solver": {"relaxation_gamma": 0.1}}, "gamma"),
         ({"under_relaxation": "simple", "matrix_solver": {"relaxation_theta": 0.5}}, "dbd"),
         ({"complexity": "moderate", "matrix_solver": {"backtracking_reduction": 0.5}}, "number"),
+        ({"matrix_solver": {"backtracking_reduction": 0.5}}, "number"),
         ({"matrix_solver": {"closure_rule": "strict"}}, "inner_rclose"),
         (
             {

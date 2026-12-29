@@ -193,6 +193,23 @@ class SurfaceWater(Numbers):
     )
 
 
+NEWTON_DAMPING = {
+    "backtracking_number": 0,
+    "under_relaxation_theta": 0.7,
+    "under_relaxation_kappa": 0.1,
+}
+"""What HydroModPy writes in IMS over the preset COMPLEX, with Newton, for the keys left unset.
+
+A water table that reaches the drains opens many of them in one outer iteration, so the full Newton
+step makes the residual larger before the next one makes it small. The backtracking of COMPLEX (20
+tries, a residual that may grow by 5 %) then keeps 1 % of each step, and the step ends at
+`outer_maximum`. Without it, theta and kappa stop the oscillation of the cells that open and close.
+On the Nancon (6794 cells, 132 months), 26 couples of K and Sy that failed converge, and the others
+take 5 to 9 times fewer outer iterations for heads within 0.03 mm."""
+
+NEWTON_DAMPING_UNSET = "{} with Newton and the preset complex, else the value of the preset"
+
+
 class MatrixSolver(Numbers):
     """The numbers of the solver (IMS) that the preset `complexity` gives while they are unset."""
 
@@ -210,8 +227,8 @@ class MatrixSolver(Numbers):
         gt=0,
         le=1,
         unit="-",
-        unset="the value of the preset",
-        examples=[0.7],
+        unset=NEWTON_DAMPING_UNSET.format(NEWTON_DAMPING["under_relaxation_theta"]),
+        examples=[0.5],
         description="Factor that cuts the weight of a head change that changes sign "
         "(UNDER_RELAXATION_THETA). A smaller one calms an oscillation and takes more iterations.",
     )
@@ -219,8 +236,8 @@ class MatrixSolver(Numbers):
         None,
         ge=0,
         unit="-",
-        unset="the value of the preset",
-        examples=[0.1],
+        unset=NEWTON_DAMPING_UNSET.format(NEWTON_DAMPING["under_relaxation_kappa"]),
+        examples=[0.05],
         description="Amount added to that weight when the head change keeps its sign "
         "(UNDER_RELAXATION_KAPPA).",
     )
@@ -412,9 +429,10 @@ class Options(OptionsBase):
     backtracking_number: int | None = expert(
         None,
         ge=0,
-        unset="the value of the preset",
+        unset=NEWTON_DAMPING_UNSET.format(NEWTON_DAMPING["backtracking_number"]),
         examples=[10],
-        description="Times an outer iteration that made the residual larger may be shortened.",
+        description="Times an outer iteration that made the residual larger may be shortened. Where "
+        "many drains open at once it can block the solve, see `matrix_solver` for the damping.",
     )
     linear_acceleration: Literal["cg", "bicgstab"] | None = expert(
         None,
@@ -576,14 +594,14 @@ class Options(OptionsBase):
     @model_validator(mode="after")
     def _the_backtracking_is_read(self) -> Options:
         """The backtracking numbers of matrix_solver need backtracking_number above zero, or the preset
-        complex."""
+        complex without Newton."""
         numbers, tries = self.matrix_solver, self.backtracking_number
         written = (
             numbers.backtracking_tolerance,
             numbers.backtracking_reduction,
             numbers.backtracking_residual,
         )
-        on = self.complexity == "complex" if tries is None else tries > 0
+        on = self.complexity == "complex" and not self.newton if tries is None else tries > 0
         if not on and any(value is not None for value in written):
             raise ValueError("the backtracking numbers of matrix_solver need backtracking_number")
         return self

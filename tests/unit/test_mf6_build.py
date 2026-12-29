@@ -232,6 +232,25 @@ def test_the_simple_preset_is_raised_for_the_matrices_it_cannot_solve():
     assert packages.ims_complexity(mf6.Options(**simple, newton=False), xt3d=False) == "SIMPLE"
 
 
+@pytest.mark.parametrize(
+    ("options", "damped"),
+    [
+        ({}, (0, 0.7, 0.1)),
+        ({"backtracking_number": 5, "matrix_solver": {"relaxation_theta": 0.6}}, (5, 0.6, 0.1)),
+        ({"under_relaxation": "cooley"}, (0, None, None)),  # theta and kappa are numbers of dbd
+        ({"complexity": "moderate"}, (None, None, None)),
+        ({"newton": False}, (None, None, None)),
+    ],
+)
+def test_a_newton_solve_is_damped_and_never_backtracks(scratch, options, damped):
+    """The backtracking of COMPLEX kept 1 % of each step once the water table reached the drains."""
+    built(small_model(), scratch, **options)
+    text = next(scratch.rglob("*_gwf.ims")).read_text().lower().split()
+    names = ("backtracking_number", "under_relaxation_theta", "under_relaxation_kappa")
+    written = [float(text[text.index(name) + 1]) if name in text else None for name in names]
+    assert tuple(written) == damped
+
+
 def test_the_adaptive_step_starts_at_the_step_of_each_transient_period():
     rows = packages.ats_perioddata([10.0, 600.0], [1, 3], [True, False], mf6.Options())
     assert rows == [(1, 200.0, 60.0, 200.0, 1.0, 5.0)]

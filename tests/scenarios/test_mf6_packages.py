@@ -8,13 +8,16 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from hydromodpy.config.load import load
+from hydromodpy.errors import SolverError
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.pipeline.prepare import prepare, solver_of
 from hydromodpy.pipeline.run import run
 from hydromodpy.solvers import solve
 from hydromodpy.solvers.modflow6 import results as mf6_read
+from tests.small_project import small
 
 PROJECTS = Path(__file__).parent / "projects"
 
@@ -96,3 +99,24 @@ def test_the_run_folder_is_the_same_when_the_flows_are_written_period_by_period(
     for name, array in whole.items():
         assert array.shape[0] == 3
         np.testing.assert_array_equal(by_period[name], array, err_msg=name)
+
+
+FLASHY = (  # a little Sy under a wet month: the water table reaches many drains in one step
+    "model.K=1e-5",
+    "model.Sy=0.002",
+    "site.synthetic.right_to_left_amplitude=40",
+    "model.recharge.values=[0.1, 3.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0, 1.0, 2.0]",
+    "solver.outer_maximum=30",
+)
+PRESET = (  # what COMPLEX gives alone
+    "solver.backtracking_number=20",
+    "solver.matrix_solver.relaxation_theta=0.8",
+    "solver.matrix_solver.relaxation_kappa=1e-4",
+)
+
+
+def test_a_table_that_reaches_its_drains_converges_without_backtracking(scratch):
+    """26 of 96 couples of K and Sy failed on the Nancon, where 500 iterations moved 1 % each."""
+    with pytest.raises(SolverError, match="E401.*no convergence"):
+        run(small(scratch / "preset", *FLASHY, *PRESET))
+    assert run(small(scratch / "damped", *FLASHY)).status == "completed"

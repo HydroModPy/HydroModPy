@@ -72,7 +72,12 @@ from hydromodpy.solvers import (
 )
 from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.modflow6.lakes import lake_bands, write_lakes
-from hydromodpy.solvers.modflow6.options import FullGradient, Options, terms_against_xt3d
+from hydromodpy.solvers.modflow6.options import (
+    NEWTON_DAMPING,
+    FullGradient,
+    Options,
+    terms_against_xt3d,
+)
 from hydromodpy.solvers.modflow6.streams import write_streams
 from hydromodpy.time import lengths
 
@@ -177,10 +182,11 @@ def write_matrix_solver(sim, options: Options, name: str, xt3d: bool):
     """
     import flopy
 
+    complexity = ims_complexity(options, xt3d)
     return flopy.mf6.ModflowIms(
         sim,
         print_option="NONE",
-        complexity=ims_complexity(options, xt3d),
+        complexity=complexity,
         outer_dvclose=options.outer_dvclose,
         inner_dvclose=options.inner_dvclose,
         outer_maximum=options.outer_maximum,
@@ -188,7 +194,7 @@ def write_matrix_solver(sim, options: Options, name: str, xt3d: bool):
         filename=f"{name}_gwf.ims",
         pname="IMS_GWF",
         csv_outer_output_filerecord=[f"{name}_gwf.ims.outer.csv"],
-        **ims_options(options),
+        **(newton_damping(options, complexity) | ims_options(options)),
     )
 
 
@@ -214,6 +220,28 @@ def ims_complexity(options: Options, xt3d: bool) -> str:
     if xt3d:
         return "COMPLEX"
     return "MODERATE" if options.newton else "SIMPLE"
+
+
+def newton_damping(options: Options, complexity: str) -> dict:
+    """Give what replaces the preset COMPLEX in a Newton solve, see `options.NEWTON_DAMPING`.
+
+    Parameters
+    ----------
+    options : Options
+        Options of the solver, from `[solver]`.
+    complexity : str
+        Preset written, from `solvers.modflow6.packages.ims_complexity`.
+
+    Returns
+    -------
+    dict
+        Keywords of the IMS package. Theta and kappa are left out for another method than DBD, and
+        nothing is given without Newton or with another preset.
+    """
+    if not options.newton or complexity != "COMPLEX":
+        return {}
+    dbd = options.under_relaxation in (None, "dbd")
+    return {k: v for k, v in NEWTON_DAMPING.items() if dbd or k == "backtracking_number"}
 
 
 def ims_options(options: Options) -> dict:

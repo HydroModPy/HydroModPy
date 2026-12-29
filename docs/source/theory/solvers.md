@@ -103,7 +103,8 @@ the linear solve. What HydroModPy adds:
   {toml}`solver.outer_maximum`, {toml}`solver.inner_maximum` and {toml}`solver.inner_rclose`
   for MODFLOW 6, and {toml}`solver.headtol`, {toml}`solver.fluxtol`, {toml}`solver.stoptol`
   and {toml}`solver.maxiterout` for MODFLOW-NWT. Heads are in m, flows in m³/s. When a key is
-  unset, the value of the complexity preset applies.
+  unset, the value of the complexity preset applies, except the three keys of the damping
+  ({ref}`solvers-newton-ims`).
 - The run keeps the percent discrepancy of each step in the `mass_balance` table
   (`percent_error` of `hydromodpy/budget.py`, computed on the volume budget of the entire
   model and not from a package budget). A calibration rejects a trial whose worst step is above
@@ -236,7 +237,21 @@ factorises, with reverse Cuthill-McKee (`rcm`) or minimum degree (`md`)
 {cite:p}`hughes2017framework`; the default, `none`, keeps the numbering of the mesh. The
 complexity, {toml}`solver.complexity`, defaults to `complex`. A configured `simple` complexity
 is promoted to `complex` when XT3D is on, and to at least `moderate` under Newton, because
-`simple` assumes a symmetric, well-conditioned matrix. One combination is refused:
+`simple` assumes a symmetric, well-conditioned matrix.
+
+The `complex` preset of MODFLOW 6 also turns on a backtracking: when a Newton step makes the
+residual larger, only a tenth of it is kept, then a hundredth. This blocks a catchment covered with
+drains. When the water table reaches the ground, many drains open in the same outer iteration, the
+residual rises before the next iteration brings it down, and each step is cut until the solve stops
+at {toml}`solver.outer_maximum`. A small $S_y$ makes it frequent, because a wet month then lifts the
+water table by several metres. So with Newton and this preset HydroModPy writes no backtracking, and
+damps the cells that open and close with the DBD under-relaxation,
+{toml}`solver.matrix_solver.relaxation_theta` 0.7 and
+{toml}`solver.matrix_solver.relaxation_kappa` 0.1. On a catchment of 6794 cells over 132 months,
+the 26 couples of $K$ and $S_y$ that failed converge, and the others take 5 to 9 times fewer outer
+iterations, for heads within 0.03 mm. A value written in `[solver]` replaces each of these numbers.
+
+One combination is refused:
 {toml}`solver.newton` with {toml}`solver.rewet` stops the run with `[HMPY.E405]`, because
 MODFLOW 6 forbids rewetting under the Newton formulation. In the code: `hydromodpy/solvers/modflow6/packages.py`.
 

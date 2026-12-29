@@ -276,9 +276,10 @@
      "value": 7.614463184221927e-11
     },
     "budget_storage_yield": {
-     "from": "v2 74654eb1d",
+     "from": "target",
+     "note": "Newton without backtracking: a closure of 1e-8 m gives 2.2992e-4 with both settings, the v2 stopped at 2.3101e-4",
      "unit": "m3/s",
-     "value": 0.00023101292207245938
+     "value": 0.00023020536814603938
     },
     "budget_well": {
      "from": "v2 74654eb1d",
@@ -503,9 +504,10 @@
   "sfr_lake_mover": {
    "numbers": {
     "budget_drain": {
-     "from": "v2 74654eb1d",
+     "from": "target",
+     "note": "Newton without backtracking: a residual of the closure, under 1e-12 with a closure of 1e-8 m for both settings",
      "unit": "m3/s",
-     "value": -4.667632982056392e-10
+     "value": -1.9678090268371307e-09
     },
     "budget_drain_to_mover": {
      "from": "v2 74654eb1d",

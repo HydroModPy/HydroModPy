@@ -26,6 +26,7 @@ NATURES = {
     "code": "a number another program or a file format chose",
     "rounding": "the rounding of numbers with 16 digits, far under any physical size",
     "text": "how much of a message or of a list is shown",
+    "default": "the value a key takes when the file leaves it out and another key has a given value",
     "machine": "a limit of an operating system or of a process, no result depends on it",
 }
 SCIENCE = ("terrain", "mesh", "model", "solvers", "calibration", "grid.py", "scoring.py")

@@ -24,6 +24,7 @@ from hydromodpy.solvers.modflow6 import flow as mf6
 from hydromodpy.solvers.modflow6 import results as mf6_read
 from tests.unit.test_forcing import lake_model
 from tests.unit.test_mf6_build import SIDE, built, drain, small_model, time_axis
+from tests.unit.test_mf6_run import FEW_ITERATIONS
 
 DAY = 86400.0
 
@@ -167,7 +168,7 @@ def test_an_adaptive_step_that_is_cut_keeps_the_applied_values(scratch):
         return {"recharge": marker}
 
     sim = mf6.run(
-        built(model, scratch, ats=True, outer_maximum=5, every_step=True),
+        built(model, scratch, ats=True, every_step=True, **FEW_ITERATIONS),
         forcing=constant,
     )
     means = sim.native["means"]
@@ -180,7 +181,7 @@ def test_an_adaptive_step_that_is_cut_keeps_the_applied_values(scratch):
     record = forcing.read_record(sim.applied_forcing)
     np.testing.assert_allclose([row[2] for row in record], solved)  # the real dt is recorded
     again = mf6.run(
-        built(model, scratch, ats=True, outer_maximum=5, every_step=True),
+        built(model, scratch, ats=True, every_step=True, **FEW_ITERATIONS),
         forcing=forcing.replay(sim.applied_forcing),
     )
     np.testing.assert_array_equal(again.native["heads"], sim.native["heads"])
@@ -291,7 +292,7 @@ def test_a_transport_replays_the_steps_the_adaptive_step_cut(applied, transport,
     model = small_model(time=time_axis((1.0,) * 3), boundaries=(drain(range(5), 9.0, 1e-2),))
     model = dataclasses.replace(model, recharge=recharge)
     flow = mf6.run(
-        built(model, scratch, ats=True, outer_maximum=5, every_step=True),
+        built(model, scratch, ats=True, every_step=True, **FEW_ITERATIONS),
         forcing=None if applied is None else lambda step: {"recharge": applied},
     )
     assert flow.native["means"].step_ends.size > 3  # some steps were cut

@@ -90,7 +90,12 @@ def front_that_needs_small_steps(recharge=(1e-8, 1e-6, 1e-8)):
     return dataclasses.replace(model, recharge=recharge)
 
 
-FEW_ITERATIONS = {"outer_maximum": 5}
+FEW_ITERATIONS = {
+    "outer_maximum": 5,
+    "backtracking_number": 20,
+    "matrix_solver": {"relaxation_theta": 0.8, "relaxation_kappa": 1e-4},
+}
+"""The preset COMPLEX alone, whose backtracking makes the front fail: the defaults pass it."""
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

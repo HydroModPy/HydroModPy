@@ -121,6 +121,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- MODFLOW 6 converges with a small Sy under many drains. The backtracking of its `complex` preset kept 1 % of each Newton step once the water table reached the ground, so the run ended with E401 after 500 iterations. It is off with Newton, and `relaxation_theta` 0.7 and `relaxation_kappa` 0.1 damp the solve. The solve is 5 to 9 times shorter in outer iterations on the Nancon.
 - A calibration can fit a constant drain conductance or well rate by its plain key, `model.drain.conductance`. Only the form with `.value` was read.
 - A calibration no longer replaces a map, zones or a record by one value without a word. It is refused with the key that keeps the pattern, `model.K.factor` or `model.soil.capacity.mean` (E101).
 - The width of a calibrated value stays inside the bounds of its search. An end that nothing limits stops at its bound and the report says so. When nothing limits either end, the value gets no width and the report says that the data do not place it.
@@ -256,6 +257,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Numbers
 
+- A MODFLOW 6 run with Newton and the `complex` preset stops at another point inside its closure, because its iterations are damped in another way. The heads move by 0.03 mm at most on six runs of the Nancon, and the mean head by 0.1 mm on the Naizin of the tests, whose mean storage flow moves by 0.35 % and comes nearer to the value of a tight closure.
 - A calibration parameter without a `scale` takes the one of its quantity: log for a conductivity, Sy, Ss, a thickness or a leakance, as in HydroModPy 2. It was linear, so a search of these without `scale` tries other values. Write `scale = "linear"` to keep the ones of before.
 - A soil capacity map is read inside the catchment only. It was read over the whole weather cells, so the capacity of a small catchment took in the soils around it: 140 mm in place of 80 mm on a test catchment. A single capacity gives the same numbers as before.
 - The Strahler order no longer rises by one on the cell where a stream leaves the DEM. Only these cells change, 6 to 33 of them on five test DEMs. The width of an SFR reach that leaves the DEM follows its order when `width.by_order` is used, so it can change too.
