@@ -35,7 +35,7 @@ from hydromodpy.calibration.journal import (
     open_journal,
     open_session,
 )
-from hydromodpy.calibration.methods import method_named
+from hydromodpy.calibration.methods import default_method, method_named
 from hydromodpy.calibration.options import (
     CalibrationOptions,
     PhaseOptions,
@@ -47,10 +47,11 @@ from hydromodpy.calibration.report import report_of
 from hydromodpy.calibration.search import Search
 from hydromodpy.calibration.sharing import Shared, is_shared, shared
 from hydromodpy.calibration.starts import far_apart
-from hydromodpy.calibration.targets import MEAN_RECHARGE, check_the_exits
+from hydromodpy.calibration.targets import MEAN_RECHARGE, check_the_exits, is_signed
 from hydromodpy.calibration.workers import Workers
 from hydromodpy.call import Call, Clock, StopRequested, profile_table, stop_flag_of
 from hydromodpy.config.load import laid_over, project_of, read
+from hydromodpy.config.quantities import quantities_of, quantity_named
 from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.write import project_text, tables_of
 from hydromodpy.errors import ConfigError, NotFoundError, UsageError
@@ -237,7 +238,7 @@ def _check_every_phase(
             starts_of(options, phase, name)
         targets = {name: options.targets[name] for name in phase.targets}
         documents = {site: phase_document(case.project, phase, {}) for site, case in cases.items()}
-        keys = {name: _key_of(options, name) for name in phase.parameters}
+        keys = {name: options.parameters[name].key for name in phase.parameters}
         parameters = {
             site: parameters_of(site, case.project, phase, documents[site], keys)
             for site, case in cases.items()
@@ -385,7 +386,7 @@ def _draw(project: ProjectBase, session: Session, call: Call) -> None:
 
 
 def options_of(project: ProjectBase) -> CalibrationOptions:
-    """The [calibration] of a project, refused when there is none.
+    """The [calibration] of a project, with the key and the scale of each parameter.
 
     Parameters
     ----------
@@ -395,7 +396,7 @@ def options_of(project: ProjectBase) -> CalibrationOptions:
     Returns
     -------
     CalibrationOptions
-        The `[calibration]` section.
+        The `[calibration]` section, where no parameter lacks its key or its scale.
 
     Raises
     ------
@@ -406,7 +407,44 @@ def options_of(project: ProjectBase) -> CalibrationOptions:
         raise ConfigError(
             "the project has no [calibration], write its parameters and its targets", code="E102"
         )
-    return project.calibration
+    return _with_keys(project, project.calibration)
+
+
+def _with_keys(project: ProjectBase, options: CalibrationOptions) -> CalibrationOptions:
+    """Write the key and the scale of the parameters that leave them to the quantity they name.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project that holds the quantities.
+    options : CalibrationOptions
+        Calibration options. Set in `pipeline.calibrate.options_of` or
+        `pipeline.calibrate.asked_of`.
+
+    Returns
+    -------
+    CalibrationOptions
+        The same options, with a key and a scale in every parameter.
+
+    Raises
+    ------
+    ConfigError
+        When a name finds no quantity or several, or when two parameters write the same key.
+    """
+    scales = {q.key: q.scale for q in quantities_of(project)}
+    out, writers = {}, {}
+    for name, one in options.parameters.items():
+        key = one.key or quantity_named(project, name).key
+        place = key.removesuffix(".value")
+        if place in writers:
+            raise ConfigError(
+                f"the parameters {writers[place]} and {name} both write {place}, keep one",
+                code="E101",
+            )
+        writers[place] = name
+        scale = one.scale or scales.get(place, "linear")
+        out[name] = one.model_copy(update={"key": key, "scale": scale})
+    return options.model_copy(update={"parameters": out})
 
 
 def asked_of(
@@ -436,6 +474,7 @@ def asked_of(
     about = {"parameters": written.parameters, "targets": written.targets}
     read_again = CalibrationOptions.model_validate(about | dict(given))
     options = written.model_copy(update={name: getattr(read_again, name) for name in given})
+    options = _with_keys(project, options)
     return options, _steps_until(options, until or options.last_phase, given)
 
 
@@ -659,7 +698,7 @@ class _Play:
         # a run that could not be made is tried again by the next call
         lost = _unrecorded(rows)
         whole = all(status == "completed" for status in ended.values()) and not lost
-        fitted = {_key_of(self.options, name) for name in self.options.parameters}
+        fitted = set(self.keys.values())
         self.journal.write(
             status="completed" if whole else "partial",
             ended_at=now(),
@@ -713,7 +752,7 @@ class _Play:
     @property
     def keys(self) -> dict[str, str]:
         """The key of the project each parameter writes."""
-        return {name: _key_of(self.options, name) for name in self.options.parameters}
+        return {name: one.key for name, one in self.options.parameters.items()}
 
     def _phase(self, phase: PhaseOptions, last: bool) -> dict:
         """Play one phase, on all the sites together or on each one.
@@ -970,24 +1009,6 @@ def _unrecorded(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:
     return {name: why for one in each for name, why in one["unrecorded"].items()}
 
 
-def _key_of(options: CalibrationOptions, name: str) -> str:
-    """The key of the project a parameter writes.
-
-    Parameters
-    ----------
-    options : CalibrationOptions
-        Calibration options, from `[calibration]`.
-    name : str
-        Name of the parameter.
-
-    Returns
-    -------
-    str
-        Key of the project.
-    """
-    return options.parameters[name].key or f"model.{name}"
-
-
 def plan(
     project: ProjectBase,
     call: Call | None = None,
@@ -1035,10 +1056,20 @@ def plan(
         for phase in steps:
             for part in _search_parts(options, phase, cases):
                 name, chosen = method_of(phase.method or options.method)
+                keys = {one: options.parameters[one].key for one in phase.parameters}
+                documents = {site: phase_document(cases[site].project, phase, {}) for site in part}
+                parameters = {
+                    site: parameters_of(site, cases[site].project, phase, document, keys)
+                    for site, document in documents.items()
+                }
+                space = _unknowns(options, phase, parameters, cases).space
+                signed = all(is_signed(options.targets[one]) for one in phase.targets)
+                name = name or default_method(space, signed)
                 row = {
                     "phase": phase.name,
                     "site": ", ".join(part),
                     "parameters": list(phase.parameters),
+                    "keys": keys,
                     "targets": list(phase.targets),
                     "method": name,
                     "after": phase.after,
@@ -1046,24 +1077,18 @@ def plan(
                 rows.append(row)
                 if not prepare:
                     continue
-                keys = {one: _key_of(options, one) for one in phase.parameters}
-                parameters, briefs = {}, []
-                for site in part:
-                    case = cases[site]
-                    document = phase_document(case.project, phase, {})
-                    parameters[site] = parameters_of(site, case.project, phase, document, keys)
+                briefs = []
+                for site, document in documents.items():
                     place = folder / f"plan-{phase.name}.pkl"
-                    asked = options_of(case.project)
+                    asked = options_of(cases[site].project)
                     briefs.append(
                         workers.call(prepare_case, place, document, keys, asked, phase, call)
                     )
                     place.unlink()
-                space = _unknowns(options, phase, parameters, cases).space
                 seeking = Search(
                     space,
                     name,
                     max_trials=phase.max_trials or options.max_trials,
-                    signed=all(brief.signed for brief in briefs),
                     stopping=options.stopping,
                     **chosen,
                 )
@@ -1074,7 +1099,6 @@ def plan(
                         target: sum(brief.sizes[target] for brief in briefs)
                         for target in briefs[0].sizes
                     },
-                    "method": seeking.name,
                     "starts": starts,
                     "max_trials": starts * seeking.max_trials,
                     "cells": sum(brief.cells for brief in briefs),

@@ -784,3 +784,15 @@ def test_a_session_check_period_read_by_a_later_phase_lets_the_first_one_play(sc
     )
     rows = plan(loaded(scratch, text), until="soil", prepare=False)
     assert [row["phase"] for row in rows] == ["soil"]
+
+
+def test_a_check_says_the_method_chosen_when_none_is_written(scratch):
+    text = CAL_HEAD + (
+        '[calibration.targets.b]\nmetric="mean_gap"\n'
+        '[calibration.targets.level]\nobserved=[1.0]\nvariable="head"\ncell=[0,5,8]\nmetric="rmse"\n'
+        '[[calibration.phases]]\nname="soil"\nparameters=["K"]\ntargets=["b"]\n'
+        '[[calibration.phases]]\nname="flow"\nparameters=["K"]\ntargets=["level"]\n'
+        '[[calibration.phases]]\nname="both"\nparameters=["K"]\ntargets=["b"]\nmethod="grid"\n'
+    )
+    rows = plan(loaded(scratch, text), prepare=False)
+    assert [row["method"] for row in rows] == ["bisection", "scipy_nelder_mead", "grid"]

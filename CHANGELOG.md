@@ -20,6 +20,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- A calibration parameter needs no `key` when it is named like a quantity of the project, anywhere in it: `[calibration.parameters.capacity]` fits `model.soil.capacity`. A name the project has twice, such as the `bed_leakance` of two lakes, is refused with the keys to write. `hmp explain calibration.parameters --project <file>` lists the quantities of a project with their value, `hmp check` says the key of each parameter, and `hmp explain RU` finds a key by its other names.
+- `hmp check` says the method each phase uses when none is written, `bisection` or `scipy_nelder_mead`. It showed `None`.
 - `locations` of a file source gives the place of one or several stations in the project, so a series needs no location file. A station `F4` reads `F4.csv`, or the name in its `file`, which is also a column a location file may have.
 - A series is read from a Parquet file, and one table may hold several stations with `station_column`.
 - A CSV with semicolons or tabs, a decimal comma, dates such as `13/02/2016` or accents saved on Windows is read as it is. `date_format`, `decimal` and `nodata` say the rest.
@@ -70,6 +72,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- Two calibration parameters that write the same key are refused, and so is a key that names a zone, a lake or a well the project does not have (E101).
 - Every function and dataclass of the package has a NumPy docstring: what each argument is, its unit, the meaning of None and where its value comes from. The Python API page shows them.
 - `[site] terrain_engine` has one built-in value, `"numpy_d8"`, now the default. It does all the steps the Whitebox engine did, `breach` and `capped_breach` included, with the same results. `numba` is a new dependency: it compiles the terrain loops at the first run, about ten seconds, once per installation. The code comes in part from the MIT-licensed WhiteboxTools, see `NOTICE`.
 - `hmp run` shows the logo, one line per step with its time, and a bar for the periods, the trials, the catchments and the downloads. `-v` prints every line of the log and `-q` the errors only. `hmp.run(project, show=True)` draws the same from a script. The display goes to the standard error, and a pipe gets plain lines.
@@ -116,6 +119,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- A calibration can fit a constant drain conductance or well rate by its plain key, `model.drain.conductance`. Only the form with `.value` was read.
+- A calibration no longer replaces a map, zones or a record by one value without a word. It is refused with the key that keeps the pattern, `model.K.factor` or `model.soil.capacity.mean` (E101).
 - The width of a calibrated value stays inside the bounds of its search. An end that nothing limits stops at its bound and the report says so. When nothing limits either end, the value gets no width and the report says that the data do not place it.
 - A soil capacity and the durations of the soil can be calibrated, with bounds such as `["50 mm", "300 mm"]` or `["12 hours", "5 days"]`. The search took mm for metres and days for seconds, so every trial of a capacity was refused and a `transit_time` was wrong without a word.
 - The file of a station that a source downloads, such as a Hub'Eau series, is an input of the run: `[[export]] variable = "inputs"` copies it, and a series that changed makes the run solve again. The solution key of a run that reads such a station changes once.
@@ -249,6 +254,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Numbers
 
+- A calibration parameter without a `scale` takes the one of its quantity: log for a conductivity, Sy, Ss, a thickness or a leakance, as in HydroModPy 2. It was linear, so a search of these without `scale` tries other values. Write `scale = "linear"` to keep the ones of before.
 - A soil capacity map is read inside the catchment only. It was read over the whole weather cells, so the capacity of a small catchment took in the soils around it: 140 mm in place of 80 mm on a test catchment. A single capacity gives the same numbers as before.
 - The Strahler order no longer rises by one on the cell where a stream leaves the DEM. Only these cells change, 6 to 33 of them on five test DEMs. The width of an SFR reach that leaves the DEM follows its order when `width.by_order` is used, so it can change too.
 - When several cells of the snap window have the largest accumulation, the outlet goes to the nearest one. Whitebox took the first one in the order of the rows.

@@ -51,6 +51,8 @@ it runs in steps, its phases ({doc}`/guides/calibrate/write-calibration-phases`)
 |---|---|
 | `calibration.outputs`, `calibration.objective_blocks` | {toml}`calibration.targets`, one table per target with its metric |
 | `calibration.parameters.<name>.path` | {toml}`calibration.parameters.<name>.key` |
+| `hmp config targets <file>` | `hmp explain calibration.parameters --project <file>` |
+| the parameter `ru` | `capacity`, for {toml}`model.soil.capacity` |
 | `calibration.window` | {toml}`calibration.period` |
 | `calibration.validation_window` | {toml}`calibration.check_period` |
 | `calibration.protocol` | {toml}`calibration.phases` |

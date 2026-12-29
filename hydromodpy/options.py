@@ -106,7 +106,7 @@ def expert(default: Any = ..., *, unset: str = "", unit: str = "", **field: Any)
     unit : str, optional
         Unit of the key.
     **field : Any
-        Other arguments of the Pydantic `Field`, and `words`.
+        Other arguments of the Pydantic `Field`, `words` and `fit`.
 
     Returns
     -------
@@ -128,7 +128,7 @@ def dev(default: Any = ..., *, unset: str = "", unit: str = "", **field: Any) ->
     unit : str, optional
         Unit of the key.
     **field : Any
-        Other arguments of the Pydantic `Field`, and `words`.
+        Other arguments of the Pydantic `Field`, `words` and `fit`.
 
     Returns
     -------
@@ -150,7 +150,7 @@ def user(default: Any = ..., *, unset: str = "", unit: str = "", **field: Any) -
     unit : str, optional
         Unit of the key.
     **field : Any
-        Other arguments of the Pydantic `Field`, and `words`.
+        Other arguments of the Pydantic `Field`, `words` and `fit`.
 
     Returns
     -------
@@ -164,6 +164,8 @@ def _leveled(level: str, default: Any, unset: str, unit: str, field: dict[str, A
     """Make a `Field` that carries its level, unit and unset text.
 
     `words` holds other names a reader may search the key by, the one of MODFLOW for instance.
+    `fit` marks a quantity a calibration can look for, and says how the search walks between its
+    bounds: "log" for one that spans powers of ten, such as a conductivity, "linear" for the others.
 
     Parameters
     ----------
@@ -176,26 +178,27 @@ def _leveled(level: str, default: Any, unset: str, unit: str, field: dict[str, A
     unit : str
         Unit of the key.
     field : dict[str, Any]
-        Other arguments of the Pydantic `Field`, and `words`.
+        Other arguments of the Pydantic `Field`, `words` and `fit`.
 
     Returns
     -------
     Any
         The `Field`, with the non-empty words in `json_schema_extra`.
     """
-    words = {"level": level, "unset": unset, "unit": unit, "words": field.pop("words", "")}
+    words = {"level": level, "unset": unset, "unit": unit}
+    words |= {word: field.pop(word, "") for word in ("words", "fit")}
     return Field(default, json_schema_extra={k: v for k, v in words.items() if v}, **field)
 
 
 def word_of(field: FieldInfo, word: str) -> str:
-    """The `level`, the `unit` or the `unset` text a key was declared with, "" when it has none.
+    """The `level`, `unit`, `unset`, `words` or `fit` a key was declared with, "" when it has none.
 
     Parameters
     ----------
     field : FieldInfo
         Field of an options class.
     word : str
-        Word to read: "level", "unit" or "unset".
+        Word to read: "level", "unit", "unset", "words" or "fit".
 
     Returns
     -------

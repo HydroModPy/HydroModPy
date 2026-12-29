@@ -247,6 +247,7 @@ class WellOptions(Options):
         unit="m3/s",
         examples=["-50 m3/day", {"path": "pumping.csv", "unit": "m3/day"}],
         description="Discharge of the well. A negative rate pumps, a positive one injects.",
+        fit="linear",
     )
 
     @model_validator(mode="after")

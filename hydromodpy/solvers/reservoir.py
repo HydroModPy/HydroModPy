@@ -65,6 +65,7 @@ class Options(OptionsBase):
         examples=["30 days"],
         description="Time after which the discharge without recharge is divided by 2.7. A longer one "
         "holds the low flows up and flattens the floods.",
+        fit="log",
     )
     time_limit: Duration | None = expert(
         None,

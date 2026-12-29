@@ -609,7 +609,11 @@ class Thickness(Options):
         description="Name of a map of [data.maps] that gives the thickness, in m.",
     )
     scale: float = user(
-        1.0, gt=0, unit="-", description="Factor on the map, one number to calibrate."
+        1.0,
+        gt=0,
+        unit="-",
+        description="Factor on the map, one number to calibrate.",
+        fit="log",
     )
     offset: Length = user(
         0.0, unit="m", description="Thickness added to the map once it is scaled."
@@ -642,7 +646,12 @@ class Bottom(Options):
         examples=["substratum"],
         description="Name of a map of [data.maps] that gives the altitude of the bottom, in m.",
     )
-    offset: Length = user(0.0, unit="m", description="Height added to the map.")
+    offset: Length = user(
+        0.0,
+        unit="m",
+        description="Height added to the map.",
+        fit="linear",
+    )
     min_thickness: Length = expert(
         1.0,
         gt=0,
@@ -744,12 +753,14 @@ class ColumnOptions(Options):
         unset="the bottom is written, else assumed_thickness",
         examples=["30 m", {"map": "weathered_thickness"}],
         description="Thickness of the aquifer under the ground.",
+        fit="log",
     )
     bottom: Bottom | None = user(
         None,
         unset="the bottom is the ground less the thickness",
         examples=["-20 m", {"map": "substratum"}],
         description="Altitude of the bottom of the aquifer.",
+        fit="linear",
     )
     assumed_thickness: Length = expert(
         50.0,

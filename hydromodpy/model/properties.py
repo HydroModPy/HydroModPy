@@ -649,6 +649,7 @@ class PropertyValue(Options):
         unset="the values of the zones come from path",
         examples=[{"granite": "1e-6 m/s", "schist": "5e-6 m/s"}],
         description="Value of each zone, by its name.",
+        fit="log",
     )
     path: Path | None = user(
         None,
@@ -671,6 +672,7 @@ class PropertyValue(Options):
         unit="-",
         description="Number the value, the map or the values of the zones are multiplied by. It "
         "calibrates a whole map with one number.",
+        fit="log",
     )
     profile: VerticalProfile | None = user(
         None,
@@ -702,6 +704,7 @@ class PropertyOptions(Options):
         examples=["5e-5 m/s", {"map": "k_map", "unit": "m/s"}],
         description="Hydraulic conductivity along the layers, the horizontal one.",
         words="HK KX permeability",
+        fit="log",
     )
     Kv: PropertyValue | None = user(
         None,
@@ -710,6 +713,7 @@ class PropertyOptions(Options):
         examples=["5e-6 m/s"],
         description="Hydraulic conductivity across the layers, the vertical one.",
         words="VKA K33 permeability",
+        fit="log",
     )
     K_over_Kv: float | None = user(
         None,
@@ -720,6 +724,7 @@ class PropertyOptions(Options):
         description="Ratio of the horizontal to the vertical conductivity. A larger one holds the "
         "vertical flow back.",
         words="anisotropy VKA",
+        fit="log",
     )
     Sy: PropertyValue | None = user(
         None,
@@ -728,6 +733,7 @@ class PropertyOptions(Options):
         examples=["2 %"],
         description="Specific yield, the water a rock gives when its water table falls.",
         words="drainable porosity storage",
+        fit="log",
     )
     Ss: PropertyValue | None = user(
         None,
@@ -736,6 +742,7 @@ class PropertyOptions(Options):
         examples=["1e-5 1/m"],
         description="Specific storage, the water a full rock gives when its head falls.",
         words="storage STO",
+        fit="log",
     )
     assumed_Sy: float = expert(
         0.05,
@@ -760,6 +767,7 @@ class PropertyOptions(Options):
         examples=["1e-5 m/s"],
         description="Hydraulic conductivity on the second horizontal axis, at a right angle to K.",
         words="anisotropy KY HANI",
+        fit="log",
     )
     angle1: PropertyValue | None = expert(
         None,

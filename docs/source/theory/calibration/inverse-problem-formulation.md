@@ -20,9 +20,10 @@ g(\theta) = \theta \ \ \text{(linear)}, \qquad
 g(\theta) = \log_{10}\theta \ \ \text{(log)}.
 $$
 
-The scale is linear unless the file says otherwise. A conductivity spans several
-decades, so write `scale = "log"` for it: a step of the search is then a factor on
-$K$, not an increment. A quantity that can reach zero or below, such as
+Unless the file says otherwise, each quantity has its own scale. A conductivity spans several
+decades, so it is walked on the log scale: a step of the search is then a factor on
+$K$, not an increment. So are $S_y$, $S_s$, a thickness and a leakance. The other quantities are
+linear. A quantity that can reach zero or below, such as
 an angle of the K tensor, is walked as written. The calibrated problem is
 
 $$

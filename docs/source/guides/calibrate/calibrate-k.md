@@ -45,7 +45,7 @@ method = "bisection"
   `"simulation"`, so change the line there.
 - `[calibration.parameters.<name>]` declares one unknown: its {toml}`bounds|calibration.parameters.K.bounds`, the
   {toml}`scale|calibration.parameters.K.scale` of the search (`"log"` for a conductivity), and the {toml}`key|calibration.parameters.K.key` of the project
-  it writes. Unset, the key is `model.<name>`, so `K` writes {toml}`model.K`.
+  it writes. Both can be left out for a quantity named as below.
 - `[calibration.targets.<name>]` declares what is compared: {toml}`observed|calibration.targets.streams.observed` names a record
   of `[data]` (`"data.hydrography"` for the mapped streams, `"data.discharge"` for the gauge),
   and {toml}`metric|calibration.targets.streams.metric` says how a miss is counted, a name of the metrics
@@ -58,6 +58,30 @@ method = "bisection"
   {toml}`keep_fixed|calibration.phases.keep_fixed` is false. {doc}`write-calibration-phases` shows more shapes.
 
 Without `phases`, every parameter is fitted together on every target.
+
+## Name what you fit
+
+A parameter named like a quantity of your project needs its bounds and nothing else: `K`, `Sy`,
+`thickness`, or `capacity` for the water a soil holds (the *réserve utile*). This command lists the
+ones of a project, with what each one is worth now:
+
+```bash
+hmp explain calibration.parameters --project project.toml
+```
+
+HydroModPy never guesses. Two lakes have two `bed_leakance`, so that name alone is refused, and the
+refusal gives the two keys. Choose your own name then, and write the key:
+
+```toml
+[calibration.parameters.pond_leakance]
+key = "model.lakes.pond.bed_leakance"
+bounds = ["1e-8 1/s", "1e-5 1/s"]
+```
+
+A map or zones are never replaced by one value either. Fit the number that moves them whole and
+keeps their pattern: `model.K.factor`, a ratio, for a map or zones of K, `model.soil.capacity.mean`
+for a map of the soil capacity, `model.thickness.scale` for a map of the thickness. One zone is
+`model.K.values.<zone>`.
 
 ## Check it, then run it
 

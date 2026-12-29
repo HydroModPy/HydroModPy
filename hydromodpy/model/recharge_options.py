@@ -156,6 +156,7 @@ class EtpOptions(CellForcing):
         examples=["2 m"],
         description="Depth under the extraction surface where the uptake stops. A larger depth "
         "takes water from a deeper water table.",
+        fit="linear",
     )
     surface_offset: Length | None = user(
         None,

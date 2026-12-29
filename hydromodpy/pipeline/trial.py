@@ -44,6 +44,7 @@ from hydromodpy.calibration.targets import (
 from hydromodpy.call import Call, Clock
 from hydromodpy.config.explain import unit_of_text
 from hydromodpy.config.load import document_at, keys_of, laid_over, project_of
+from hydromodpy.config.quantities import TOUCHED, refuse_another_way
 from hydromodpy.config.schema import Document, ProjectBase, project_class
 from hydromodpy.errors import CalibrationError, ConfigError, SolverError
 from hydromodpy.events import Warnings, doing
@@ -71,9 +72,6 @@ from hydromodpy.solvers import Sim, read, solve
 from hydromodpy.store import MemoryStore
 from hydromodpy.time import starts
 from hydromodpy.units import to_si
-
-TOUCHED = ("model", "data", "solver")
-"""The sections a parameter may write. The others move the cells or the steps, so the targets too."""
 
 # -- the project of a trial -----------------------------------------------------------------------
 
@@ -253,8 +251,8 @@ def si_at(project: ProjectBase, key: str) -> float:
     at: Any = project
     for name in keys:
         at = at.get(name) if isinstance(at, Mapping) else getattr(at, name, None)
-    if isinstance(at, Options) and at.shorthand is not None:  # `thickness = "30 m"` is its value
-        at = getattr(at, at.shorthand)
+    if isinstance(at, Options):  # `thickness = "30 m"` is its value, and so is a constant rate
+        at = getattr(at, at.shorthand or "value", at)
     if isinstance(at, str) and not _is_word(at):  # a rate keeps the unit it was written with
         return float(to_si(*_number(at)))
     if isinstance(at, bool) or not isinstance(at, int | float):
@@ -315,7 +313,8 @@ def bounds_in_si(
     Raises
     ------
     ConfigError
-        When the key is in a section a parameter cannot write.
+        When the key is in a section a parameter cannot write, or when one value there would
+        replace a map, zones or a record.
     """
     if keys_of(key)[0] not in TOUCHED:
         raise ConfigError(
@@ -323,6 +322,7 @@ def bounds_in_si(
             "change the cells or the steps the targets are compared on",
             code="E101",
         )
+    refuse_another_way(project_of(document), key)
     beside, _ = _units_at(document, key)
     if beside:  # the table refuses a text with a unit of its own
         bounds = tuple(

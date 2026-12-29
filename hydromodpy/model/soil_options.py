@@ -159,6 +159,7 @@ class SoilCapacity(Options):
         examples=["120 mm"],
         description="Mean capacity over the catchment. The map is multiplied by one factor to "
         "reach it, so it keeps its pattern.",
+        fit="linear",
     )
     classes: int = expert(
         10,
@@ -387,9 +388,11 @@ class SoilOptions(Options):
         description="Law that shares the water of the soil between the evapotranspiration and the "
         "recharge: fao56, thornthwaite, dingman or edijatno_michel.",
     )
-    capacity: SoilCapacity = Field(
+    capacity: SoilCapacity = user(
         examples=["100 mm", {"map": "ru_map"}],
         description="Water the soil can hold for the plants: one depth, or a map of [data.maps].",
+        fit="linear",
+        words="RU AWC réserve reserve utile available water",
     )
     alpha: Fraction = expert(
         0.45,
@@ -399,6 +402,7 @@ class SoilOptions(Options):
         description="Share of the capacity above which the plants take all they ask for. Under it "
         "the evapotranspiration falls with the water left. FAO-56 (table 22) gives 0.45 for "
         "cereals. A larger value makes less evapotranspiration and more recharge.",
+        fit="linear",
     )
     kc: Annotated[float, Field(ge=0.0, le=2.0)] | SeasonalKc = user(
         1.0,
@@ -406,6 +410,7 @@ class SoilOptions(Options):
         examples=[0.9, {"low": 0.6, "high": 1.15, "months": [4, 6, 8, 10]}],
         description="Crop coefficient, which multiplies the potential evapotranspiration: one "
         "number, or one that follows the season.",
+        fit="linear",
     )
     impervious_fraction: Fraction = user(
         0.0,
@@ -414,6 +419,7 @@ class SoilOptions(Options):
         unit="-",
         examples=["10 %"],
         description="Share of the ground that is sealed. Its rain runs off the same day.",
+        fit="linear",
     )
     bypass_fraction: Fraction = expert(
         0.0,
@@ -423,6 +429,7 @@ class SoilOptions(Options):
         examples=["5 %"],
         description="Share of the rain that crosses the soil by cracks and large pores, and gives "
         "nothing to the plants.",
+        fit="linear",
     )
     transit_time: SoilDays = user(
         0.0,
@@ -432,6 +439,7 @@ class SoilOptions(Options):
         examples=["5 days"],
         description="Mean time the water takes from the bottom of the soil to the water table. A "
         "longer time smooths the recharge and keeps its volume.",
+        fit="linear",
     )
     curve_number: float | None = user(
         None,
@@ -442,6 +450,7 @@ class SoilOptions(Options):
         examples=[75.0],
         description="SCS curve number of the ground at a mean moisture (AMC II). A larger number "
         "makes more runoff.",
+        fit="linear",
     )
     initial_abstraction: Fraction = expert(
         0.2,
@@ -460,6 +469,7 @@ class SoilOptions(Options):
         examples=["60 %"],
         description="Share of the water that leaves the soil and reaches the aquifer. The rest "
         "runs off.",
+        fit="linear",
     )
     runoff_time: SoilDays = expert(
         1.0,
@@ -469,6 +479,7 @@ class SoilOptions(Options):
         examples=["2 days"],
         description="Mean time the runoff of the curve number takes to leave the ground. A longer "
         "time spreads the floods.",
+        fit="linear",
     )
     runoff_lag: SoilDays = expert(
         0.0,
@@ -478,6 +489,7 @@ class SoilOptions(Options):
         examples=["1 day"],
         description="Delay of the runoff of the curve number before it reaches the outlet. It "
         "moves the floods and does not spread them.",
+        fit="linear",
     )
     snow: SnowOptions | None = user(
         None,

@@ -1669,6 +1669,8 @@ class LakeOptions(Options):
         examples=["1e-2 1/day"],
         description="Conductivity of the bed over its thickness. It sets how fast the lake and the "
         "aquifer exchange water, and 0 seals the bed.",
+        fit="log",
+        words="bedleak lakebed",
     )
     initial_stage: Length = user(
         examples=[82.0], description="Altitude of the water at the start of the run."

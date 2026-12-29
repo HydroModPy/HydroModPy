@@ -114,6 +114,7 @@ class VerticalProfile(Options):
         examples=["20 m"],
         description="Depth over which the property is divided by 2.7: the factor is "
         "exp(-z / depth). A larger one gives a property that falls more slowly.",
+        fit="log",
     )
     min_factor: float | None = user(
         None,
@@ -124,6 +125,7 @@ class VerticalProfile(Options):
         examples=[0.01],
         description="Least factor, reached at depth: the property of the fresh rock over the one "
         "at the ground.",
+        fit="linear",
     )
     depth_high: Length | None = user(
         None,

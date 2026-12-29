@@ -115,10 +115,11 @@ class RechargeData(Section):
         examples=["J001401001"],
         description="Station whose chronicle this section reads in a station source.",
     )
-    factor: float = Field(
+    factor: float = user(
         1.0,
         gt=0.0,
         description="Multiplier on the loaded recharge, for a sensitivity or a correction.",
+        fit="log",
     )
     scenario: ScenarioOptions | None = user(
         None,

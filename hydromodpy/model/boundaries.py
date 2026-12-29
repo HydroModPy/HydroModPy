@@ -815,6 +815,7 @@ class DrainOptions(Options):
         examples=["1e-3 m2/s"],
         description="Conductance of the drain of one cell. A larger one keeps the water table "
         "closer to the ground. 0 reads it from K, as when it is unset.",
+        fit="log",
     )
     bed_thickness: Length = expert(
         1.0,

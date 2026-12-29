@@ -12,6 +12,7 @@ from pydantic.fields import FieldInfo
 
 from hydromodpy.config.check import rules_between_sections
 from hydromodpy.config.load import document_at, read_tables
+from hydromodpy.config.quantities import LEFT_OUT, quantities_of
 from hydromodpy.config.schema import ProjectBase, project_class
 from hydromodpy.config.write import line_of, toml_text
 from hydromodpy.errors import NotFoundError, nearest
@@ -300,13 +301,20 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
     tables = document.values if document is not None else None
     found = field_at(project_class(), keys, tables)
     if found is None:
-        hint = nearest(key, every_key()) or ", `hmp explain model` lists the keys"
+        called = _keys_called(key)
+        hint = f", did you mean {' or '.join(called)}?" if called else nearest(key, every_key())
+        hint = hint or ", `hmp explain model` lists the keys"
         raise NotFoundError(f"no key {key!r} in a project file{hint}", code="E002")
     out = {"key": key} | facts_of(keys[-1], found)
     out |= {"form": _forms_of(keys, tables) or out["form"]}
     out |= {"default": _defaults_of(keys, tables) or out["default"]}
     out |= {"rules": [rule.text for rule in _rules_on(keys, tables)]}
     out = {name: said for name, said in out.items() if said not in ("", []) or name == "default"}
+    if project is not None and key == "calibration.parameters":
+        out["quantities"] = {
+            q.name or q.key: f"{q.key}, {q.now}" if q.name else q.now
+            for q in quantities_of(project)
+        }
     if document is not None:
         out["value"] = document_at(document, keys)
         out["origin"] = document.origins.get(keys, "default")
@@ -319,6 +327,26 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
             out |= {name: held} if held else {}
         out["description"] = out["description"] or (cls.__doc__ or "").strip().splitlines()[0]
     return out
+
+
+def _keys_called(word: str) -> list[str]:
+    """The keys that carry a word among their other names: `RU` for `model.soil.capacity`.
+
+    Parameters
+    ----------
+    word : str
+        Word a reader typed. Set in `config.explain.explain`.
+
+    Returns
+    -------
+    list[str]
+        Dotted keys, at most five.
+    """
+    keys = ((key, tuple(key.split("."))) for key in every_key())
+    fields = ((k, field_at(project_class(), at)) for k, at in keys if not {*at} & {*LEFT_OUT})
+    word = word.casefold()
+    found = [k for k, f in fields if f and word in word_of(f, "words").casefold().split()]
+    return found[:5]
 
 
 def moved_keys(options: BaseModel, above: str = "", inside: str = "user") -> dict[str, str]:

@@ -221,6 +221,7 @@ class ReachNetworkOptions(Options):
         unit="s/m^(1/3)",
         description="Roughness of the channel, the n of Manning. A rougher channel holds a deeper "
         "water for the same flow.",
+        fit="linear",
     )
     bed_K: Conductivity = user(
         1e-6,
@@ -228,6 +229,7 @@ class ReachNetworkOptions(Options):
         unit="m/s",
         description="Hydraulic conductivity of the streambed. It sets how fast the stream and the "
         "aquifer exchange water, and 0 stops it.",
+        fit="log",
     )
     bed_thickness: Length = user(
         1.0, gt=0.0, description="Thickness of the streambed the exchange goes through."

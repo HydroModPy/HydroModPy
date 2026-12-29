@@ -40,6 +40,7 @@ class ModelOptions(ColumnOptions, PropertyOptions):
         unset="the recharge of [model.soil] or of [data.recharge], else none",
         examples=["250 mm/year", {"values": [30.0, 20.0, 0.0], "unit": "mm/month"}],
         description="Recharge rate, or how the record of [data.recharge] is read.",
+        fit="linear",
     )
     soil: SoilOptions | None = user(
         None,

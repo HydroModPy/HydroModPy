@@ -103,11 +103,15 @@ class ParameterOptions(Options):
         None,
         description="Key of the project it writes. A map or zones move together with "
         "model.K.factor.",
-        unset="model.<name>, model.K for K",
+        unset="the quantity of this name in the project: model.K for K, model.soil.capacity for "
+        "capacity",
         examples=["model.K.factor"],
     )
-    scale: Literal["linear", "log"] = Field(
-        "linear", description="How the search walks between the bounds, log for a conductivity."
+    scale: Literal["linear", "log"] | None = user(
+        None,
+        description="How the search walks between the bounds, log for a conductivity.",
+        unset="the one of the quantity: log for K, Sy, Ss, a thickness or a leakance, else linear",
+        examples=["log"],
     )
     prior: Literal["uniform", "normal"] = expert(
         "uniform",
@@ -258,7 +262,7 @@ class CalibrationOptions(Options):
     method: str | dict[str, Any] | None = expert(
         None,
         description="Search method, by name or as a table with its options.",
-        unset="bisection for one parameter on a stream network, else scipy_nelder_mead",
+        unset="bisection for one parameter on distance_gap or mean_gap, else scipy_nelder_mead",
         examples=["cma_es"],
     )
     max_trials: PositiveInt | Literal["auto"] = expert(

@@ -71,3 +71,10 @@ A package of your own declares a `Method` as an entry point of
 `hydromodpy.calibration.optimizer`. A new kind of target, what a trial is compared with,
 is a `Kind` in `calibration/targets.py`, with the group `hydromodpy.calibration.evaluator`.
 `tests/ports/outside_calibration.py` shows one of each.
+
+## Let a calibration look for another quantity
+
+Add `fit` to the line of the key, in its options class: `fit = "log"` for a quantity that spans
+powers of ten, `fit = "linear"` for the others. `words`, on the same line, holds the other names
+people give it. Its short name, its scale, `hmp explain calibration.parameters` and the refusals
+follow from this line. `hydromodpy/config/quantities.py` reads it.

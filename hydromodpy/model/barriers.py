@@ -598,6 +598,7 @@ class WallOptions(Options):
         unset="K over thickness",
         examples=["1e-9 1/s"],
         description="Conductivity of the wall over its thickness. 0 lets no water through.",
+        fit="log",
     )
     K: Conductivity | None = user(
         None,
@@ -606,6 +607,7 @@ class WallOptions(Options):
         unset="the wall is given by leakance",
         examples=["1e-9 m/s"],
         description="Hydraulic conductivity of the wall.",
+        fit="log",
     )
     thickness: Length | None = user(
         None,
