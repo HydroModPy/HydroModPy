@@ -15,6 +15,7 @@ from hydromodpy.config.load import document_at, read_tables
 from hydromodpy.config.schema import ProjectBase, project_class
 from hydromodpy.config.write import line_of, toml_text
 from hydromodpy.errors import NotFoundError, nearest
+from hydromodpy.model.soil_options import as_soil_days, as_soil_depth
 from hydromodpy.options import (
     LEVELS,
     Options,
@@ -34,7 +35,13 @@ from hydromodpy.units import as_days, as_length, as_rate
 FORMS = {bool: "true or false", int: "integer", float: "number", str: "text", Path: "path"}
 """What a type is called in front of a user."""
 
-UNITS_OF_TEXTS = {as_length: "m", as_rate: "m/s", as_days: "days"}
+UNITS_OF_TEXTS = {
+    as_length: "m",
+    as_rate: "m/s",
+    as_days: "days",
+    as_soil_depth: "mm",
+    as_soil_days: "days",
+}
 """The function that reads a quantity -> the unit its value has once it is read."""
 
 SIGNS = {"gt": ">", "ge": ">=", "lt": "<", "le": "<="}
@@ -71,8 +78,22 @@ def unit_of(field: FieldInfo) -> str:
     str
         Unit of the value, empty when it has none.
     """
-    if word_of(field, "unit"):
-        return word_of(field, "unit")
+    return word_of(field, "unit") or unit_of_text(field)
+
+
+def unit_of_text(field: FieldInfo) -> str:
+    """The unit a key keeps its quantity in once a text such as "100 mm" is read, "" for no quantity.
+
+    Parameters
+    ----------
+    field : FieldInfo
+        Field of a key. From `options.field_at`.
+
+    Returns
+    -------
+    str
+        Unit of `UNITS_OF_TEXTS`, empty when the key reads no quantity.
+    """
     pieces = [*_pieces(field.annotation), *field.metadata]
     return next((u for p in pieces if (u := UNITS_OF_TEXTS.get(getattr(p, "func", None)))), "")
 

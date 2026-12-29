@@ -42,14 +42,15 @@ from hydromodpy.calibration.targets import (
     score_rows,
 )
 from hydromodpy.call import Call, Clock
+from hydromodpy.config.explain import unit_of_text
 from hydromodpy.config.load import document_at, keys_of, laid_over, project_of
-from hydromodpy.config.schema import Document, ProjectBase
+from hydromodpy.config.schema import Document, ProjectBase, project_class
 from hydromodpy.errors import CalibrationError, ConfigError, SolverError
 from hydromodpy.events import Warnings, doing
 from hydromodpy.io import sha256_file, sha256_value
 from hydromodpy.model import Model, changed
 from hydromodpy.model.properties import KINDS, PROPERTY_IDS, properties_of, zone_values
-from hydromodpy.options import Options
+from hydromodpy.options import Options, class_of, field_at
 from hydromodpy.pipeline.data import data_of
 from hydromodpy.pipeline.prepare import (
     Prepared,
@@ -155,7 +156,37 @@ def written_value(document: Document, key: str, value: float) -> float | str:
         return value / float(to_si(1.0, beside))
     if inside:
         return f"{float(value / to_si(1.0, inside))!r} {inside}"
+    kept = _kept_unit(document, key)
+    if kept:  # nothing or a bare 0 is written there, and a soil depth is refused without its unit
+        return f"{float(value / to_si(1.0, kept))!r} {kept}"
     return value
+
+
+def _kept_unit(document: Document | None, key: str) -> str | None:
+    """The unit the options class keeps a quantity in, when it is not the SI one.
+
+    A soil depth is kept in mm and a duration of the soil in days, so the number read back from the
+    options is not in SI.
+
+    Parameters
+    ----------
+    document : Document | None
+        Tables of the project, None for a project made without a file.
+    key : str
+        Dotted key of one number of the project.
+
+    Returns
+    -------
+    str | None
+        Unit of the number, None when it is in SI or has no unit.
+    """
+    values = None if document is None else document.values
+    found = field_at(project_class(), keys_of(key), values)
+    short = None if found is None else class_of(found.annotation, None)
+    if short is not None and short.shorthand is not None:  # `capacity = "150 mm"` is its value
+        found = short.model_fields[short.shorthand]
+    unit = "" if found is None else unit_of_text(found)
+    return unit if unit and to_si(1.0, unit) != 1.0 else None
 
 
 def _units_at(document: Document, key: str) -> tuple[str | None, str | None]:
@@ -233,7 +264,7 @@ def si_at(project: ProjectBase, key: str) -> float:
             code="E101",
         )
     beside = None if project.document is None else _units_at(project.document, key)[0]
-    return float(to_si(float(at), beside))
+    return float(to_si(float(at), beside or _kept_unit(project.document, key)))
 
 
 def _number(value: float | str) -> tuple[float, str]:
