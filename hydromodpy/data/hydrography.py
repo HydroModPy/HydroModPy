@@ -150,7 +150,7 @@ HydrographySource = Annotated[
 
 
 class HydrographyData(DataSection):
-    """[data.hydrography]. The sources are concatenated, then cut to the mask once."""
+    """[data.hydrography] the mapped streams. The sources are concatenated, then cut to the mask once."""
 
     variable: ClassVar[str] = "hydrography"
     sources: list[HydrographySource] = Field(

@@ -1065,37 +1065,77 @@ def report(
 
 
 def publish(
-    runs: Annotated[list[str], "runs to publish together"],
-    target: Annotated[str, "folder or archive to write"],
+    what: Annotated[list[str], "project file, runs or calibration sessions of one project"],
+    target: Annotated[str, "folder to write, or file when it ends with .zip or .tar"],
     *,
-    archive: Annotated[str | None, "tar or zip"] = None,
+    archive: Annotated[str | None, "tar or zip, read from the target if unset"] = None,
     inputs: Annotated[bool, "take the input files their licence allows"] = True,
-    force: Annotated[bool, "publish a run that is labelled failed"] = False,
+    all_inputs: Annotated[bool, "take every input file, for a copy that stays private"] = False,
+    fields: Annotated[bool, "keep the fields that change in time"] = True,
+    force: Annotated[bool, "also take the runs that never completed"] = False,
 ) -> dict[str, Any]:
-    """Write a folder that stands alone, with its metadata, ready for an archive like Zenodo.
+    """Write an archive that stands alone: runs, parameters, data and metadata, to share or to keep.
+
+    A project file with nothing beside it brings all its runs and calibrations.
 
     Parameters
     ----------
-    runs : list[str]
-        Runs to publish together.
+    what : list[str]
+        Project file, runs or calibration sessions of one project.
     target : str
-        Folder or archive to write.
+        Folder to write, or file when it ends with .zip or .tar.
     archive : str | None, optional
-        `tar` or `zip`.
+        `tar` or `zip`, read from the target when None.
     inputs : bool, optional
         Take the input files their licence allows.
+    all_inputs : bool, optional
+        Take every input file, for a copy that stays private.
+    fields : bool, optional
+        Keep the fields that change in time.
     force : bool, optional
-        Publish a run that is labelled failed.
+        Also take the runs that never completed.
 
     Returns
     -------
     dict[str, Any]
-        Key `published`, the path that was written.
+        Key `published`, the path that was written, then the `id` of the archive, how many `runs` and
+        `sessions` it holds, whether it is `open` and `whole`, and why when it is not.
     """
-    from hydromodpy.runs.publish import publish as write
+    from hydromodpy.pipeline.publish import publish as write
+    from hydromodpy.runs.archive import read_archive
 
-    found = [run_of(r) for r in runs]
-    return {"published": str(write(found, target, inputs=inputs, archive=archive, force=force))}
+    found = [one if _names_a_file(one) else run_of(one) for one in what]
+    path = write(
+        found,
+        target,
+        archive=archive,
+        inputs=inputs,
+        all_inputs=all_inputs,
+        fields=fields,
+        force=force,
+    )
+    card = read_archive(path)
+    said = {"published": str(path), "id": card["id"]}
+    said |= {name: len(card[name]) for name in ("runs", "sessions")}
+    said |= {name: card[name] for name in ("open", "closed_because", "whole", "missing")}
+    return {name: value for name, value in said.items() if value != []}
+
+
+def _names_a_file(one: str) -> bool:
+    """Tell whether a text names a project file or the folder of a calibration, not a run.
+
+    Parameters
+    ----------
+    one : str
+        Text of the command line. Set in `api.verbs.publish`.
+
+    Returns
+    -------
+    bool
+        True for a `.toml` file and for a folder that holds a `session.json`.
+    """
+    path = Path(one).expanduser()
+    return path.suffix == ".toml" or (path / "session.json").is_file()
 
 
 def privacy(
@@ -1127,33 +1167,35 @@ def privacy(
     return privacy.privacy(folder)
 
 
-def verify(published: Annotated[str, "published folder"]) -> dict[str, Any]:
-    """Check that a published folder is whole and holds every input its runs read.
+def verify(published: Annotated[str, "archive, a folder or a file"]) -> dict[str, Any]:
+    """Check that an archive holds every file it lists, unchanged, and that every seal holds.
 
     Parameters
     ----------
     published : str
-        Published folder.
+        Archive, a folder or a file.
 
     Returns
     -------
     dict[str, Any]
-        Keys `published` and `whole`.
+        Keys `published`, `intact`, `open` and `whole`.
 
     Raises
     ------
     StoreError
-        When the folder has problems.
+        When the archive has problems.
     """
-    from hydromodpy.runs.publish import verify as check_folder
+    from hydromodpy.runs.archive import read_archive
+    from hydromodpy.runs.archive import verify as problems_of
 
-    problems = check_folder(published)
+    problems = problems_of(published)
     if problems:
         raise StoreError(
             f"{published} has {len(problems)} problem(s), publish it again: {'; '.join(problems)}",
             code="E800",
         )
-    return {"published": published, "whole": True}
+    card = read_archive(published)
+    return {"published": published, "intact": True} | {k: card[k] for k in ("open", "whole")}
 
 
 # -- keep -------------------------------------------------------------------------------------

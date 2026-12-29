@@ -2531,10 +2531,12 @@ key	solver.xmd.reduced_system
 key	solver.xmd.residual_reduction	
 key	solver.xt3d	
 key	study	
+key	study.attached	
 key	study.attribution	
 key	study.contact	
 key	study.creators	
 key	study.doi	
+key	study.input_licenses	
 key	study.keywords	
 key	study.license	
 key	study.objective	

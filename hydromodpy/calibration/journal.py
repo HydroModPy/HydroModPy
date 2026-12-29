@@ -21,6 +21,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -697,7 +698,11 @@ def _opened(root: Path, name: str, asked: str, force: bool) -> Journal | Session
         except FileExistsError:  # a neighbour took it, or a folder without session.json is there
             number += 1
             continue
-        return _claimed(path, {"asked": asked, "started_at": now()}, from_nothing=force)
+        return _claimed(
+            path,
+            {"session_id": str(uuid.uuid4()), "asked": asked, "started_at": now()},
+            from_nothing=force,
+        )
 
 
 def _version(path: Path) -> int:

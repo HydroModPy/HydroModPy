@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from hydromodpy.runs.archive import VERSION, read_archive, verify
 from hydromodpy.runs.changes import changes
 from hydromodpy.runs.folder import seal_problems
 from hydromodpy.runs.run import open
@@ -57,3 +59,21 @@ def test_a_frozen_run_reads_exports_and_keeps_its_numbers(archive: Path, scratch
         np.testing.assert_allclose(found[series], expected[series], rtol=1e-12)
     assert run.export("discharge", file="q.csv")[0].is_file()
     assert run.export("water_table_depth", time="last")[0].is_file()
+
+
+def test_the_layout_of_today_has_its_frozen_archive():
+    assert (HERE / f"archive_{VERSION}.zip").is_file()
+
+
+@pytest.mark.parametrize("archive", sorted(HERE.glob("archive_*.zip")), ids=lambda p: p.stem)
+def test_a_frozen_archive_is_whole_and_says_what_it_holds(archive: Path, scratch: Path):
+    """An archive nobody can write again: every layout ever published still reads."""
+    assert verify(shutil.copy(archive, scratch)) == []
+    card = read_archive(archive)
+    assert card["open"] and card["whole"] and len(card["id"]) == 64
+    (run,), (session,) = card["runs"], card["sessions"]
+    assert {"run_id", "sealed_as", "solution_key", "bbox", "solver", "purged"} <= {*run}
+    assert run["label"] == "calibrated" and run["steps"] == 12
+    assert {p["param_name"]: p["unit"] for p in run["parameters"]}["K"] == "m s-1"
+    assert session["trials"] == 3 and session["found"][0]["key"] == "model.K"
+    assert session["runs"] == [run["run_id"]]

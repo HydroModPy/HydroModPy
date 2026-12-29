@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from hydromodpy.io import atomic_write_text, canonical_json
+from hydromodpy.runs.archive import media_type
 from hydromodpy.runs.folder import sealed
 from hydromodpy.runs.formats import Format, WriteContext, path_of
-from hydromodpy.runs.publish import media_type
 from hydromodpy.runs.run import Run
 from hydromodpy.runs.zarr_store import Study
 

@@ -37,7 +37,7 @@ are not in it. A run with a key that exists is not computed again, unless you pa
 | Whether the result can be computed again | `hmp replay <run>`, see {doc}`/guides/share/replay-a-run` |
 | Which data a project reads | `hmp lock project.toml`, then `hmp run project.toml --frozen` |
 | What a folder says about your machine | `hmp privacy <run>` |
-| How to hand a run over | `hmp publish <run> <folder>` |
+| How to hand a run or a project over | `hmp publish <run or project.toml> <file.zip>` |
 
 `hmp lock` writes `hydromodpy.lock` at the root of the project with the digest, the licence and the
 size of each cached file and of each file of yours. A run with `--frozen` reads only what the lock
@@ -45,14 +45,13 @@ pins. `hmp lock --check` lists what has changed since, and writes nothing.
 
 ## Handing a run to someone
 
-`hmp publish` copies the sealed run, writes its RO-Crate metadata and removes the names of your
-machine. It refuses a run whose seal is broken. It copies an input file only when its licence is
-known, which is the case for the public sources and for a URL source that states one
-({toml}`data.hydrography.sources.license`). A local file of yours has no licence, so it is left out, and the
-copy says where it came from. Send such a file yourself. `--no-inputs` leaves every input out, and
-`--archive tar` or `zip` writes one file. To check a copy you received, call
-`hmp verify <folder>`, which stops with the list of its problems. More on
-this in {doc}`/guides/share/share-a-simulation`.
+`hmp publish` writes an archive with the sealed runs, their parameters, their data and metadata,
+and removes the names of your machine. It refuses a run whose seal is broken. It takes an input
+file only when its licence is known, which is the case for the public sources and for a URL source
+that states one ({toml}`data.hydrography.sources.license`). For a local file of yours, write it in
+{toml}`study.input_licenses`. Without it the file is left out, and the archive says which one and
+with which digest. To check an archive you received, call `hmp verify <archive>`, which stops with
+the list of its problems. More on this in {doc}`/guides/share/share-a-simulation`.
 
 ## What this does not prove
 

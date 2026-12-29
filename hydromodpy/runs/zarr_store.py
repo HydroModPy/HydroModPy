@@ -113,6 +113,18 @@ class Study(Options):
         description="Who paid for the study, and who gave the data.",
         examples=["Records of Hub'Eau, relief of the IGN"],
     )
+    input_licenses: dict[str, str] = OptionField(
+        default_factory=dict,
+        description="Licence of your own files, by path or pattern, for an archive that takes them "
+        'in. `"*"` names all of them. The files of a public source have theirs already.',
+        examples=[{"data/gauge.csv": "CC-BY-4.0"}],
+    )
+    attached: list[str] = OptionField(
+        default_factory=list,
+        description="Other files of the project folder to put in its archive, by path or pattern: "
+        "a script, a README, a notebook.",
+        examples=[["analysis.py", "README.md"]],
+    )
 
 
 def acdd_attributes(study: Study | None, run_id: str) -> dict[str, object]:

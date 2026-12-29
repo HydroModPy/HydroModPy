@@ -45,7 +45,10 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `hmp.run` takes `overlays`, the TOML files merged over a TOML source in order, as `hmp run --overlay` does. Its dry run plans the merged document. Only `hmp.check` took them before.
 - `[data] folder` names the folder of the downloads and of the `data:` paths, so several projects share one. `--data-root` wins over it for one command.
 - `hmp lock --check` compares the lockfile with the files on disk, writes nothing and fails when they differ.
-- `hmp verify <folder>` checks a published folder.
+- `hmp publish project.toml study.zip` archives a whole project: its runs, its calibrations with every trial, its parameters and its data. Unfolded elsewhere, it is a project that reads and plays again. `archive.json` has one flat row per run, `dictionary.json` the unit and the meaning of each name, and a folder of archives is a base that `hmp status`, `hmp query` and DuckDB read (page "Build a shared base").
+- `[study] input_licenses` gives a licence to files of yours, so an archive takes them, and `[study] attached` adds scripts and notes. `--all-inputs` takes every input for a private copy and `--no-fields` makes a light one. An archive says whether it is `open` and `whole`, and why not.
+- The provenance of a run keeps under `options` the value of every option that moves a number, the defaults too.
+- `hmp verify <archive>` checks a folder, a zip or a tar: digests, seals, added files, links, and what it says of its runs and licences.
 - `hmp check --inputs` also reads the data and builds the model, and solves nothing.
 - `hmp replay --strict` fails when a field differs from the first run.
 - `terrain.network_overlap` compares two line networks within a tolerance: matched, missing and extra lengths, F1 and Hausdorff distance, the numbers of `Run.hydrographic_network_comparison_metrics` in HydroModPy 2.

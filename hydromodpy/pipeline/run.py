@@ -757,6 +757,7 @@ class Identity:
         document = {
             "run_id": folder.run_id,
             "solution_key": folder.key,
+            "options": self.options,  # the defaults too, which another version may change
             "origin": "project" if self.edits is None and not forced else "script",
             "replayable": {"ok": why is None, "why": why},
             "inputs": _with_licences(self.inputs, prepared),

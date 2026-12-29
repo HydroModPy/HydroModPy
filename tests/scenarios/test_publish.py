@@ -3,8 +3,9 @@
 The project of the test holds two input files inside it and one outside, with three
 licences: one that allows redistribution, one undetermined, one private. The run names them
 in its `provenance.json`, and its unsealed `notes.json` names the host, the user and a
-secret. Publishing copies the run under `runs/`, the redistributable input under `inputs/`,
-writes the RO-Crate, the citation and the README, and leaves nothing of the machine behind.
+secret. Publishing copies the run under `runs/`, the redistributable input at its place, writes
+the RO-Crate, the citation and the README, and leaves nothing of the machine behind. What an
+archive adds to that, a whole project and a base, is in `test_archive.py`.
 """
 
 from __future__ import annotations
@@ -29,14 +30,15 @@ import pytest
 from hydromodpy.call import Call
 from hydromodpy.errors import DataError, StoreError, UsageError
 from hydromodpy.io import atomic_write_text, sha256_file
+from hydromodpy.pipeline.publish import publish
 from hydromodpy.pipeline.replay import replay
 from hydromodpy.pipeline.run import run
 from hydromodpy.platform import host_name
 from hydromodpy.runs import folder, identity
+from hydromodpy.runs.archive import CRATE, INPUTS, RUNS, read_archive, verify
 from hydromodpy.runs.deliver import PUBLISHED, deliver
 from hydromodpy.runs.label import label
 from hydromodpy.runs.privacy import clean, privacy
-from hydromodpy.runs.publish import CRATE, INPUTS, RUNS, publish, verify
 from hydromodpy.runs.run import Run, open
 from hydromodpy.runs.zarr_store import FolderStore
 from tests.ftp_server import FakeFTPServer, credentials_file
@@ -120,19 +122,20 @@ def test_publish_makes_a_standalone_folder(scratch):
     copy = target / RUNS / "demo"
     assert (copy / "manifest.json").is_file()
     assert folder.seal_problems(copy) == []
-    dem = target / INPUTS / "data" / "dem.tif"
+    dem = target / "data" / "dem.tif"
     assert dem.is_file() and sha256_file(dem) == sha256_file(root / "data" / "dem.tif")
-    assert not (target / INPUTS / "data" / "recharge.csv").exists()
-    assert not (target / INPUTS / "k_map.tif").exists()
+    assert not (target / "data" / "recharge.csv").exists()
+    assert not (target / INPUTS).exists()
     config = (copy / "config.toml").read_text(encoding="utf-8")
-    assert 'dem = "inputs/data/dem.tif"' in config
+    assert 'dem = "data/dem.tif"' in config
+    assert 'k_map = "inputs/elsewhere/k_map.tif"' in config
     assert str(scratch) not in config
     rows = identity.provenance_of(copy)["inputs"]
     paths = {row["path"] for row in rows}
-    assert "inputs/data/dem.tif" in paths
-    assert all(p is None or not p.startswith("/") for p in paths)
-    assert len([row for row in rows if row["path"] is None]) == 2
-    assert all(row["get"] for row in rows if row["path"] is None)
+    assert paths == {"data/dem.tif", "data/recharge.csv", "inputs/elsewhere/k_map.tif"}
+    listed = {row["path"]: row for row in read_archive(target)["inputs"]}
+    assert {name for name, row in listed.items() if row["here"]} == {"data/dem.tif"}
+    assert all(row["get"] for row in listed.values())
     assert verify(target) == []
 
 
@@ -142,10 +145,13 @@ def test_the_crate_citation_and_readme_describe_the_run(scratch):
     publish(run, target)
     crate = json.loads((target / CRATE).read_text(encoding="utf-8"))
     graph = {entity["@id"]: entity for entity in crate["@graph"]}
-    assert crate["@context"] == "https://w3id.org/ro/crate/1.1/context"
+    context, terms = crate["@context"]
+    assert context == "https://w3id.org/ro/crate/1.1/context"
+    used = {key for entity in crate["@graph"] for key in entity if ":" in key}
+    assert used and used <= {*terms}, "a key of ours has an address in the context"
     assert graph["ro-crate-metadata.json"]["conformsTo"] == {"@id": "https://w3id.org/ro/crate/1.1"}
     study = graph["./"]
-    assert study["license"] == "CC-BY-4.0"
+    assert study["license"] == "CC-BY-4.0" and study["datePublished"] and study["description"]
     assert study["identifier"] == "10.5281/zenodo.0000000"
     assert study["author"] == [{"@id": "#author-0"}, {"@id": "#author-1"}]
     assert graph["#author-0"]["familyName"] == "Doe"
@@ -163,9 +169,7 @@ def test_the_crate_citation_and_readme_describe_the_run(scratch):
         == "application/vnd.apache.parquet"
     )
     assert "runs/demo/fields.zarr/cell_area" in files
-    assert files["inputs/data/dem.tif"]["sha256"] == sha256_file(
-        target / INPUTS / "data" / "dem.tif"
-    )
+    assert files["data/dem.tif"]["sha256"] == sha256_file(target / "data" / "dem.tif")
     withheld = study["hydromodpy:withheldInputs"]
     assert {item["name"] for item in withheld} == {"recharge.csv", "k_map.tif"}
     citation = (target / "CITATION.cff").read_text(encoding="utf-8")
@@ -223,7 +227,7 @@ def test_verify_finds_a_file_that_changed(scratch):
     target = scratch / "published"
     publish(run, target)
     assert verify(target) == []
-    dem = target / INPUTS / "data" / "dem.tif"
+    dem = target / "data" / "dem.tif"
     dem.write_bytes(b"tampered")
     problems = verify(target)
     assert any("dem.tif" in p for p in problems)

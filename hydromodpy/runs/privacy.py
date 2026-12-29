@@ -19,7 +19,7 @@ from hydromodpy.platform import host_name
 from hydromodpy.runs.folder import NEVER_SEALED, status_of
 
 TEXT_SUFFIXES = frozenset(
-    ".json .jsonl .toml .md .txt .csv .tsv .log .cff .yaml .yml .html".split()
+    ".json .jsonl .toml .md .txt .csv .tsv .log .cff .yaml .yml .html .py .ipynb".split()
 )
 """The suffixes read as text by the scan and the cleaning."""
 
@@ -40,10 +40,15 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 """An e-mail address in a line of text."""
 
 SECRET = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\b"
-    r'(\s*[:=]\s*)["\']?(?!<)[^\s"\',}]+'  # a redacted value (<secret>) is no secret
+    r"(?i)\b((?:\w+[_-])?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"
+    r"[\"\']?)"
+    # a redacted value (<secret>), an empty one and one read from the environment are no secret
+    r"(\s*[:=]\s*)[\"\']?(?!<|os\.|getpass|input\(|(?:null|none|true|false)\b)[^\s\"\',}]+"
 )
-"""A `password = ...` style assignment whose value is a secret."""
+"""A `password = ...` or `"client_secret": "..."` assignment whose value is a secret."""
+
+HOME = re.compile(r"(?<![\w:/.])/(?:home|Users|mnt|media)/\w|[A-Za-z]:[\\/]+Users[\\/]")
+"""The start of a path under the home of someone or on a disk of a machine, even in a script."""
 
 QUERY_SECRET = re.compile(
     r"(?i)([?&][\w-]*(?:key|token|auth|sig|signature|pass|passwd|password|pwd|secret)=)"
@@ -76,7 +81,8 @@ def privacy(folder: Path | str) -> list[str]:
     found = []
     for path in text_files(folder):
         rel = path.relative_to(folder).as_posix()
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
             where = f"{rel}:{number}"
             if POSIX_PATH.search(line) or WINDOWS_PATH.search(line):
                 found.append(f"{where}: an absolute path")
@@ -88,12 +94,12 @@ def privacy(folder: Path | str) -> list[str]:
                 found.append(f"{where}: a host, user or pid key")
             for mail in EMAIL.findall(line):
                 found.append(f"{where}: the e-mail {mail}")
-            if any(one.search(line) for one in (SECRET, URL_SECRET, QUERY_SECRET)):
+            if names_a_secret(line):
                 found.append(f"{where}: a secret")
     return found
 
 
-def clean(folder: Path | str) -> list[str]:
+def clean(folder: Path | str, *, names: frozenset[str] = NEVER_SEALED) -> list[str]:
     """Remove the traces of the machine from the unsealed documents of a folder.
 
     Host, user, pid, path, e-mail and secret are taken out.
@@ -101,7 +107,10 @@ def clean(folder: Path | str) -> list[str]:
     Parameters
     ----------
     folder : Path | str
-        Folder to rewrite in place. Set in `api.verbs.privacy` or `runs.publish._build`.
+        Folder to rewrite in place. Set in `api.verbs.privacy` or `pipeline.publish._build`.
+    names : frozenset[str], optional
+        Entries of the folder to rewrite, the ones the seal of a run leaves out by default. Set in
+        `pipeline.publish._sessions`.
 
     Returns
     -------
@@ -121,11 +130,11 @@ def clean(folder: Path | str) -> list[str]:
     root = folder.parent.parent if (folder / "outcome.json").is_file() else folder
     rewritten = []
     for top in sorted(folder.iterdir()):
-        if top.name not in NEVER_SEALED:
+        if top.name not in names:
             continue
         targets = [top] if top.is_file() else sorted(p for p in top.rglob("*") if p.is_file())
         for path in targets:
-            if path.suffix.lower() not in TEXT_SUFFIXES:
+            if not _is_text(path):
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
@@ -145,18 +154,52 @@ def text_files(folder: Path) -> list[Path]:
     ----------
     folder : Path
         Folder to walk, Zarr stores included. Set in `runs.privacy.privacy` or
-        `runs.publish._leaks`.
+        `pipeline.publish._leaks`.
 
     Returns
     -------
     list[Path]
-        Files with a suffix of `TEXT_SUFFIXES`, sorted.
+        Files that hold text, sorted.
     """
-    return [
-        p
-        for p in sorted(Path(folder).rglob("*"))
-        if p.is_file() and p.suffix.lower() in TEXT_SUFFIXES
-    ]
+    return [p for p in sorted(Path(folder).rglob("*")) if p.is_file() and _is_text(p)]
+
+
+def _is_text(path: Path) -> bool:
+    """Tell whether a file holds text, whatever its suffix: a `.env` or a `.sh` holds secrets too.
+
+    Parameters
+    ----------
+    path : Path
+        File to look at. Set in `runs.privacy.text_files` and `runs.privacy.clean`.
+
+    Returns
+    -------
+    bool
+        True for a suffix of `TEXT_SUFFIXES`, else when its start has no control character.
+    """
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        return True
+    if any(part.endswith(".zarr") for part in path.parts):
+        return False  # the chunks of an array
+    with path.open("rb") as file:
+        start = file.read(8192)
+    return not any(byte < 9 or 13 < byte < 32 for byte in start)
+
+
+def names_a_secret(line: str) -> bool:
+    """Tell whether a line of text holds a password or a key.
+
+    Parameters
+    ----------
+    line : str
+        Line of text.
+
+    Returns
+    -------
+    bool
+        True when it does. A place already redacted is no secret.
+    """
+    return any(one.search(line) for one in (SECRET, URL_SECRET, QUERY_SECRET))
 
 
 def without_secrets(text: str) -> str:
@@ -166,7 +209,7 @@ def without_secrets(text: str) -> str:
     ----------
     text : str
         Text of a document that leaves the machine. Set in
-        `runs.formats.copy_inputs` or `runs.privacy._redact_text`.
+        `runs.formats.copy_inputs` or `runs.privacy.redacted`.
 
     Returns
     -------
@@ -199,7 +242,7 @@ def _redact_document(path: Path, text: str, root: Path) -> str:
         try:
             return canonical_json(_redact_value(json.loads(text), root), indent=2) + "\n"
         except ValueError:
-            return _redact_text(text, root)
+            return redacted(text, root)
     if path.suffix == ".jsonl":
         out = []
         for line in text.splitlines():
@@ -208,9 +251,9 @@ def _redact_document(path: Path, text: str, root: Path) -> str:
             try:
                 out.append(canonical_json(_redact_value(json.loads(line), root)))
             except ValueError:
-                out.append(_redact_text(line, root))
+                out.append(redacted(line, root))
         return "\n".join(out) + "\n"
-    return _redact_text(text, root)
+    return redacted(text, root)
 
 
 def _redact_value(value, root: Path):
@@ -233,11 +276,11 @@ def _redact_value(value, root: Path):
     if isinstance(value, list):
         return [_redact_value(item, root) for item in value]
     if isinstance(value, str):
-        return _redact_text(value, root)
+        return redacted(value, root)
     return value
 
 
-def _redact_text(text: str, root: Path) -> str:
+def redacted(text: str, root: Path) -> str:
     """One text without host, user, absolute paths (relative to `root` under it), e-mails, secrets.
 
     Parameters

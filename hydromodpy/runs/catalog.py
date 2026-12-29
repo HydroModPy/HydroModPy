@@ -33,6 +33,7 @@ from hydromodpy.errors import HmpError, MeshError, NotFoundError, StoreError, Us
 from hydromodpy.events import warn
 from hydromodpy.fields import FIELDS
 from hydromodpy.io import atomic_write_text, file_lock, write_document
+from hydromodpy.runs.archive import archives_in
 from hydromodpy.runs.folder import now, outcome_of, sealed, stem_of
 from hydromodpy.runs.identity import provenance_of
 from hydromodpy.runs.label import label as label_of
@@ -52,10 +53,12 @@ STAMP = "%Y%m%dT%H%M%S"
 def projects_of(root: Path | str | Iterable[Path | str]) -> list[Path]:
     """The folders of one or several projects, each one once.
 
+    A base, which is a folder of archives (`runs/archive.py`), gives the folder of each archive.
+
     Parameters
     ----------
     root : Path | str | Iterable[Path | str]
-        Project folder, or several.
+        Project folder, base of archives, or several.
 
     Returns
     -------
@@ -72,7 +75,9 @@ def projects_of(root: Path | str | Iterable[Path | str]) -> list[Path]:
     for path in (Path(one).expanduser() for one in given):
         if not path.is_dir():
             raise NotFoundError(f"no project folder at {path}", code="E002")
-        folders.setdefault(path.resolve(), path)
+        held = [] if (path / "runs").is_dir() else archives_in(path)
+        for one in held or [path]:
+            folders.setdefault(one.resolve(), one)
     return list(folders.values())
 
 

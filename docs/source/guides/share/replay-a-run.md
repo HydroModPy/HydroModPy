@@ -41,7 +41,7 @@ A run that started from another run needs that run too, under the same seal.
 A new version of HydroModPy or another solver binary does not refuse a replay. Read the gaps. The
 `provenance.json` of each run says which version and which binaries made it.
 
-A published copy is replayed the same way, `hmp replay <copy>/runs/<name>`, and the new run is
-written beside the one of the copy. It needs every input in the copy. A file of your own is left
-out of it ({doc}`share-a-simulation`), so a colleague can read a run made from your files but not
-replay it from the copy alone. Example 04 is in this case, because it reads local files.
+An archive is unfolded and replayed the same way, `hmp replay <archive>/runs/<name>`, and the new run
+is written beside the one of the archive. It needs every input, which `whole` in `archive.json`
+says. A file of your own goes in when you give it a licence, or with `--all-inputs`
+({doc}`share-a-simulation`). Example 04 reads local files without a licence, so it needs one of the two.

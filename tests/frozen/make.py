@@ -1,7 +1,7 @@
-"""Freeze what a format promises: the names of its fields, tables and keys, and one small run.
+"""Freeze what a format promises: the names of its fields, tables and keys, a run and an archive.
 
-    python -m tests.frozen.make            # adds the names that are new, writes the run if there is none
-    python -m tests.frozen.make --again    # writes both again, only before a format is published
+    python -m tests.frozen.make            # adds the names that are new, writes what is not there
+    python -m tests.frozen.make --again    # writes all again, only before a format is published
 
 `names.tsv` holds one line per name a run or a project file has ever carried, with its unit. A line is
 never removed: a name that goes away gets its entry in `hydromodpy/changes.toml`, so an older run
@@ -19,12 +19,34 @@ from pathlib import Path
 import numpy as np
 
 from hydromodpy.fields import FIELDS, SERIES
+from hydromodpy.runs.archive import VERSION
 from hydromodpy.store import FORMAT, TABLES, table_units
 
 HERE = Path(__file__).resolve().parent
 NAMES = HERE / "names.tsv"
 LOOKED_AT = ("head", "water_table_depth", "budget_recharge", "drain_outflow_accumulated")
 """The fields of the frozen run whose values are written beside it."""
+SEARCH = """
+[study]
+title = "The archive the tests keep"
+creators = ["The authors of HydroModPy"]
+license = "CC0-1.0"
+[calibration]
+name = "cal"
+method = { name = "grid", points = 3 }
+max_trials = 3
+uncertainty = false
+[calibration.parameters.K]
+bounds = ["1e-6 m/s", "1e-3 m/s"]
+scale = "log"
+[calibration.targets.head]
+observed = [24.0]
+when = "last"
+variable = "head"
+cell = [0, 5, 8]
+metric = "rmse"
+accuracy = "0.01 m"
+"""
 
 
 def names_of_today() -> dict[tuple[str, str], str]:
@@ -85,9 +107,27 @@ def freeze_a_run(again: bool) -> None:
     (HERE / f"format_{FORMAT}.json").write_text(text + "\n", encoding="utf-8")
 
 
+def freeze_an_archive(again: bool) -> None:
+    """The archive of a small project with a calibration, light, with the layout of today."""
+    from hydromodpy.config.load import load
+    from hydromodpy.pipeline.calibrate import calibrate
+    from hydromodpy.pipeline.publish import publish
+    from tests.small_project import TEXT, small_file
+
+    target = HERE / f"archive_{VERSION}.zip"
+    if target.is_file() and not again:
+        return
+    target.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=HERE) as folder:
+        file = small_file(Path(folder), TEXT + SEARCH)
+        calibrate(load(file))
+        publish(file, target, fields=False)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--again", action="store_true", help="write both again")
     asked = parser.parse_args()
     freeze_the_names(asked.again)
     freeze_a_run(asked.again)
+    freeze_an_archive(asked.again)

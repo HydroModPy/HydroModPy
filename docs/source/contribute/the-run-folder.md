@@ -18,8 +18,8 @@ and nothing in it changes any more, except the notes, figures, exports, profile,
 publication records.
 
 `config.toml` is the project that was run, with the file or the `--set` each value came from.
-`provenance.json` holds the versions, the digest and licence of each input and the solver
-binaries. `fields.zarr` holds the fields on the mesh and the mesh itself, `final_state.zarr`
+`provenance.json` holds the versions, the digest and licence of each input, the solver binaries,
+and under `options` the value of every option that moves a number, the defaults included. `fields.zarr` holds the fields on the mesh and the mesh itself, `final_state.zarr`
 the last heads in double precision to start another run, and `tables/` one Parquet file per
 table. A run whose Model was changed by a script also has `edits.zarr`.
 
@@ -55,7 +55,19 @@ table footer and in the documents of the run. A newer format than the installed 
 is refused. An older one is read, and the names and units it used are converted through
 `hydromodpy/changes.toml`. When you change what a run stores, raise `FORMAT`, add the
 conversion, and freeze a new run with `python -m tests.frozen.make --again` before the format
-is published. `tests/frozen/README.md` explains the two frozen files.
+is published. `tests/frozen/README.md` explains the frozen files.
+
+## The archive
+
+`hmp publish` puts runs, calibrations and their data in an archive
+({doc}`/guides/share/share-a-simulation`). Archives go in bases that nobody can write again, so their
+layout has a number of its own, `VERSION` in `hydromodpy/runs/archive.py`. Its head lists what an
+archive holds.
+
+A key added to `archive.json` does not raise the number. A key that goes away or changes meaning
+does, and `read_archive` then converts the older ones. Freeze an archive of the new layout with
+`python -m tests.frozen.make`, and keep the ones of before: the tests read them all.
 
 The modules that own the folder are `runs/folder.py` (claim, heartbeat, seal),
-`runs/zarr_store.py` (fields and tables) and `runs/changes.py` (conversions).
+`runs/zarr_store.py` (fields and tables) and `runs/changes.py` (conversions). `runs/archive.py` reads an
+archive and `pipeline/publish.py` writes it.

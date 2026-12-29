@@ -1,7 +1,7 @@
 # The frozen formats
 
 A run or a project file of any published format still reads, with the names and units of
-today. This folder freezes that promise in two artifacts, and
+today. This folder freezes that promise in three artifacts, and
 `tests/architecture/test_frozen_formats.py` refuses to let it go:
 
 - `names.tsv`, one line per name a run or a project file has ever carried (`kind`, `name`,
@@ -12,12 +12,15 @@ today. This folder freezes that promise in two artifacts, and
   `tests/small_project.py`) solved once and zipped with the whole folder of the run, beside
   the min, mean and max of a few of its fields and two of its series. The test opens the zip,
   reads the run, exports two products, and compares those numbers to 1e-12.
+- `archive_<VERSION>.zip`, the archive of a small calibrated project, for the layout that
+  `VERSION` of `hydromodpy/runs/archive.py` numbers. Archives sit in shared bases where nobody
+  writes them again, so the test checks and reads each one that was ever frozen.
 
 Regenerate them with:
 
 ```bash
-python -m tests.frozen.make            # adds the names that are new, writes the run if there is none
-python -m tests.frozen.make --again    # writes both again, only before a format is published
+python -m tests.frozen.make            # adds the names that are new, writes what is not there
+python -m tests.frozen.make --again    # writes all again, only before a format is published
 ```
 
 `FORMAT` in `hydromodpy/store.py` is the single format integer; raise it in the commit that

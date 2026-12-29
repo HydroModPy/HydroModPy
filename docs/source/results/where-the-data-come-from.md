@@ -38,11 +38,11 @@ a positional error, which the score takes into account only if you declare it
 
 The public sources declare their licence when they download, and it travels with the file in its
 companion file in the cache. A URL source takes the licence you write in its `license` key, for
-instance {toml}`data.hydrography.sources.license`. A local file of yours has no key for it, so its licence
-is unknown.
+instance {toml}`data.hydrography.sources.license`. The licence of a local file of yours is unknown until
+you write it in {toml}`study.input_licenses`.
 
 Each run lists its inputs in `provenance.json`, with the licence of the ones a data source brought.
 The lockfile writes an unknown licence as undetermined. Undetermined does not mean forbidden. It
 means that nobody recorded the terms, so read the terms of the producer before you reuse or share
-the data. It also keeps the file out of a published copy ({doc}`can-i-check-what-was-run`). This
+the data. It also keeps the file out of an archive ({doc}`can-i-check-what-was-run`). This
 page is no legal advice. Cite the producer of the data a result relies on.

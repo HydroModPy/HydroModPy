@@ -23,6 +23,7 @@ from hydromodpy.errors import DataError, PipelineError
 from hydromodpy.io import sha256_file
 from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.pipeline.run import play_window, run
+from hydromodpy.runs.archive import CARD, read_archive
 from hydromodpy.runs.identity import edited
 from hydromodpy.runs.restart import run_named
 from hydromodpy.runs.run import Run, refuse_unfinished
@@ -211,16 +212,17 @@ def check_inputs(inputs: list[dict], root: Path) -> None:
     Raises
     ------
     DataError
-        When an input is withheld, gone or changed.
+        When an input is gone, changed, or left out of the archive.
     """
     problems = []
+    held = read_archive(root)["inputs"] if (root / CARD).is_file() else []
+    withheld = {row["path"]: row["get"] for row in held if not row["here"]}
     for row in inputs:
-        if row["path"] is None:
-            problems.append(f"one input is withheld from this folder, get it from {row['get']}")
-            continue
         path = root / row["path"]
         if not path.is_file():
-            problems.append(f"{row['path']} is gone")
+            where = withheld.get(row["path"])
+            said = f"is not in this archive, get it from {where}" if where else "is gone"
+            problems.append(f"{row['path']} {said}")
         elif sha256_file(path) != row["sha256"]:
             problems.append(f"{row['path']} changed")
     if problems:

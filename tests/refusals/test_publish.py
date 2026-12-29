@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import socket
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -13,14 +15,16 @@ import pytest
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, DataError, NotFoundError, StoreError, UsageError
 from hydromodpy.io import atomic_write_text
+from hydromodpy.pipeline.publish import publish
 from hydromodpy.pipeline.replay import check_inputs
 from hydromodpy.platform import host_name
 from hydromodpy.runs import folder, identity
+from hydromodpy.runs.archive import CARD, FILES, read_archive, unfolded, verify
 from hydromodpy.runs.deliver import HostBlock, check_host_key, credential_for, deliver
 from hydromodpy.runs.privacy import clean, privacy
-from hydromodpy.runs.publish import publish, verify
 from hydromodpy.runs.run import open
 from tests.scenarios.test_publish import FakeFTPServer, credentials_file, make_project
+from tests.small_project import TEXT, small_file
 
 
 def broken_seal(scratch: Path):
@@ -116,9 +120,8 @@ def test_a_sealed_document_that_names_an_outside_path_is_refused(scratch):
 
 
 def test_verify_on_a_folder_that_is_no_publication(scratch):
-    assert verify(scratch) == [
-        f"{scratch} holds no ro-crate-metadata.json, it is no published folder"
-    ]
+    (said,) = verify(scratch)
+    assert "holds no archive.json, it is no archive" in said
 
 
 def test_deliver_to_an_unknown_scheme_is_refused(scratch):
@@ -272,10 +275,92 @@ def test_a_withheld_input_is_refused_with_where_to_get_it(scratch):
     run, _ = make_project(scratch)
     target = scratch / "published"
     publish(run, target)
-    rows = identity.provenance_of(target / "runs" / "demo")["inputs"]
-    withheld = [row for row in rows if row["path"] is None]
+    withheld = [row for row in read_archive(target)["inputs"] if not row["here"]]
     assert withheld and all(row["get"] for row in withheld)
     with pytest.raises(DataError) as caught:
-        check_inputs(withheld, target)
-    assert caught.value.code == "E206" and "get it from" in str(caught.value)
-    assert all(row["get"] in str(caught.value) for row in withheld)
+        check_inputs(identity.provenance_of(target / "runs" / "demo")["inputs"], target)
+    assert caught.value.code == "E206"
+    for row in withheld:
+        assert f"{row['path']} is not in this archive, get it from {row['get']}" in str(
+            caught.value
+        )
+
+
+# -- an archive that someone else made --------------------------------------------------------
+
+
+def zip_of(path: Path, members: dict[str, bytes]) -> Path:
+    """A zip with these members, whatever their names."""
+    with zipfile.ZipFile(path, "w") as file:
+        for name, content in members.items():
+            file.writestr(name, content)
+    return path
+
+
+@pytest.mark.parametrize("name", ["../escaped.txt", "/tmp/escaped.txt", "a/../../escaped.txt"])
+def test_an_archive_that_writes_outside_its_folder_is_refused(scratch, name):
+    bad = zip_of(scratch / "bad.zip", {"x/archive.json": b"{}", name: b"no"})
+    with pytest.raises(StoreError, match="would write outside its folder"), unfolded(bad):
+        pass
+    assert not (scratch / "escaped.txt").exists()
+    assert [p.name for p in scratch.iterdir()] == ["bad.zip"], "nothing is left beside it"
+
+
+def test_a_tar_with_a_link_out_of_its_folder_is_refused(scratch):
+    path = scratch / "bad.tar"
+    with tarfile.open(path, "w") as file:
+        link = tarfile.TarInfo("x/archive.json")
+        link.type, link.linkname = tarfile.SYMTYPE, "../../secret"
+        file.addfile(link)
+    with pytest.raises(StoreError, match="is refused"), unfolded(path):
+        pass
+
+
+def test_a_file_that_is_no_archive_is_refused(scratch):
+    (scratch / "a.zip").write_text("no zip")
+    with pytest.raises(StoreError, match="no zip and no tar"):
+        read_archive(scratch / "a.zip")
+    with pytest.raises(StoreError, match="holds no archive.json"):
+        read_archive(zip_of(scratch / "b.zip", {"x/readme": b""}))
+
+
+def test_an_archive_of_a_newer_layout_is_refused_with_what_to_do(scratch):
+    run, _ = make_project(scratch)
+    target = publish(run, scratch / "published")
+    card = json.loads((target / CARD).read_text())
+    (target / CARD).write_text(json.dumps(card | {"a_new_key": 1}))
+    assert read_archive(target)["a_new_key"] == 1, "a key nobody knows is no reason to refuse"
+    (target / CARD).write_text(json.dumps(card | {"version": "2"}))
+    with pytest.raises(StoreError, match="upgrade HydroModPy") as caught:
+        read_archive(target)
+    assert caught.value.code == "E824"
+
+
+def test_verify_names_what_was_done_to_an_archive(scratch):
+    run, _ = make_project(scratch)
+    target = publish(run, scratch / "published")
+    with (target / FILES).open("a") as file:
+        file.write("0  ../../etc/passwd\n")
+    (target / "cache.pkl").write_bytes(b"")
+    (target / "README.md").unlink()
+    said = "; ".join(verify(target))
+    assert "../../etc/passwd is a place outside the archive" in said
+    assert "README.md is missing" in said
+    assert "cache.pkl may run code" in said
+    assert "files.sha256 is not the one archive.json was written with" in said
+
+
+def test_two_projects_do_not_go_in_one_archive(scratch):
+    one, _ = make_project(scratch / "a")
+    two, _ = make_project(scratch / "b")
+    with pytest.raises(UsageError, match="are several projects"):
+        publish([one, two], scratch / "out")
+    with pytest.raises(UsageError, match="nothing to publish"):
+        publish([], scratch / "out")
+
+
+def test_an_attached_file_that_is_not_there_is_refused(scratch):
+    small_file(scratch / "project", TEXT + '[study]\nattached = ["analysis.py"]\n')
+    with pytest.raises(UsageError, match=r"attached names 'analysis.py'"):
+        publish(scratch / "project" / "project.toml", scratch / "out")
+    assert not (scratch / "out").exists()

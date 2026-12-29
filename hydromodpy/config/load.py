@@ -491,6 +491,24 @@ def _layers_of(path: Path, root: Path, reading: tuple[Path, ...] = ()) -> list[_
     return [*layers, _Layer(str(path.relative_to(root, walk_up=True)), values, prefix, unset)]
 
 
+def files_of(path: Path | str) -> list[Path]:
+    """A project file and the files its `base` names, at any depth, the first bases first.
+
+    Parameters
+    ----------
+    path : Path | str
+        Project file.
+
+    Returns
+    -------
+    list[Path]
+        Absolute paths, each one once.
+    """
+    path = Path(path).resolve()
+    root = root_of(path)
+    return list(dict.fromkeys((root / layer.origin).resolve() for layer in _layers_of(path, root)))
+
+
 def _texts_of(values: dict, key: str, path: Path) -> tuple[str, ...]:
     """Take a text, or a list of texts, out of the top of a file.
 

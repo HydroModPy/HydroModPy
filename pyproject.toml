@@ -95,7 +95,7 @@ mesh = ["gmsh>=4.15.2,<5"]
 # PETSc and petsc4py come from conda-forge in practice; this extra marks the
 # Boussinesq engine = "petsc" for a pip install that has PETSc already.
 petsc = ["petsc4py>=3.22,<4"]
-# The sftp delivery of runs/publish.
+# The sftp delivery of an export.
 sftp = ["paramiko>=3.4,<5"]
 # Every functional extra, the way a container installs them.
 all = ["hydromodpy[calibration,mesh,sftp]"]

@@ -434,9 +434,15 @@ def test_a_base_file_names_the_data_folder_from_its_own_place(scratch):
 
 
 def test_a_published_copy_keeps_no_way_to_the_shared_folder(scratch):
+    from hydromodpy.pipeline.publish import publish
+    from hydromodpy.pipeline.replay import replay
     from hydromodpy.pipeline.run import run
-    from hydromodpy.runs.publish import publish
+    from hydromodpy.runs.run import open as open_run
 
     done = run(shared_project(scratch, "first"))
-    publish([done], scratch / "copy")
-    assert load(scratch / "copy" / "runs" / "small" / "config.toml").data.folder == Path(".")
+    publish([done], scratch / "copy", all_inputs=True)
+    folder = load(scratch / "copy" / "runs" / "small" / "config.toml").data.folder
+    assert folder == Path("inputs/shared"), "the shared folder came with what was read in it"
+    (scratch / "shared").rename(scratch / "gone")
+    _, gaps = replay(open_run(scratch / "copy" / "runs" / "small"))
+    assert max(gaps.values()) == 0.0

@@ -188,6 +188,7 @@ platform.py	FIRST_RETRY_S	machine	The first wait before such a rename is tried a
 platform.py	PROJECT_TREE_DEPTH	machine	The longest path HydroModPy adds under a project folder.
 platform.py	RETRY_ATTEMPTS	machine	Windows holds a file an antivirus reads, so a rename is tried again.
 platform.py	WINDOWS_PATH_LIMIT	machine	Windows refuses a longer path.
+runs/archive.py	VERSION	code	The version of the layout of an archive.
 runs/folder.py	BEAT_S	machine	A run says it is alive every 30 seconds.
 runs/folder.py	SILENT_S	machine	A run of another machine silent for six hours is taken for dead.
 runs/formats.py	SHAPEFILE_NAME	code	The Shapefile format allows ten characters in a column name.
