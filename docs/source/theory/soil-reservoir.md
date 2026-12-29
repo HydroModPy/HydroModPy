@@ -375,8 +375,9 @@ each window takes its own periods. This is possible because the reservoir never 
 ## Columns and capacity classes
 
 Without a capacity map ({toml}`data.soil_capacity` or a map of {toml}`model.soil.capacity`), each cell of the rain and ETP grid is one column with the same
-RU. With it, the pixels of the raster in each cell are sorted by capacity and cut into ten classes
-of equal pixel count. Each class is a column of capacity
+RU. With it, the pixels of the raster that lie inside the catchment are sorted by capacity in each
+cell and cut into ten classes of equal pixel count. A cell with no such pixel takes the classes of
+the whole catchment. Each class is a column of capacity
 $\mathrm{RU} \times (\text{class mean} / \text{raster mean})$, so a written value stays the
 mean capacity and the raster only spreads it. A capacity spread below the cell belongs to the
 family of {cite:t}`moore2007`, and these classes are our choice. The basin value of a flux gives

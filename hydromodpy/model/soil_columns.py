@@ -2,7 +2,8 @@
 
 A forcing grid of ``ny * nx`` cells is represented either as one uniform column per cell
 or as up to ``capacity.classes`` equal-count available-water-capacity (RU) classes per
-cell sampled from a capacity raster (mm). Each column carries:
+cell, sampled from the pixels of a capacity raster (mm) inside the catchment outline. Each
+column carries:
 
 - ``cell_fraction``: share of its forcing cell covered by the class (sums to 1 per cell),
 - ``basin_weight``: ``cell_fraction * cell_weight`` (sums to 1 over the catchment),
@@ -144,9 +145,13 @@ def capacity_classes(
     crs: str,
     bbox: tuple[float, float, float, float] | None,
     weights: np.ndarray,
+    outline: object | None,
     n_classes: int = 10,
 ) -> SoilColumns:
     """Partition each forcing cell into up to ``n_classes`` equal-count RU classes (mm).
+
+    Only the pixels inside ``outline`` count. A cell without any takes the classes of the whole
+    catchment.
 
     Parameters
     ----------
@@ -163,6 +168,9 @@ def capacity_classes(
         `Site.bounds`.
     weights : np.ndarray
         Share of the catchment in each forcing cell, from `model.soil_columns.cell_weights`.
+    outline : object | None
+        Catchment polygon (shapely), None to keep all pixels of the grid. Set in
+        `model.soil.soil_of`.
     n_classes : int, optional
         Most classes per forcing cell, each with an equal number of pixels. From
         `SoilCapacity.classes`.
@@ -175,8 +183,11 @@ def capacity_classes(
     Raises
     ------
     DataError
-        When the raster holds negative values, misses a forcing cell or averages 0 mm (E201).
+        When the raster holds negative values, misses the catchment or a forcing cell it reaches, or
+        averages 0 mm (E201).
     """
+    from shapely import contains_xy
+
     dx, dy = _grid_steps(x, y, bbox)
     px, py, values = _raster_pixels(
         capacity, crs, (x.min() - dx, y.min() - dy, x.max() + dx, y.max() + dy)
@@ -185,7 +196,22 @@ def capacity_classes(
     ix = _nearest_center(px, x, dx)
     iy = _nearest_center(py, y, dy)
     inside = (np.abs(px - x[ix]) <= dx / 2) & (np.abs(py - y[iy]) <= dy / 2)
+    in_grid = np.bincount((iy * nx + ix)[inside], minlength=n_cells)
+    for c in np.flatnonzero((in_grid == 0) & (weights > 0.0)):
+        iy_c, ix_c = divmod(int(c), nx)
+        raise DataError(
+            f"[data.soil_capacity] has no valid pixel in forcing cell ({x[ix_c]:.0f}, {y[iy_c]:.0f}), "
+            "extend the raster or narrow the forcing extent",
+            code="E201",
+        )
+    if outline is not None:
+        inside &= contains_xy(outline, px, py)
     inside_values = values[inside]
+    if inside_values.size == 0:
+        raise DataError(
+            "[data.soil_capacity] has no valid pixel inside the catchment, extend the raster",
+            code="E201",
+        )
     if (inside_values < 0).any():
         raise DataError(
             f"[data.soil_capacity] contains negative values (min {float(inside_values.min()):g} mm), "
@@ -202,11 +228,7 @@ def capacity_classes(
         pixels = sorted_values[bounds[c] : bounds[c + 1]]
         iy_c, ix_c = divmod(c, nx)
         if pixels.size == 0:
-            raise DataError(
-                f"[data.soil_capacity] has no valid pixel in forcing cell ({x[ix_c]:.0f}, {y[iy_c]:.0f}), "
-                "extend the raster or narrow the forcing extent",
-                code="E201",
-            )
+            pixels = inside_values
         groups = [g for g in np.array_split(np.sort(pixels), n_classes) if g.size > 0]
         for j, group in enumerate(groups):
             cell_idx.append(c)

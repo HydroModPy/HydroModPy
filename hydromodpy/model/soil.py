@@ -943,7 +943,7 @@ def compute_soil(
     columns = (
         uniform_columns(x, y, weights)
         if capacity is None
-        else capacity_classes(capacity, x, y, crs, bbox, weights, options.capacity.classes)
+        else capacity_classes(capacity, x, y, crs, bbox, weights, outline, options.capacity.classes)
     )
     maps = maps or {}
     columns = with_maps(

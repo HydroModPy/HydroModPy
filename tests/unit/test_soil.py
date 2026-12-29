@@ -335,11 +335,53 @@ def test_capacity_classes_preserve_basin_mean_and_cell_fractions():
     raster = Raster(vals, TRANSFORM_A, "EPSG:2154", -9999.0)
 
     weights = cell_weights(x, y, outline)
-    columns = capacity_classes(raster, x, y, "EPSG:2154", bbox, weights)
+    columns = capacity_classes(raster, x, y, "EPSG:2154", bbox, weights, outline)
     assert np.bincount(columns.cell_index).tolist() == [10] * 6
     assert columns.basin_weight.sum() == pytest.approx(1.0, rel=1e-13)
     assert columns.ru_shape @ columns.basin_weight == pytest.approx(1.0, rel=1e-13)
     assert columns.cell_fraction.reshape(6, 10).sum(axis=1) == pytest.approx(np.ones(6))
+
+
+def _halves(west, east):
+    """An 80 by 80 raster of 100 m pixels over two 4 km cells, one capacity per cell half."""
+    vals = np.full((80, 80), east, dtype="float32")
+    vals[:, :20] = west
+    return Raster(vals, (100.0, 0.0, 0.0, 0.0, -100.0, 8000.0), "EPSG:2154", -9999.0)
+
+
+def test_capacity_classes_read_only_the_pixels_of_the_catchment():
+    from shapely.geometry import box
+
+    x, y, bbox = np.array([2000.0, 6000.0]), np.array([4000.0]), (0.0, 0.0, 8000.0, 8000.0)
+    outline = box(500, 3000, 1500, 5000)  # on the 80 mm soils of the first cell only
+    weights = cell_weights(x, y, outline)
+    columns = capacity_classes(_halves(80.0, 200.0), x, y, "EPSG:2154", bbox, weights, outline)
+    assert columns.raster_mean_mm == pytest.approx(80.0)
+    # the second cell, out of the catchment, takes the soils of the catchment
+    np.testing.assert_allclose(columns.ru_shape, 1.0)
+    assert set(columns.cell_index) == {0, 1}
+
+    whole = capacity_classes(_halves(80.0, 200.0), x, y, "EPSG:2154", bbox, weights, None)
+    assert whole.raster_mean_mm == pytest.approx(140.0)
+
+
+@pytest.mark.parametrize(
+    ("west", "east", "fragment"),
+    [
+        (-9999.0, 200.0, "no valid pixel inside the catchment"),
+        (-9999.0, -9999.0, "no valid pixel in forcing cell"),
+        (-5.0, 200.0, "negative values"),
+    ],
+)
+def test_capacity_classes_refuse_a_raster_that_misses_the_catchment(west, east, fragment):
+    from shapely.geometry import box
+
+    x, y, bbox = np.array([2000.0, 6000.0]), np.array([4000.0]), (0.0, 0.0, 8000.0, 8000.0)
+    outline = box(500, 3000, 1500, 5000)
+    with pytest.raises(DataError, match=fragment):
+        capacity_classes(
+            _halves(west, east), x, y, "EPSG:2154", bbox, cell_weights(x, y, outline), outline
+        )
 
 
 def test_catchment_cell_means_respects_outline_and_bounds():

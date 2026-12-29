@@ -235,6 +235,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Numbers
 
+- A soil capacity map is read inside the catchment only. It was read over the whole weather cells, so the capacity of a small catchment took in the soils around it: 140 mm in place of 80 mm on a test catchment. A single capacity gives the same numbers as before.
 - The Strahler order no longer rises by one on the cell where a stream leaves the DEM. Only these cells change, 6 to 33 of them on five test DEMs. The width of an SFR reach that leaves the DEM follows its order when `width.by_order` is used, so it can change too.
 - When several cells of the snap window have the largest accumulation, the outlet goes to the nearest one. Whitebox took the first one in the order of the rows.
 - `terrain_engine = "numpy_d8"` with `conditioning = "fill"` gives a filled flat the slope Whitebox gave, about 1e-10 m per cell, in place of the smallest step a float64 holds. The path of the water across a filled flat can change. A hole of the DEM stays a hole, where it was filled. The stored terrain products are computed again.
