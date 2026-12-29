@@ -7,7 +7,9 @@ All files are written by the test itself. No network: the BRGM sources are not c
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -301,16 +303,15 @@ def test_an_empty_csv_code_gives_no_zone_and_the_others_no_decimals(scratch):
 def test_a_50k_map_missing_a_department_is_refused_and_not_cached(
     scratch, monkeypatch, answer, code
 ):
-    import zipfile
-
     def download(call, url, path, *a, **k):
         if answer == "unreachable":
             raise DataError("HTTP GET failed: status 500", code="E205")
         if answer == "a broken zip":
-            path.write_text("not a zip")
-        else:
-            with zipfile.ZipFile(path, "w") as zf:
-                zf.writestr("readme.txt", "empty")
+            path.write_text("<p>Site under maintenance</p>")
+            return SimpleNamespace(content_type="text/html")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("readme.txt", "empty")
+        return SimpleNamespace(content_type="application/zip")
 
     monkeypatch.setattr(geology.http, "download", download)
     monkeypatch.setattr(geology.france, "departments_in_bbox", lambda box: ["035"])
@@ -318,3 +319,28 @@ def test_a_50k_map_missing_a_department_is_refused_and_not_cached(
         geology.fetch_brgm_50k(scratch, BOX, Call.local(scratch))
     assert info.value.code == code
     assert not list(scratch.glob("geology_brgm_50k_*.gpkg"))
+
+
+@pytest.mark.parametrize("answer", ["a page", "a zip cut in its middle"])
+def test_a_bad_answer_in_place_of_the_national_archive_is_not_kept(scratch, monkeypatch, answer):
+    """The BRGM answered 200 with a page of maintenance, which was then read as the archive."""
+
+    def download(call, url, path, *a, **k):
+        if answer == "a page":
+            path.write_text("<html><p>Site under maintenance</p></html>")
+            return SimpleNamespace(content_type="text/html")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("map.shp", np.random.default_rng(0).bytes(4000))
+        whole = path.read_bytes()
+        path.write_bytes(whole[:1000] + bytes(1000) + whole[2000:])  # its last record is there
+        return SimpleNamespace(content_type="application/zip")
+
+    monkeypatch.setattr(geology.http, "download", download)
+    archive = scratch / geology.BRGM_1M_ARCHIVE
+    archive.write_text("the page an older version kept")
+    says = "It says: Site under maintenance" if answer == "a page" else "gave no whole zip file"
+    with pytest.raises(DataError, match=says) as info:
+        geology.fetch_brgm_1m(scratch, BOX, Call.local(scratch))
+    assert info.value.code == "E204"
+    assert not archive.exists()
+    assert ("It says" in info.value.message) == (answer == "a page")

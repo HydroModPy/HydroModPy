@@ -14,6 +14,7 @@ from shapely.geometry import Point, box
 from hydromodpy.campaign import sites as sites_module
 from hydromodpy.campaign.sites import (
     CAMPAIGN_COLUMNS,
+    MISSING_COLUMN,
     points_of,
     read,
     table,
@@ -173,13 +174,14 @@ def test_with_calibrated_puts_the_parameters_of_a_former_run_in_the_next_table()
 
 def test_the_results_of_a_campaign_carry_their_si_unit_into_the_next_table():
     sites = frame_of([{"site": "a"}], [Point(0, 0)])
-    written = {name: ["x"] for name in CAMPAIGN_COLUMNS}
+    written = {name: ["x"] for name in (*CAMPAIGN_COLUMNS, MISSING_COLUMN)}
     results = pd.DataFrame({"site": ["a"], "model.K": [1e-4], "model.Sy": [0.1], **written})
     for out in (with_calibrated(sites, results), table(results)):
         assert out["model.K"].tolist() == [
             "0.0001 m/s"
         ]  # a table in m/day refuses it, not misreads
         assert out["model.Sy"].tolist() == [0.1]
+        assert MISSING_COLUMN not in out.columns
 
 
 # -- the options and the design ---------------------------------------------------------------------

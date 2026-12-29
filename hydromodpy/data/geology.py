@@ -11,6 +11,7 @@ import hashlib
 import os
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -613,6 +614,44 @@ def _clip(gdf: Any, bbox: tuple) -> Any:
     return gpd.clip(gdf, gpd.GeoDataFrame(geometry=[box(*bbox)], crs="EPSG:2154"))
 
 
+def _brgm_archive(archive: Path, call: Call, into: Path) -> None:
+    """Unpack an archive of the BRGM, downloaded unless a good one is there.
+
+    The site answers with a page, and no error, when it is under maintenance: nothing of it is kept.
+
+    Parameters
+    ----------
+    archive : Path
+        File of the archive in the cache, named as on the site. Set in `data.geology.fetch_brgm_1m`
+        or `data.geology._department_gpkg`.
+    call : Call
+        Bounds and addresses of the download.
+    into : Path
+        Folder that receives the files of the archive.
+
+    Raises
+    ------
+    DataError
+        When the download fails, or gives something else than a whole zip file.
+    """
+    url, words = f"{http.network_of(call).addresses.brgm_maps}/{archive.name}", ""
+    if not zipfile.is_zipfile(archive):
+        archive.unlink(missing_ok=True)
+        got = http.download(call, url, archive)
+        words = http.first_words(archive, got.content_type)
+    try:
+        with zipfile.ZipFile(archive) as packed:
+            packed.extractall(into)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+        archive.unlink()
+        raise DataError(
+            f"{url} gave no whole zip file, the site may be under maintenance"
+            + (f". It says: {words}" if words else "")
+            + ". Nothing was kept, run again later",
+            code="E204",
+        ) from error
+
+
 def fetch_brgm_1m(folder: Path, bbox: tuple, call: Call, force: bool = False) -> Path:
     """The 1:1M map cropped to `bbox`, built from the national archive kept in `folder`.
 
@@ -645,12 +684,8 @@ def fetch_brgm_1m(folder: Path, bbox: tuple, call: Call, force: bool = False) ->
     archive = folder / BRGM_1M_ARCHIVE
     with FileLock(f"{archive}.lock"):
         if not national.exists():
-            if not archive.exists():
-                url = f"{http.network_of(call).addresses.brgm_maps}/{BRGM_1M_ARCHIVE}"
-                http.download(call, url, archive)
             with tempfile.TemporaryDirectory(prefix="_brgm_1m_extract_", dir=folder) as unpacked:
-                with zipfile.ZipFile(str(archive)) as zf:
-                    zf.extractall(unpacked)
+                _brgm_archive(archive, call, Path(unpacked))
                 import geopandas as gpd
 
                 _write_gpkg(gpd.read_file(str(_shapefile(Path(unpacked)))), national)
@@ -697,25 +732,14 @@ def _department_gpkg(code: str, folder: Path, call: Call) -> Path:
     with FileLock(f"{archive}.lock"):
         if gpkg.exists():
             return gpkg
-        if not archive.exists():
-            try:
-                address = http.network_of(call).addresses.brgm_maps
-                http.download(call, f"{address}/{BRGM_50K_ARCHIVE.format(dept=code)}", archive)
-            except DataError as error:
-                raise DataError(
-                    f"the 1:50K map of department {code} could not be downloaded "
-                    f"({error.message}). Run again later, or use source = 'brgm_1m'",
-                    code="E205",
-                ) from error
         dept_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with zipfile.ZipFile(str(archive)) as zf:
-                zf.extractall(str(dept_dir))
-        except zipfile.BadZipFile as error:
-            archive.unlink(missing_ok=True)
+            _brgm_archive(archive, call, dept_dir)
+        except DataError as error:
             raise DataError(
-                f"the 1:50K archive of department {code} is no zip file. Run again to download it",
-                code="E204",
+                f"the 1:50K map of department {code} could not be downloaded "
+                f"({error.message}). Run again later, or use source = 'brgm_1m'",
+                code=error.code,
             ) from error
         found = list(dept_dir.rglob(f"*{FGEOL_LAYER}.shp"))
         if not found:

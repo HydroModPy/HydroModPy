@@ -166,3 +166,9 @@ def test_the_chain_walks_on_narrow_bounds() -> None:
     assert len(np.unique(found.sample()["Ss"])) > 5
     kept = sample_of(found)
     assert [one["Ss"] for one in kept] == found.sample()["Ss"].tolist()  # fewer than the draws kept
+
+
+def test_cma_plays_its_whole_budget_when_no_generation_fits_its_end() -> None:
+    found = search(rough, names(2), method="cma_es", popsize=6, max_trials=16)
+    assert (len(found.trials), found.status) == (16, "budget")
+    assert found.best.cost == min(trial.cost for trial in found.trials)

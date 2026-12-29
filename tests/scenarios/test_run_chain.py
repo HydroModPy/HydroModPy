@@ -14,7 +14,7 @@ from hydromodpy.errors import ConfigError, DisplayError, PipelineError, SolverEr
 from hydromodpy.model.wells import Well
 from hydromodpy.pipeline.prepare import prepare
 from hydromodpy.pipeline.replay import replay
-from hydromodpy.pipeline.run import run
+from hydromodpy.pipeline.run import after_its_twin, run
 from hydromodpy.runs.catalog import purge
 from hydromodpy.runs.folder import RunFolder, now, reopen, write_outcome
 from hydromodpy.runs.identity import edits_between
@@ -86,6 +86,21 @@ def test_a_run_solved_elsewhere_now_is_refused_and_leaves_no_folder(scratch):
     first = run(small(scratch), on_step=ask_again)
     assert refused and first.status == "completed"
     assert [p.name for p in (scratch / "runs").iterdir()] == ["small"]
+
+
+def test_a_kept_trial_waits_for_the_run_that_solves_it_now(scratch):
+    """Two sessions with one answer: the second said it did not converge, its search had."""
+    looks = iter(["E507", "E507", None, "E504"])
+
+    def play():
+        if (code := next(looks)) is not None:
+            raise PipelineError("another run", code=code)
+        return "cal"
+
+    call = Call.local(scratch)
+    assert after_its_twin(play, call) == "cal"
+    with pytest.raises(PipelineError, match="E504"):  # any other refusal is said at once
+        after_its_twin(play, call)
 
 
 def test_a_failed_solve_names_the_folder_where_its_files_are_now(scratch):

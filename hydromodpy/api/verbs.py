@@ -19,6 +19,7 @@ import pandas as pd
 from hydromodpy.api.play import refuse_many_sites
 from hydromodpy.api.play import run as play
 from hydromodpy.calibration.journal import Session, open_session
+from hydromodpy.calibration.report import why_not_completed
 from hydromodpy.call import Call, request_stop
 from hydromodpy.config.load import load, read_assignments, value_of
 from hydromodpy.config.schema import ProjectBase
@@ -262,7 +263,8 @@ def _session_shown(session: Session) -> dict[str, Any]:
     """
     if session.status != "completed":
         raise CalibrationError(
-            f"{session.name} did NOT converge, what it found is in {session.path / 'report.md'}",
+            f"{session.name}: {why_not_completed(session.document)}. What it found is in "
+            f"{session.path / 'report.md'}",
             code="E600",
         )
     return session_described(session)

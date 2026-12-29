@@ -240,6 +240,47 @@ def _good(phase: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def why_not_completed(document: Mapping[str, Any]) -> str:
+    """Why a session is not completed, in one line for the terminal.
+
+    Parameters
+    ----------
+    document : Mapping[str, Any]
+        Content of session.json, from `calibration.journal.Journal`.
+
+    Returns
+    -------
+    str
+        The searches that stopped too early, else the runs that could not be made.
+    """
+    each = []
+    for phase in document["phases"]:
+        each += [
+            (phase["name"] if site is None else f"{phase['name']} of {site}", row)
+            for site, row in (phase.get("sites") or {None: phase}).items()
+        ]
+    early = [
+        f"{name} did NOT converge in {row['trials']} trials"
+        + (f", {row['says']}" if row["says"] else "")
+        for name, row in each
+        if row["status"] == "partial"
+    ]
+    if any(row["status"] == "partial" and row["trials"] >= row["max_trials"] for _, row in each):
+        early[-1] += ". Raise max_trials to go on"
+    if early:
+        return "; ".join(early)
+    lost = [
+        f"{run} could not be made ({why})"
+        for _, row in each
+        for run, why in (row.get("unrecorded") or {}).items()
+    ]
+    return (
+        "every search ended by its own rule, but the run "
+        + ", ".join(lost)
+        + ". The same command tries again"
+    )
+
+
 def _phase(phase: Mapping[str, Any]) -> list[str]:
     """Write the section of one phase, or of one of its sites.
 

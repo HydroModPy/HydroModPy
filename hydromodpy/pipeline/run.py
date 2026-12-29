@@ -100,6 +100,9 @@ from hydromodpy.runs.run import open as open_folder
 from hydromodpy.solvers import Sim, StepView, module_of, play, read, solve
 from hydromodpy.solvers.forcing import APPLIED_FORCING
 
+TWIN_S = 1.0
+"""Seconds between two looks at a run that computes the same solution."""
+
 SOLUTION_SECTIONS = ("site", "data", "mesh", "model", "solver", "transport")
 """Sections that move a number, with the keys of `SOLUTION_RUN_KEYS` in [run]."""
 
@@ -187,6 +190,33 @@ class Window:
     periods: slice
     chain: str | None = None  # run_id of the first window, None in the first one
     previous: Run | None = None
+
+
+def after_its_twin(play: Callable[[], Any], call: Call) -> Any:
+    """What `play` gives, once no other run computes the same solution.
+
+    The run that is waited for may then be the one of this project too.
+
+    Parameters
+    ----------
+    play : Callable[[], Any]
+        Function that makes a run.
+    call : Call
+        Call whose stop flag ends the wait.
+
+    Returns
+    -------
+    Any
+        What `play` gives.
+    """
+    while True:
+        try:
+            return play()
+        except PipelineError as error:
+            if error.code != "E507":
+                raise
+        check_stop(call)
+        time.sleep(TWIN_S)
 
 
 def run(

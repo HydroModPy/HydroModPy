@@ -21,7 +21,7 @@ from hydromodpy.api.verbs import report
 from hydromodpy.call import Call
 from hydromodpy.campaign.calibrate import calibrate, site_projects
 from hydromodpy.config.load import load
-from hydromodpy.errors import CalibrationError
+from hydromodpy.errors import CalibrationError, HmpError
 from hydromodpy.pipeline.calibrate import plan
 from hydromodpy.pipeline.run import run
 from tests.small_project import TEXT, small
@@ -244,3 +244,18 @@ def test_the_answer_keeps_the_values_of_every_phase(folder):
     session = calibrate(load(file), parallel=1)
     assert set(session.values) == {"K.relief_low", "K.relief_high", "Sy"}
     assert "model.K" not in session.document["fixed"]
+
+
+def test_a_site_that_cannot_be_prepared_is_named(folder):
+    """A session on many sites said what was wrong, and not where."""
+    rows = (folder / "sites_plain.csv").read_text().splitlines()
+    cells = ["calibration.targets.head.cell", '"[0, 5, 8]"', '"[0, 50, 8]"', *['"[0, 5, 8]"'] * 2]
+    lines = [f"{row},{cell}" for row, cell in zip(rows, cells, strict=True)]
+    (folder / "sites_cell.csv").write_text("\n".join(lines) + "\n")
+    file = folder / "proj_cell.toml"
+    file.write_text(STEADY + CAL.format(name="cell", param="", budget=2, table="sites_cell.csv"))
+    project = load(file)
+    with pytest.raises(HmpError, match=r"HMPY\.E\d+: b: "):
+        calibrate(project, parallel=1)
+    with pytest.raises(HmpError, match=r"HMPY\.E\d+: b: "):
+        plan(project, sites=site_projects(project, Call.local(folder)))

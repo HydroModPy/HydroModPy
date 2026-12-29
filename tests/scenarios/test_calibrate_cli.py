@@ -126,7 +126,8 @@ def test_phase_and_seed_then_the_whole_project(root, capsys):
 
 def test_a_session_that_did_not_converge_exits_21(root, capsys):
     assert main(["run", str(root / "nc.toml"), "-o", "json"]) == 21
-    assert "did NOT converge" in capsys.readouterr().err
+    said = " ".join(capsys.readouterr().err.split())
+    assert "did NOT converge in 2 trials" in said and "Raise max_trials" in said
     session = open_session(root / "sessions" / "nc")
     assert session.status == "partial"
 

@@ -123,16 +123,9 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
     used = 0
     restarts = options.restarts
     settled = False
-    says = ""
     try:
         while True:
             if used >= budget and not es.stop():
-                break
-            if budget - used < options.popsize and not es.stop():
-                says = (
-                    f"the last {budget - used} trials of the budget do not fit a whole "
-                    f"generation of {options.popsize} points, the search stops here"
-                )
                 break
             if es.stop():
                 if restarts > 0:
@@ -142,6 +135,8 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
                     continue
                 settled = True  # cma's own rule fired and no restart is left
                 break
+            # a generation larger than what is left of the budget is cut by the search, which plays
+            # its first points and ends there
             generation = np.asarray(es.ask(), dtype=float)
             trials = yield space.from_unit(generation)
             used += len(trials)
@@ -159,7 +154,7 @@ def cma_es(space: Space, options: CmaEsOptions, rng: np.random.Generator, budget
             )
     except BudgetSpent:
         settled = False
-    return Answer(best_of(seen), settled=settled, says=says)
+    return Answer(best_of(seen), settled=settled)
 
 
 class DeOptions(Options):

@@ -44,6 +44,7 @@ from hydromodpy.call import Call, Clock
 from hydromodpy.errors import CalibrationError
 from hydromodpy.events import count, doing, note, warn
 from hydromodpy.io import sha256_value
+from hydromodpy.pipeline.run import after_its_twin
 from hydromodpy.pipeline.trial import Brief, Played, play_trial, record_trial
 from hydromodpy.runs.folder import stem_of
 from hydromodpy.scoring import MetricNumbers
@@ -258,6 +259,31 @@ def starts_of(options: CalibrationOptions, phase: PhaseOptions, method: str) -> 
     return 1
 
 
+def refuse_no_sign(method: str, phase: PhaseOptions, signed: bool) -> None:
+    """Refuse a method that follows the sign of the misfit when the targets give none.
+
+    Parameters
+    ----------
+    method : str
+        Name of the method of the phase.
+    phase : PhaseOptions
+        Phase to play.
+    signed : bool
+        True when every target of the phase gives a signed misfit.
+
+    Raises
+    ------
+    CalibrationError
+        When the method needs a sign and a target has none.
+    """
+    if method_named(method)[1].signed and not signed:
+        raise CalibrationError(
+            f"{method} follows a misfit that has a sign, which the targets of {phase.name} do not "
+            "give: use the metric distance_gap or mean_gap, or another method",
+            code="E602",
+        )
+
+
 def search_group(
     stage: Stage, group: Group, at_once: int, keep: str | int, last: bool
 ) -> tuple[Result, dict]:
@@ -326,13 +352,7 @@ def search_group(
         )
 
     seeking = seeking_in(space, stage.options.seed, at_once)
-    if seeking.method.signed and not signed:
-        raise CalibrationError(
-            f"{seeking.name} follows a misfit that has a sign, which the targets of "
-            f"{phase.name} do not give: use the metric distance_gap or mean_gap, or another "
-            "method",
-            code="E602",
-        )
+    refuse_no_sign(seeking.name, phase, signed)
     starts = starts_of(stage.options, phase, seeking.name)
     if starts < stage.options.starts and phase.starts is None:
         note(f"phase {phase.name} plays its search once, {seeking.name} has no start")
@@ -871,11 +891,24 @@ class Trials:
         values = self.group.shared.on(site, trial.values)
         score = self.scores[mark_of(trial.values)][site]
         workers = session.workers
-        found = [n for n in workers.each(record_trial, place, values, name, facts, score) if n]
-        if found:
-            return found[0]
         again = partial(record_trial, solve_again=True)
-        return workers.call(again, place, values, name, facts, score, near=place)
+
+        def recorded() -> str:
+            """The run made from a flow a process kept, else from a new solve.
+
+            Returns
+            -------
+            str
+                Name of the run made.
+            """
+            done = [n for n in workers.each(record_trial, place, values, name, facts, score) if n]
+            return (
+                done[0]
+                if done
+                else workers.call(again, place, values, name, facts, score, near=place)
+            )
+
+        return after_its_twin(recorded, session.call)
 
 
 # -- how sure ---------------------------------------------------------------------------------------

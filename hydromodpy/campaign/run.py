@@ -50,7 +50,7 @@ from hydromodpy.runs.run import open as open_run
 from hydromodpy.runs.zarr_store import Study
 
 from .case import Case, CaseFunction, Job, digest_of, record_of, stamps_of, window_scores
-from .sites import SITE, make_table, points_of, read, table, values_of, write
+from .sites import MISSING_COLUMN, SITE, make_table, points_of, read, table, values_of, write
 
 INSIDE = "HMP_CAMPAIGN_CASE"
 """Set in the environment of a case, so a script that starts a campaign when it is loaded is refused."""
@@ -616,6 +616,7 @@ def frame_of(campaign: Campaign, records: dict[str, dict]):
     found = [{**r.get("scores", {}), **r.get("parameters", {})} for r in map(records.get, records)]
     measured = list(dict.fromkeys(key for values in found for key in values))
     several = any(job.label is not None for job in campaign.jobs)
+    incomplete = any(r.get("missing") for r in records.values())
     # a table without coordinates is a plain DataFrame
     located = isinstance(campaign.sites, gpd.GeoDataFrame)
     shape = campaign.sites.geometry.name if located else None
@@ -633,6 +634,7 @@ def frame_of(campaign: Campaign, records: dict[str, dict]):
                 **({"case": job.label} if several else {}),
                 "run": record["run"],
                 **{k: record.get(k) for k in ("status", "label", "error", "seconds")},
+                **({MISSING_COLUMN: ", ".join(record.get("missing") or ())} if incomplete else {}),
                 "catchment_area": record.get("area"),
                 **{key: values.get(key) for key in measured},
                 "geometry": _brought(from_wkb(polygon), record.get("crs"), crs)
@@ -736,6 +738,7 @@ def _is_done(job: Job, record: dict | None) -> bool:
         and record["status"] in ("completed", "skipped")
         and record["digest"] == job.digest
         and record.get("error") is None  # a figure of a complete case failed: it is drawn again
+        and not record.get("missing")  # played again, the source may answer
         and (record["status"] == "skipped" or sealed(job.root / "runs" / record["run"]))
     )
 
@@ -816,6 +819,8 @@ def _play(campaign: Campaign, call: Call, on_case: Callable[[dict], None] | None
         written(campaign, done)
         if record["status"] in ("failed", "stopped"):
             warn(f"{record['run']}: {record['error']}")
+        for kind, why in (record.get("missing") or {}).items():
+            warn(f"{record['run']} has no {kind}: {why}")
         if on_case is not None:
             on_case(record)
 

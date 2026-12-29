@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -54,13 +55,13 @@ from hydromodpy.config.load import laid_over, project_of, read
 from hydromodpy.config.quantities import quantities_of, quantity_named
 from hydromodpy.config.schema import Document, ProjectBase
 from hydromodpy.config.write import project_text, tables_of
-from hydromodpy.errors import ConfigError, NotFoundError, UsageError
+from hydromodpy.errors import ConfigError, HmpError, NotFoundError, UsageError
 from hydromodpy.events import doing, logged, note, warn
 from hydromodpy.io import atomic_write_text, sha256_file, sha256_value
 from hydromodpy.pipeline.figures import draw_asked, draw_run, write_report
 from hydromodpy.pipeline.prepare import prepare_inputs, prepare_model
 from hydromodpy.pipeline.run import parents_named, record_solved
-from hydromodpy.pipeline.search import Group, Stage, search_group, starts_of
+from hydromodpy.pipeline.search import Group, Stage, refuse_no_sign, search_group, starts_of
 from hydromodpy.pipeline.trial import (
     Brief,
     bounds_in_si,
@@ -236,6 +237,8 @@ def _check_every_phase(
         name, _ = method_of(phase.method or options.method)
         if name is not None:  # else it is chosen once the targets are read
             starts_of(options, phase, name)
+            signed = all(is_signed(options.targets[one]) for one in phase.targets)
+            refuse_no_sign(name, phase, signed)
         targets = {name: options.targets[name] for name in phase.targets}
         documents = {site: phase_document(case.project, phase, {}) for site, case in cases.items()}
         keys = {name: options.parameters[name].key for name in phase.parameters}
@@ -889,16 +892,17 @@ class _Play:
             """
             document = phase_document(self.cases[site].project, phase, self.found[site])
             parameters = parameters_of(site, self.cases[site].project, phase, document, keys)
-            brief = self.stage.workers.call(
-                prepare_case,
-                folder / f"{site}.pkl",
-                document,
-                keys,
-                options_of(self.cases[site].project),
-                phase,
-                self.stage.call,
-                near=site,
-            )
+            with _about(site, self.cases):
+                brief = self.stage.workers.call(
+                    prepare_case,
+                    folder / f"{site}.pkl",
+                    document,
+                    keys,
+                    options_of(self.cases[site].project),
+                    phase,
+                    self.stage.call,
+                    near=site,
+                )
             for text in brief.warnings:
                 warn(text)
             windows = sorted({*self.seen[site], *brief.windows})
@@ -923,6 +927,25 @@ class _Play:
             {site: parameters for site, (_, parameters) in found.items()},
             ranges,
         )
+
+
+@contextmanager
+def _about(site: str, cases: Mapping[str, SiteProject]) -> Iterator[None]:
+    """Name the site in an error raised while it is prepared, when there are several.
+
+    Parameters
+    ----------
+    site : str
+        Name of the site.
+    cases : Mapping[str, SiteProject]
+        Project of each site by name.
+    """
+    try:
+        yield
+    except HmpError as error:
+        if len(cases) > 1:
+            error.message = f"{site}: {error.message}"
+        raise
 
 
 def parameters_of(
@@ -1081,9 +1104,10 @@ def plan(
                 for site, document in documents.items():
                     place = folder / f"plan-{phase.name}.pkl"
                     asked = options_of(cases[site].project)
-                    briefs.append(
-                        workers.call(prepare_case, place, document, keys, asked, phase, call)
-                    )
+                    with _about(site, cases):
+                        briefs.append(
+                            workers.call(prepare_case, place, document, keys, asked, phase, call)
+                        )
                     place.unlink()
                 seeking = Search(
                     space,

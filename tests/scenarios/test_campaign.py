@@ -23,6 +23,7 @@ import pandas as pd
 import pytest
 import rasterio
 from affine import Affine
+from shapely.geometry import box
 
 from hydromodpy.api.verbs import report
 from hydromodpy.call import Call
@@ -465,3 +466,24 @@ def test_a_figure_that_fails_leaves_its_cases_complete(scratch):
     (row,) = read_results(scratch / "campaigns" / "campaign.parquet").to_dict("records")
     assert row["status"] == "completed" and row["catchment_area"] > 0
     assert "too_early is not drawn" in row["error"]
+
+
+def test_a_case_without_one_of_its_data_says_so_and_is_played_again(scratch):
+    """The three services were down, and the campaign showed five completed catchments."""
+    lost = """
+[data.geology]
+sources = [{ source = "file", path = "zones.gpkg", code_column = "zone" }]
+"""
+    text = PROJECT.replace("[run]\n", '[run]\nmode = "prepare"\nuntil = "data"\n') + lost
+    project = write_project(scratch, text)
+    sites = read(write_sites(scratch, {"a": "1e-4 m/s"}))
+    call, seen = Call.local(scratch), []
+    with pytest.warns(UserWarning, match="a has no geology: .*zones.gpkg"):
+        result = run(sites, project, call, name="camp", on_case=seen.append)
+    assert (result["status"].item(), result["missing"].item()) == ("completed", "geology")
+    zones = gpd.GeoDataFrame({"zone": ["g"]}, geometry=[box(0, 0, 300, 300)], crs="EPSG:2154")
+    zones.to_file(scratch / "zones.gpkg")
+    again = run(sites, project, call, name="camp", on_case=seen.append)
+    assert len(seen) == 2 and "missing" not in again.columns
+    run(sites, project, call, name="camp", on_case=seen.append)
+    assert len(seen) == 2  # nothing is missing any more, so nothing is played

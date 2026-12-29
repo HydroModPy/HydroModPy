@@ -15,9 +15,10 @@ import pytest
 
 from hydromodpy.api.verbs import run_of
 from hydromodpy.calibration.journal import lines_of, open_session
+from hydromodpy.calibration.report import why_not_completed
 from hydromodpy.campaign.calibrate import calibrate as calibrate_sites
 from hydromodpy.config.load import load
-from hydromodpy.errors import CalibrationError, DisplayError, UsageError
+from hydromodpy.errors import CalibrationError, DisplayError, PipelineError, UsageError
 from hydromodpy.pipeline.calibrate import calibrate, promote
 from hydromodpy.pipeline.run import run
 from hydromodpy.runs.label import label
@@ -200,8 +201,28 @@ def test_a_run_that_cannot_be_made_leaves_the_values(made, monkeypatch):
         for w in session.document["warnings"]
     )
     assert "a run could not be made" in session.report()
+    said = why_not_completed(session.document)  # what the terminal says: the search did converge
+    assert "every search ended by its own rule, but the run cal could not be made" in said
     again = calibrate(project(root))
     assert (again.path, again.status, list(again.runs())) == (session.path, "completed", ["cal"])
+
+
+def test_the_answer_waits_for_the_run_that_solves_it_now(made, monkeypatch):
+    """The flow kept for the run is gone after the refusal, so the answer is solved again."""
+    import hydromodpy.pipeline.trial as trial
+
+    whole, looks = trial.record_solved, []
+
+    def busy(*args, **keys):
+        looks.append(args[1])  # the flow of the trial, None when there is none
+        if len(looks) == 1:
+            raise PipelineError("t is computing the same solution now", code="E507")
+        return whole(*args, **keys)
+
+    monkeypatch.setattr(trial, "record_solved", busy)
+    session = calibrate(project(made()))
+    assert (session.status, list(session.runs())) == ("completed", ["cal"])
+    assert looks[0] is not None and looks[1] is None
 
 
 def test_a_trial_of_a_phase_that_did_not_end_is_not_promoted(made):

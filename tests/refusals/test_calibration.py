@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from hydromodpy.api.verbs import check
 from hydromodpy.calibration.journal import case_line, line_of, open_journal, open_session
 from hydromodpy.calibration.method import Score
 from hydromodpy.calibration.methods import method_named
@@ -605,6 +606,8 @@ def test_a_bisection_on_an_unsigned_target_is_refused(scratch):
         CalibrationError, match="E602.*follows a misfit that has a sign, which the targets"
     ):
         calibrate(project)
+    with pytest.raises(CalibrationError, match="E602.*follows a misfit that has a sign"):
+        check(project.root / "project.toml", set=['run.mode="calibration"'])  # nothing prepared
 
 
 def test_a_key_that_is_no_number_is_refused(scratch):

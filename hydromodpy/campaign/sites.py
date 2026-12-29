@@ -48,6 +48,9 @@ POINT_COLUMNS = (
 CAMPAIGN_COLUMNS = ("run", "status", "label", "error", "seconds", "catchment_area")
 """The columns a campaign writes in its table of results, which a sites table cannot use."""
 
+MISSING_COLUMN = "missing"
+"""The kinds of data a run lacks, a column of results written only when a run lacks one."""
+
 OUTLET_COLUMNS = ("outlet", "x_outlet")
 """The columns that hold the outlet of a site, by name or as a pair."""
 
@@ -238,13 +241,13 @@ def table(frame, *, crs: str | None = None, project_crs: str | None = None):
             f"the sites table needs a {SITE!r} column, it has {', '.join(map(str, frame.columns))}",
             code="E101",
         )
-    reserved = [name for name in CAMPAIGN_COLUMNS if name in frame.columns]
-    if len(reserved) == len(CAMPAIGN_COLUMNS):
+    reserved = [name for name in (*CAMPAIGN_COLUMNS, MISSING_COLUMN) if name in frame.columns]
+    if set(CAMPAIGN_COLUMNS) <= set(reserved):
         frame = _with_si_units(frame).drop(columns=reserved)
     elif reserved:
         raise ConfigError(
             f"the sites table has a column {reserved[0]!r}, which the campaign writes over: rename "
-            f"it, the reserved names are {', '.join(CAMPAIGN_COLUMNS)}",
+            f"it, the reserved names are {', '.join((*CAMPAIGN_COLUMNS, MISSING_COLUMN))}",
             code="E101",
         )
     if any(_empty(v) for v in frame[SITE]):

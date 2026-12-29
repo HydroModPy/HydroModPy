@@ -16,7 +16,6 @@ calibration/uncertainty.py	BOUND_TOLERANCE	rounding	A fitted value within this r
 calibration/workers.py	LOOK_S	machine	How often, in seconds, a process of the trials is checked for a stop request.
 calibration/workers.py	START_LIMIT_S	machine	How long, in seconds, a new process may take to start before it is given up.
 call.py	MAX_DOWNLOAD_BYTES	machine	The largest download of a call that names no other limit, the command line option --max-download-bytes changes it.
-campaign/case.py	TWIN_S	machine	How often, in seconds, a case looks whether another case has ended the same solution.
 campaign/run.py	STOP_S	machine	How long, in seconds, a stopped case may take to close its run before it is killed.
 campaign/run.py	TELL_S	text	How often, in seconds, the screen is refreshed with what the running cases print.
 config/load.py	SHOWN_ERRORS	text	A refusal names the first five broken keys.
@@ -182,6 +181,7 @@ pipeline/fields.py	CELL_ACTIVITY_FLAGS	code	The codes of the field `cell_activit
 pipeline/fields.py	RASTER_NODATA	code	The value a stored terrain raster gives to a pixel without data.
 pipeline/prepare.py	SAME_BOUNDS_M	rounding	Two rasters whose edges agree within a nanometre are on the same grid.
 pipeline/record.py	LAST_LINES	text	A failed run shows the last eight lines of its solver.
+pipeline/run.py	TWIN_S	machine	How often, in seconds, a run looks whether another one has ended the same solution.
 pipeline/trial.py	NEUTRAL	code	A factor or a scale of 1 and an offset of 0 change nothing, so they are not listed as fixed values.
 platform.py	BINARY_VERSION_TIMEOUT_S	machine	A solver that does not print its version in ten seconds is broken.
 platform.py	FIRST_RETRY_S	machine	The first wait before such a rename is tried again.

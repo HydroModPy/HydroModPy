@@ -122,6 +122,12 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Fixed
 
 - MODFLOW 6 converges with a small Sy under many drains. The backtracking of its `complex` preset kept 1 % of each Newton step once the water table reached the ground, so the run ended with E401 after 500 iterations. It is off with Newton, and `relaxation_theta` 0.7 and `relaxation_kappa` 0.1 damp the solve. The solve is 5 to 9 times shorter in outer iterations on the Nancon.
+- `hmp check` refuses a bisection whose targets give no sign, such as `nse_log` (E602). Only the run said it.
+- `cma_es` plays its whole budget. The trials left after the last whole generation were not played.
+- A calibration whose answer is being solved by another run waits for it. It ended with "did NOT converge". When a run cannot be made, the terminal now says so, and that the search ended by its own rule.
+- The table of a campaign has a column `missing` when a source of data did not answer in the mode `prepare`, the terminal says why, and the case is played again by the next call.
+- A page or a cut file sent by the BRGM in place of an archive is refused with its words and is not kept (E204). It was saved as the map, and every later run crashed on it.
+- An error while a site of a calibration is prepared names the site.
 - A calibration can fit a constant drain conductance or well rate by its plain key, `model.drain.conductance`. Only the form with `.value` was read.
 - A calibration no longer replaces a map, zones or a record by one value without a word. It is refused with the key that keeps the pattern, `model.K.factor` or `model.soil.capacity.mean` (E101).
 - The width of a calibrated value stays inside the bounds of its search. An end that nothing limits stops at its bound and the report says so. When nothing limits either end, the value gets no width and the report says that the data do not place it.

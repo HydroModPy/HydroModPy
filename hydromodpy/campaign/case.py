@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from hydromodpy.calibration.targets import OBSERVED
-from hydromodpy.call import Bounds, Call, Clock, check_stop
+from hydromodpy.call import Bounds, Call, Clock
 from hydromodpy.config.figures import FiguresOptions
 from hydromodpy.config.load import laid_over, project_of
 from hydromodpy.config.schema import Document, ProjectBase, project_class
@@ -30,7 +30,6 @@ from hydromodpy.errors import (
     ConfigError,
     DisplayError,
     NotFoundError,
-    PipelineError,
     ResultsError,
 )
 from hydromodpy.events import Lines, logged, to_stream, warn
@@ -46,10 +45,6 @@ from hydromodpy.scoring import METRICS
 
 RECORD_SCHEMA = "hydromodpy.campaign_case.v1"
 """The schema id of the record of a case."""
-
-
-TWIN_S = 1.0
-"""Seconds between two looks at a case that computes the same solution."""
 
 
 @dataclass(frozen=True)
@@ -319,20 +314,12 @@ def _run_of(
     ConfigError
         When the case function returns something else than a Run, a Project or None.
     """
-    from hydromodpy.pipeline.run import run
+    from hydromodpy.pipeline.run import after_its_twin, run
 
     if job.case.function is None:
         project = project_of_job(job)
-        while True:
-            try:
-                done = run(project, call, draw=False, undelivered=undelivered)
-                return done, project.figures
-            except PipelineError as error:
-                if error.code != "E507":
-                    raise
-            # another case computes the same solution now: its run is the one of this case too
-            check_stop(call)
-            time.sleep(TWIN_S)
+        done = after_its_twin(lambda: run(project, call, draw=False, undelivered=undelivered), call)
+        return done, project.figures
     import pandas as pd
 
     out = job.case.function.load()(pd.Series(job.row), call)
@@ -511,7 +498,7 @@ def _found_in(run: Run) -> dict[str, Any]:
     -------
     dict[str, Any]
         Name, label, peak memory, scores, parameters, and the catchment as WKB with its area and
-        CRS.
+        CRS, and the kinds of data that did not load.
     """
     from shapely import to_wkb
 
@@ -521,6 +508,7 @@ def _found_in(run: Run) -> dict[str, Any]:
         "peak_mb": _peak_of(run),
         "scores": _scores_of(run),
         "parameters": _parameters_of(run),
+        "missing": run.manifest()["facts"].get("missing", {}),
     }
     if "catchment" in run.tables():
         catchment = run.table("catchment")
