@@ -50,7 +50,7 @@ from hydromodpy.runs.run import open as open_run
 from hydromodpy.runs.zarr_store import Study
 
 from .case import Case, CaseFunction, Job, digest_of, record_of, stamps_of, window_scores
-from .sites import SITE, points_of, read, table, values_of, write
+from .sites import SITE, make_table, points_of, read, table, values_of, write
 
 INSIDE = "HMP_CAMPAIGN_CASE"
 """Set in the environment of a case, so a script that starts a campaign when it is loaded is refused."""
@@ -232,13 +232,17 @@ def _chosen(sites, options: SitesOptions):
     return sites[kept].reset_index(drop=True)
 
 
-def chosen_sites(project: ProjectBase):
+def chosen_sites(project: ProjectBase, call: Call):
     """The rows of the table of `[sites]` that are played, its columns checked.
+
+    The table is made first when `[sites.hubeau]` asks it and its file is not there.
 
     Parameters
     ----------
     project : ProjectBase
         Project with [sites].
+    call : Call
+        Bounds of the requests that make the table.
 
     Returns
     -------
@@ -251,6 +255,7 @@ def chosen_sites(project: ProjectBase):
         When [sites.bind] names a column the table does not have.
     """
     options = project.sites
+    make_table(project, call)
     sites = _chosen(read(project.root / options.table, project_crs=project.site.crs), options)
     unknown = sorted(set(options.bind) - set(map(str, sites.columns)))
     if unknown:
@@ -407,7 +412,7 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
             code="E102",
         )
     refuse_another_mode(project)
-    sites = chosen_sites(project)
+    sites = chosen_sites(project, call)
     name = project.run.name
     return Campaign(
         name=name,

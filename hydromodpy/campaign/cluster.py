@@ -30,6 +30,7 @@ def script(
     data_root: Path | None = None,
     overlay: Sequence[str] = (),
     set: Sequence[str] = (),  # noqa: A002
+    call: Call | None = None,
 ) -> str:
     """Write `campaign.slurm` beside the project file `file`, and give its text.
 
@@ -49,13 +50,15 @@ def script(
         Overlay files the project was read with.
     set : Sequence[str], optional
         `--set` assignments the project was read with.
+    call : Call | None, optional
+        Bounds of the requests that make a table of sites, None for a local call.
 
     Returns
     -------
     str
         Text of `campaign.slurm`.
     """
-    campaign = campaign_of(project, Call.local(project.root))
+    campaign = campaign_of(project, call or Call.local(project.root))
     task = project.sites.slurm
     asked = {
         "job-name": campaign.name,

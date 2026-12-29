@@ -65,7 +65,11 @@ hmp show demo fields              # one row per field: name, unit, source, dimen
 hmp show demo water_table_depth   # the values of the last period, as statistics
 hmp show demo discharge           # the series at the stations
 hmp export demo --list            # everything the run can write to a file
+hmp note demo "K too low in the north"   # a note, which hmp status and the report show
 ```
+
+A note stays beside the run and changes none of its files, so the run is still the one that was
+sealed. `hmp note demo` reads it, and `hmp note demo ""` removes it.
 
 A run of the same file again computes nothing: the completed run with the same inputs is
 given back. Edit the file, or add `--set model.K=2e-4`, and the new run takes the next

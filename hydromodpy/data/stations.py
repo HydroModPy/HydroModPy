@@ -1566,6 +1566,55 @@ def published_area_km2(call: Call, station_id: str) -> float | None:
     return value if value is not None and value > 0.0 else None
 
 
+def gauges_in(call: Call, box: tuple[float, float, float, float]):
+    """The discharge stations of a box, with the area the service publishes for their site.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the requests.
+    box : tuple[float, float, float, float]
+        Box (xmin, ymin, xmax, ymax) in degrees, WGS 84.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per station: `site` and `gauge` (its codes), `name`, `longitude`, `latitude`,
+        `opened`, `closed` (dates or NaT) and `area_km2` (nan when unknown).
+    """
+    import pandas as pd
+
+    asked = {
+        "bbox": ",".join(str(v) for v in box),
+        "size": HUBEAU_SEARCH_PAGE,
+        "format": "json",
+    }
+    api = f"{_api(call, HYDRO_API)}/referentiel"
+    areas = {
+        row.get("code_site"): row.get("surface_bv")
+        for row in (_get(call, f"{api}/sites", asked) or {}).get("data", [])
+    }
+    rows = []
+    for row in (_get(call, f"{api}/stations", asked) or {}).get("data", []):
+        gauge = str(row.get("code_station") or "").strip()
+        if not gauge:
+            continue
+        site = str(row.get("code_site") or site_of_station(gauge)).strip()
+        lon, lat = _place(row) or (math.nan, math.nan)
+        opened, closed = (
+            (row.get(key) or "")[:10] or None
+            for key in ("date_ouverture_station", "date_fermeture_station")
+        )
+        name = " ".join(str(row.get("libelle_station") or "").split())
+        rows.append((site, gauge, name, lon, lat, opened, closed, areas.get(site)))
+    columns = ["site", "gauge", "name", "longitude", "latitude", "opened", "closed", "area_km2"]
+    found = pd.DataFrame(rows, columns=columns)
+    for name in ("opened", "closed"):
+        found[name] = pd.to_datetime(found[name], errors="coerce")
+    found["area_km2"] = pd.to_numeric(found["area_km2"], errors="coerce")
+    return found
+
+
 def check_gauge_area(
     call: Call,
     gauge: str | None,

@@ -95,7 +95,7 @@ def _add_argument(parser: argparse.ArgumentParser, parameter: inspect.Parameter,
     if parameter.kind is not inspect.Parameter.KEYWORD_ONLY:
         needed = default is inspect.Parameter.empty
         nargs = {(True, True): "+", (True, False): "*", (False, False): "?"}.get((several, needed))
-        given = {} if needed else {"default": None if several else default}
+        given = {} if needed else {"default": list(default) if several else default}
         if kind is int:
             given["type"] = int
         parser.add_argument(name, nargs=nargs, help=text, **given)

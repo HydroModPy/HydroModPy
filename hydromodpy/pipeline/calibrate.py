@@ -161,7 +161,7 @@ def calibrate(
     options = options_of(project)
     if project.sites is not None and sites is None:
         raise ConfigError(
-            "the project has a [sites] table: use `hmp run`, or hmp.campaign.calibrate in a script",
+            "the project has a [sites] table: use hmp.run, or hmp.campaign.calibrate",
             code="E101",
         )
     given = {

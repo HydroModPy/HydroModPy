@@ -72,11 +72,10 @@ The last line keeps the choices of the portal in a template and lets the form wr
 keys. The portal always calls `hmp run`, and {toml}`run.mode` in the document says what is played.
 
 With `-o json` the standard output holds JSON and the steps go to the standard error. The
-text is an object that starts with `mode`: the description of the run, or the
-summary of the calibration with its values. A project with `[sites]` gives a list, one object per case, and so does the mode `spinup`, one per cycle. `--slurm` prints the script,
-as a JSON text. A failure gives
-`{"error": ..., "exit_code": ...}`. The exit code is 0 for a
-run that is complete.
+text is an object that starts with `mode`: the description of the run, or the summary of the
+calibration with its values. A project with `[sites]` gives a list, one object per case, and so
+does the mode `spinup`, one per cycle. `--slurm` prints the script, as a JSON text. A failure
+gives `{"error": ..., "exit_code": ...}`. The exit code is 0 for a run that is complete.
 
 These options bound what a run may reach, they do not judge the document. When a stranger writes it
 whole, call `job`, which also refuses base files and paths out of the folder.

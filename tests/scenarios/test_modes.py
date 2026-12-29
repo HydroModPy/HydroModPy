@@ -97,10 +97,33 @@ def test_the_last_step_goes_with_the_mode_that_stops(scratch):
         small(scratch, 'run.until="site"')
 
 
-@pytest.mark.parametrize("mode", ["calibration", "spinup"])
-def test_a_script_calls_the_function_of_the_mode(both, mode):
-    with pytest.raises(UsageError, match=rf"E001.*hmp\.{mode[:7]}"):
-        hmp.run(load(both, set={"run.mode": mode}))
+def test_a_script_plays_what_the_file_says(both):
+    """`hmp.run` gives the object of the mode, and the one the function of the mode gives."""
+    simulated = hmp.run(load(both, set={"run.mode": "simulation"}))
+    assert isinstance(simulated, hmp.Run) and "head" in set(simulated.fields()["field"])
+    prepared = hmp.run(load(both, set={"run.mode": "prepare", "run.until": "mesh"}))
+    assert isinstance(prepared, hmp.Run) and "head" not in set(prepared.fields()["field"])
+    asked = load(both, set={"run.mode": "calibration"})
+    session = hmp.run(asked)
+    assert session.status == "completed" and session.path == hmp.calibrate(asked).path
+    keys = {"run.mode": "spinup", "run.first_period": "transient", "run.spinup.max_cycles": 2}
+    cycles = hmp.run(load(both, set=keys)).cycles
+    assert [c.run.name for c in cycles] == ["spinup_0", "spinup_1"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "given", "named"),
+    [
+        ("calibration", {"model": object()}, "model"),
+        ("calibration", {"on_step": print, "draw": False}, "on_step, draw"),
+        ("spinup", {"forcing": print}, "forcing"),
+        ("spinup", {"force": True}, "force"),
+    ],
+)
+def test_an_argument_of_one_run_is_refused_elsewhere(both, mode, given, named):
+    with pytest.raises(UsageError, match=rf"E001: {named} is for one run.*{mode}"):
+        hmp.run(load(both, set={"run.mode": mode}), **given)
+    assert not (both.parent / "sessions").exists() and not (both.parent / "runs").exists()
 
 
 @pytest.mark.parametrize(
@@ -121,7 +144,7 @@ def test_no_other_command_plays_a_project(verb, says, capsys):
 
 @pytest.mark.parametrize("option", ["force", "resume"])
 def test_an_option_no_one_reads_is_refused(both, option):
-    with pytest.raises(UsageError, match="take them out"):
+    with pytest.raises(UsageError, match="is for one run.*spinup"):
         verbs.run(str(both), set=_mode("spinup"), **{option: True})
 
 
@@ -170,13 +193,26 @@ def test_a_mode_is_done_on_every_site(two):
         ("spinup", {}, "plays one catchment"),
         ("calibration", {"case": 0}, "in the mode simulation or prepare"),
         ("calibration", {"slurm": True}, "in the mode simulation or prepare"),
-        ("simulation", {"force": True}, "--force computes one run again"),
+        ("simulation", {"force": True}, "force is for one run.*trash the runs"),
+        ("simulation", {"force": True, "case": 0}, "trash the runs of the cases"),
     ],
 )
 def test_what_a_mode_does_not_do_on_many_sites(two, mode, asked, says):
     with pytest.raises(UsageError, match=says):
         verbs.run(str(two), set=_mode(mode), **asked)
     assert not (two.parent / "campaign.slurm").exists()
+
+
+def test_a_script_plays_every_site(two):
+    """`hmp.run` once solved one model and said nothing of the table."""
+    table = hmp.run(load(two, set={"run.mode": "simulation"}))
+    assert table["run"].tolist() == ["a", "b"] and "geometry" in table
+    session = hmp.run(load(two, set={"run.mode": "calibration"}))
+    assert len(session.table()) == 2
+    with pytest.raises(UsageError, match="plays one catchment"):
+        hmp.run(load(two, set={"run.mode": "spinup"}))
+    with pytest.raises(UsageError, match=r"model is for one run.*\[sites\]"):
+        hmp.run(load(two, set={"run.mode": "simulation"}), model=object())
 
 
 def test_a_check_refuses_what_the_run_refuses(two):

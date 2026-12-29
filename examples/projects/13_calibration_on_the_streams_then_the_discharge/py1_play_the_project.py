@@ -19,7 +19,7 @@ def main() -> None:
     project = hmp.config.load(HERE / "project.toml")
 
     # %% The two phases, one after the other
-    session = hmp.calibrate(project)
+    session = hmp.run(project)
     print(session.status, session.values)
 
     # %% Every trial, with its cost and what the cost is made of

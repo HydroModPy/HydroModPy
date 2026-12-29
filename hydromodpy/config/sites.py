@@ -1,7 +1,7 @@
 """The `[sites]` section: many catchments played with one project.
 
-The section says which table holds the sites, how its columns map to the keys of the project,
-and which cases or sampled points are played on each of them. Its windows score every run again,
+The section says which table holds the sites, or which gauges of Hub'Eau make it, how its columns map
+to the keys of the project, and which cases or sampled points are played on each of them. Its windows score every run again,
 on chosen days, in the table of the campaign. `campaign.run_project` plays it.
 """
 
@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BeforeValidator, Field, model_validator
 
 from hydromodpy.options import FolderName, Options, expert, rises, user
+from hydromodpy.runs.network_options import Area
 from hydromodpy.scoring import METRICS
 
 
@@ -156,6 +157,76 @@ class SlurmOptions(Options):
     memory: str = expert("4 GB", description="Memory of one case.")
 
 
+class HubeauOptions(Options):
+    """[sites.hubeau] the gauges of Hub'Eau that make the table, when its file is not there yet.
+
+    The file is then the truth: it is read as it is, you may edit it, and deleting it asks the
+    service again.
+    """
+
+    ties = (
+        rises("start", "end"),
+        rises("smallest_area", "largest_area"),
+    )
+
+    bbox: tuple[float, float, float, float] = Field(
+        description="Rectangle [xmin, ymin, xmax, ymax] the gauges lie in, in `crs`.",
+        examples=[[300_000.0, 6_750_000.0, 400_000.0, 6_850_000.0]],
+    )
+    crs: str | None = user(
+        None,
+        unset="site.crs",
+        description="CRS of the rectangle.",
+        examples=["EPSG:2154"],
+    )
+    min_years: float | None = user(
+        None,
+        gt=0,
+        unit="years",
+        unset="any gauge",
+        description="Fewest years a gauge was open. Hub'Eau gives the days it opened and closed, "
+        "not the gaps of its record.",
+        examples=[15],
+    )
+    start: date | None = user(
+        None,
+        unset="the opening of each gauge",
+        description="First day of the years that count, such as the start of the calibration.",
+        examples=["2000-01-01"],
+    )
+    end: date | None = user(
+        None,
+        unset="today",
+        description="Last day of the years that count.",
+        examples=["2020-12-31"],
+    )
+    smallest_area: Area | None = user(
+        None,
+        gt=0,
+        unit="m2",
+        unset="no bound",
+        description="Smallest catchment, by the area Hub'Eau publishes. A gauge without a published "
+        "area is left out once an area is bounded.",
+        examples=["10 km2"],
+    )
+    largest_area: Area | None = user(
+        None,
+        gt=0,
+        unit="m2",
+        unset="no bound",
+        description="Largest catchment, by the same area.",
+        examples=["500 km2"],
+    )
+
+    @model_validator(mode="after")
+    def _box_has_an_area(self) -> HubeauOptions:
+        """The rectangle goes from its low corner to its high one."""
+        xmin, ymin, xmax, ymax = self.bbox
+        if not (xmin < xmax and ymin < ymax):
+            raise ValueError(f"bbox needs xmin < xmax and ymin < ymax, got {list(self.bbox)}")
+        return self
+
+
 class SitesOptions(Options):
     """[sites] many catchments played with one model: the table, the cases, the design, the machine."""
 
@@ -164,6 +235,13 @@ class SitesOptions(Options):
 
     table: Path = Field(
         description="The sites table, a .csv, .gpkg or .parquet file.", examples=["sites.csv"]
+    )
+    hubeau: HubeauOptions | None = user(
+        None,
+        unset="the table is yours",
+        description="Gauges of Hub'Eau that make the table when its file is not there yet, one "
+        "site per gauge.",
+        examples=[{"bbox": [300_000.0, 6_750_000.0, 400_000.0, 6_850_000.0], "min_years": 15}],
     )
     include: list[str] = Field(
         default_factory=list,

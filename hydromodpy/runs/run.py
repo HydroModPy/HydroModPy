@@ -140,7 +140,7 @@ class Run:
         return tomllib.loads((self.path / "config.toml").read_text(encoding="utf-8"))
 
     def notes(self) -> dict:
-        """What the user wrote about the run: `{key: text}`.
+        """What the user wrote about the run with `runs.note` or `hmp note`: `{key: text}`.
 
         Returns
         -------

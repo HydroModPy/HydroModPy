@@ -46,7 +46,7 @@ other run. {doc}`../guides/calibrate/calibrate-k` walks through one.
 
 **Mode.** What `hmp run` does with a project file, written in {toml}`run.mode`. It is `simulation`,
 `calibration`, `prepare` or `spinup`. The file says it, so the same file gives the same
-work next year.
+work next year. In a script, `hmp.run(project)` follows it too.
 
 **Campaign.** A `[sites]` project played on every row of its table: `hmp run` plays one
 case per site as `runs/<site>/` and writes `campaigns/<name>.parquet`, one row per case.

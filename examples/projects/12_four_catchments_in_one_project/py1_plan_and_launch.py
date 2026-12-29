@@ -77,7 +77,7 @@ def main() -> None:
 
     # One process per catchment, four at once as [sites] parallel says. A case whose
     # solution is already under runs/ is not solved again. The table lands in campaigns/.
-    frame = hmp.campaign.run_project(project, CALL)
+    frame = hmp.run(project, CALL)
     columns = ["site", "run", "status", "seconds", "catchment_area", "model.K", "model.Sy"]
     print(frame[[c for c in columns if c in frame.columns]].to_string(index=False))
 

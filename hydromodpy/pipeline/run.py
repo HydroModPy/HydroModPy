@@ -110,13 +110,6 @@ SOLUTION_RUN_KEYS = frozenset(
 STORAGE_KEYS = {"mantissa_bits"}  # the other keys of [run.storage] change the files, not the values
 
 
-IN_A_SCRIPT = {
-    "calibration": "`hmp.calibrate(project)` does",
-    "spinup": "`hmp.spinup(project)` does",
-}
-"""Mode that is no single run -> the function that plays it."""
-
-
 def refuse_another_mode(project: ProjectBase) -> None:
     """Refuse a project whose mode is no single run, before anything is written.
 
@@ -130,10 +123,9 @@ def refuse_another_mode(project: ProjectBase) -> None:
     UsageError
         When [run] mode is `calibration` or `spinup`.
     """
-    if project.mode in IN_A_SCRIPT:
+    if project.mode in ("calibration", "spinup"):
         raise UsageError(
-            f'[run] mode = "{project.mode}" is no single run: `hmp run` plays it, and in a script '
-            f"{IN_A_SCRIPT[project.mode]}",
+            f'[run] mode = "{project.mode}" is no single run, `hydromodpy.run` plays it',
             code="E001",
         )
 

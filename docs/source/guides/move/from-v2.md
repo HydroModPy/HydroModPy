@@ -66,6 +66,7 @@ key means. There is no converter from a version 2 file.
 | `hmp.Project(dict)` | `hmp.config.from_dict(tables, root=".")` |
 | `hmp.open("runs/x")` | `hmp.runs.open("runs/x")` |
 | `hmp.Lab(...)` | `hmp.prepare(project)`, then `dataclasses.replace` on the `Model` |
+| `run.note("...")` | `hmp.runs.note(run, "...")`, or `hmp note <run> "..."` |
 | `run.read("head")` | `run.field("head")`, `run.series(...)`, `run.table(...)` |
 
 The changes of the command line are in `hmp --help`. The ones you meet first are `hmp status`

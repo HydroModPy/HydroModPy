@@ -103,10 +103,12 @@ The same calibration from a script, on the file above:
 import hydromodpy as hmp
 
 project = hmp.config.load("project.toml")
-session = hmp.calibrate(project, until="conductivity")
+session = hmp.run(project)                                  # what `hmp run` plays
 print(session.status, session.document["best"]["values"])
+
+session = hmp.calibrate(project, until="conductivity")      # one phase only
 ```
 
-`hmp.calibrate` takes the same project; `until` ends after one phase, and the phases that
-came before are read back from the session. {doc}`write-calibration-phases` shows
+`hmp.calibrate` takes the same project and what a script may change: `until` ends after one phase,
+and the phases that came before are read back from the session. {doc}`write-calibration-phases` shows
 the same sections in a dict.

@@ -1,7 +1,7 @@
 """HydroModPy: catchment-scale shallow groundwater models, as functions a script calls.
 
     import hydromodpy as hmp
-    run = hmp.run(hmp.config.load("project.toml"))      # what `hmp run project.toml` does
+    run = hmp.run(hmp.config.load("project.toml"))      # what `hmp run project.toml` plays
     run.field("water_table_depth").isel(time=-1)
     hmp.runs.open("runs/demo").table("budgets")         # an older run
     hmp.figures.hydrograph(run)                         # a matplotlib Figure
@@ -30,7 +30,7 @@ if "PROJ_DATA" in os.environ or "PROJ_LIB" in os.environ:
     bootstrap_proj()
 
 FACADE = {
-    "run": "hydromodpy.pipeline.run",
+    "run": "hydromodpy.api.play",
     "prepare": "hydromodpy.pipeline.prepare",
     "solver_of": "hydromodpy.pipeline.prepare",
     "calibrate": "hydromodpy.pipeline.calibrate",

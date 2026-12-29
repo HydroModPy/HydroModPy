@@ -22,6 +22,7 @@ from hydromodpy.calibration.journal import Session
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import HmpError, UsageError
 from hydromodpy.figure_style import SiteFigures
+from hydromodpy.runs.catalog import note_of
 from hydromodpy.runs.label import label
 from hydromodpy.runs.run import Run
 from hydromodpy.terrain.dem import Site
@@ -338,6 +339,8 @@ def _of_run(run: Run, drawn: list[Drawn]) -> tuple[str, list]:
         "run id": run.run_id,
         "solution key": provenance["solution_key"],
     }
+    if run.notes():
+        about["note"] = note_of(run)
     inputs = pd.DataFrame(
         {
             "file": Path(row["path"]).name,

@@ -1,7 +1,10 @@
-"""Find the runs of a project, ask their tables, compare them, and make room on the disk.
+"""Find the runs of one or several projects, ask their tables, compare them, write a note on one,
+and make room on the disk.
 
     find("project", name="nancon", status="completed")
     query("project", "SELECT run_id, term, avg(flux_out) FROM budgets GROUP BY ALL")
+    query(["nancon", "semnon"], "SELECT project, run, note FROM runs")
+    note(open("runs/nancon"), "the one of the paper")
 
 There is no index. The folders of `runs/` say all there is to say, so nothing gets out of date, and a
 run copied by hand into the project is found. A run never opens a file another one writes, so nothing
@@ -14,6 +17,7 @@ the project, where `ls` shows it, and `restore` takes it back.
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -28,7 +32,7 @@ import pandas as pd
 from hydromodpy.errors import HmpError, MeshError, NotFoundError, StoreError, UsageError
 from hydromodpy.events import warn
 from hydromodpy.fields import FIELDS
-from hydromodpy.io import write_document
+from hydromodpy.io import atomic_write_text, file_lock, write_document
 from hydromodpy.runs.folder import now, outcome_of, sealed, stem_of
 from hydromodpy.runs.identity import provenance_of
 from hydromodpy.runs.label import label as label_of
@@ -45,8 +49,35 @@ STAMP = "%Y%m%dT%H%M%S"
 # -- find -------------------------------------------------------------------------------------
 
 
+def projects_of(root: Path | str | Iterable[Path | str]) -> list[Path]:
+    """The folders of one or several projects, each one once.
+
+    Parameters
+    ----------
+    root : Path | str | Iterable[Path | str]
+        Project folder, or several.
+
+    Returns
+    -------
+    list[Path]
+        Folders, in the order they were given.
+
+    Raises
+    ------
+    NotFoundError
+        When one of them is no folder.
+    """
+    given = [root] if isinstance(root, str | Path) else root
+    folders = {}
+    for path in (Path(one).expanduser() for one in given):
+        if not path.is_dir():
+            raise NotFoundError(f"no project folder at {path}", code="E002")
+        folders.setdefault(path.resolve(), path)
+    return list(folders.values())
+
+
 def find(
-    root: Path | str,
+    root: Path | str | Iterable[Path | str],
     *,
     name: str | None = None,
     status: str | None = None,
@@ -54,15 +85,15 @@ def find(
     key: str | None = None,
     label: str | None = None,
 ) -> list[Run]:
-    """Give the runs of a project, the newest first.
+    """Give the runs of one or several projects, the newest first.
 
     `name` takes every version of a name, or a pattern (`nancon_*`). A folder that cannot be read is
     said in a warning and left out.
 
     Parameters
     ----------
-    root : Path | str
-        Project folder, which holds `runs/`.
+    root : Path | str | Iterable[Path | str]
+        Project folder, which holds `runs/`, or several.
     name : str | None, optional
         Name of the runs, with all its versions, or a pattern, None for every name.
     status : str | None, optional
@@ -80,7 +111,8 @@ def find(
         Runs that match.
     """
     found = []
-    for path in (Path(root) / "runs").glob("*/outcome.json"):
+    paths = [p for one in projects_of(root) for p in (one / "runs").glob("*/outcome.json")]
+    for path in paths:
         folder = path.parent
         named = name is None or stem_of(folder.name) == name or fnmatch(folder.name, name)
         if not named:
@@ -118,7 +150,9 @@ def site_of(run: Run) -> str | None:
 
 
 def table(runs: Iterable[Run]) -> pd.DataFrame:
-    """One row per run: what it is, how far to trust it, what it weighs, its scores.
+    """One row per run: what it is, how far to trust it, its note, what it weighs, its scores.
+
+    `project` is the name of its folder, or the whole path when two projects have the same name.
 
     Parameters
     ----------
@@ -130,18 +164,23 @@ def table(runs: Iterable[Run]) -> pd.DataFrame:
     pd.DataFrame
         One row per run, with its scores as columns.
     """
-    rows = []
+    rows, runs = [], list(runs)
+    projects = {run.path.resolve().parent.parent for run in runs}
+    alone = len({p.name for p in projects}) == len(projects)
     for run in runs:
+        project = run.path.resolve().parent.parent
         outcome, done = run.outcome(), sealed(run.path)
         manifest = run.manifest() if done else {"facts": {}, "content": {}}
         judged, started = label_of(run), pd.Timestamp(outcome["started_at"])
         ended = pd.Timestamp(outcome["ended_at"])  # NaT while the run is solved
         row = {
+            "project": project.name if alone else str(project),
             "run": run.name,
             "run_id": run.run_id,
             "status": run.status,
             "label": judged.name,
             "reason": judged.reason,
+            "note": note_of(run),
             "site": site_of(run),
             "solver": manifest["facts"].get("solver"),
             "cells": manifest["facts"].get("cells"),
@@ -150,7 +189,8 @@ def table(runs: Iterable[Run]) -> pd.DataFrame:
             "bytes": sum(entry["bytes"] for entry in manifest["content"].values()),
         }
         rows.append(row | _scores(run))
-    columns = ["run", "run_id", "status", "label", "reason", "site", "solver", "cells"]
+    columns = ["project", "run", "run_id", "status", "label", "reason", "note", "site", "solver"]
+    columns += ["cells"]
     out = pd.DataFrame(rows)
     return out if rows else pd.DataFrame(columns=[*columns, "started", "duration_s", "bytes"])
 
@@ -180,16 +220,17 @@ def _scores(run: Run) -> dict[str, float]:
 # -- ask --------------------------------------------------------------------------------------
 
 
-def query(root: Path | str, sql: str) -> pd.DataFrame:
-    """Run a SELECT over the completed runs of a project.
+def query(root: Path | str | Iterable[Path | str], sql: str) -> pd.DataFrame:
+    """Run a SELECT over the completed runs of one or several projects.
 
-    There is one view per table of `TABLES`, whose rows carry their `run_id`, and the view `runs`. A
-    table no run holds is there, and empty.
+    There is one view per table of `TABLES`, whose rows carry their `run_id`, and the view `runs`,
+    which has the `project` and the `note` of each run. A table no run holds is there, and empty. A
+    run copied in two places is read once.
 
     Parameters
     ----------
-    root : Path | str
-        Project folder, which holds `runs/`.
+    root : Path | str | Iterable[Path | str]
+        Project folder, which holds `runs/`, or several.
     sql : str
         SELECT in the dialect of DuckDB.
 
@@ -205,7 +246,7 @@ def query(root: Path | str, sql: str) -> pd.DataFrame:
     """
     import duckdb
 
-    runs = find(root, status="completed")
+    runs = list({run.run_id: run for run in find(root, status="completed")}.values())
     with duckdb.connect(":memory:") as db:
         db.register("runs", table(runs))
         for name in TABLES:
@@ -403,6 +444,58 @@ def difference(a: Run, b: Run, field: str):
     if "time" in out.dims and out.sizes["time"] == 0:
         raise NotFoundError(f"{a.name} and {b.name} share no date of {field}", code="E002")
     return out.rename(field).assign_attrs(units=left.attrs.get("units"))
+
+
+# -- write on a run ---------------------------------------------------------------------------
+
+
+def note(run: Run, text: str, key: str = "note") -> dict[str, str]:
+    """Write what you think of a run in its `notes.json`, which the seal does not hold.
+
+    A note changes no result: the run stays the same one, and `hmp verify` still says it is whole.
+    A text under a key replaces the former one, and an empty text removes it.
+
+    Parameters
+    ----------
+    run : Run
+        Run to write on, whatever its status. From `api.verbs.run_of` or `runs.run.open`.
+    text : str
+        What to remember of the run.
+    key : str, optional
+        Name of the note, to hold several.
+
+    Returns
+    -------
+    dict[str, str]
+        Notes of the run by key.
+    """
+    with file_lock(run.path.parent.parent / ".hmp" / "notes.lock"):
+        notes = {k: v for k, v in run.notes().items() if k != key}
+        if text.strip():
+            notes[key] = text.strip()
+        path = run.path / "notes.json"
+        if notes:
+            atomic_write_text(path, json.dumps(notes, indent=2, ensure_ascii=False) + "\n")
+        else:
+            path.unlink(missing_ok=True)
+    return notes
+
+
+def note_of(run: Run) -> str | None:
+    """The notes of a run on one line, None without one.
+
+    Parameters
+    ----------
+    run : Run
+        Run to read.
+
+    Returns
+    -------
+    str | None
+        The note, then the ones that have a name of their own with this name before them.
+    """
+    said = [text if key == "note" else f"{key}: {text}" for key, text in run.notes().items()]
+    return "; ".join(said) or None
 
 
 # -- make room --------------------------------------------------------------------------------

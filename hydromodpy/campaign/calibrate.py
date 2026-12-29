@@ -84,7 +84,7 @@ def site_projects(project: ProjectBase, call: Call) -> dict[str, SiteProject]:
             "remove them",
             code="E101",
         )
-    table, document = chosen_sites(project), document_of(project)
+    table, document = chosen_sites(project, call), document_of(project)
     folder = Path(call.root) / ".hmp" / "sites"
     out = {}
     for _, row in table.iterrows():

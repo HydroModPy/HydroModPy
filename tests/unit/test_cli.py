@@ -37,7 +37,7 @@ def _json(capsys, code: int) -> object:
     return json.loads(out)
 
 
-def test_every_verb_once_with_valid_json(project, capsys):
+def test_every_verb_once_with_valid_json(project, capsys, monkeypatch):
     scratch, file = project
     run = str(scratch / "runs" / "small")
     assert main(["run", str(file), "-o", "json"]) == 0  # the same solution is given back
@@ -61,6 +61,20 @@ def test_every_verb_once_with_valid_json(project, capsys):
     assert isinstance(_json(capsys, 0), list)
     assert main(["show", run, "-o", "json"]) == 0
     assert _json(capsys, 0)["status"] == "completed"
+    assert main(["note", run, "the good one", "-o", "json"]) == 0
+    assert _json(capsys, 0) == {"note": "the good one"}
+    assert main(["note", run, "-o", "json"]) == 0
+    assert _json(capsys, 0) == {"note": "the good one"}
+    assert main(["show", run, "-o", "json"]) == 0
+    assert _json(capsys, 0)["note"] == "the good one"
+    monkeypatch.chdir(scratch)  # no folder is named: the project is the current one
+    assert main(["status", "-o", "json"]) == 0
+    assert [row["run"] for row in _json(capsys, 0)][:1] == [Path(run).name + "_replay"]
+    assert main(["query", "select count(*) as n from runs", "-o", "json"]) == 0
+    assert _json(capsys, 0)[0]["n"] >= 1
+    (scratch / "other").mkdir()
+    assert main(["status", str(scratch), str(scratch / "other"), "-o", "json"]) == 0
+    assert _json(capsys, 0)[0]["project"] == scratch.name
     assert main(["show", run, "fields", "-o", "json"]) == 0
     assert isinstance(_json(capsys, 0), list)
     assert main(["show", run, "head", "-o", "json"]) == 0

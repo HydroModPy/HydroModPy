@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,6 +60,42 @@ def test_query_reads_the_tables_of_every_run(project):
     assert set(rows["n"]) == {12}
     # a table no run holds is empty, with its columns
     assert catalog.query(project, "SELECT particle FROM particle_tracks").empty
+
+
+def test_several_projects_are_read_together(project, scratch):
+    """Two projects whose folders have one name are told apart by their paths."""
+    other = scratch / "again" / project.name
+    shutil.copytree(project / "runs" / "wet", other / "runs" / "copied")
+    make_run(other, "alone")
+    both = [project, other, project]  # a folder given twice is read once
+    found = catalog.table(catalog.find(both))
+    assert sorted(found["run"]) == ["alone", "copied", "dry", "later", "wet"]
+    assert set(found["project"]) == {str(project.resolve()), str(other.resolve())}
+    assert set(catalog.table(catalog.find(project))["project"]) == {project.name}
+    # `copied` is `wet` under another name: its rows are counted once
+    rows = catalog.query(both, "SELECT count(*) AS n FROM runs JOIN budgets USING (run_id)")
+    alone = catalog.query(project, "SELECT count(*) AS n FROM budgets")
+    more = catalog.query(
+        other,
+        "SELECT count(*) AS n FROM budgets b JOIN runs r USING (run_id) WHERE r.run = 'alone'",
+    )
+    assert rows["n"][0] == alone["n"][0] + more["n"][0]
+    with pytest.raises(NotFoundError, match="no project folder at"):
+        catalog.find([project, scratch / "nowhere"])
+
+
+def test_a_note_is_kept_beside_the_seal(project):
+    wet = open(project / "runs" / "wet")
+    assert catalog.note_of(wet) is None
+    catalog.note(wet, " the one of the paper ")
+    catalog.note(wet, "drawn in it", key="figure 3")
+    assert wet.notes() == {"note": "the one of the paper", "figure 3": "drawn in it"}
+    assert seal_problems(wet.path) == []
+    said = catalog.query(project, "SELECT run, note FROM runs WHERE note LIKE '%paper%'")
+    assert said.values.tolist() == [["wet", "the one of the paper; figure 3: drawn in it"]]
+    catalog.note(wet, "", key="figure 3")
+    assert catalog.note(wet, "another one") == {"note": "another one"}
+    assert catalog.note(wet, "") == {} and not (wet.path / "notes.json").exists()
 
 
 def test_compare_shows_what_differs(project):

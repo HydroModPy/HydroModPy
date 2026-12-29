@@ -59,6 +59,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `hmp explain <key>` gives the level, an example line and the rules that tie a key to the others.
 - Every destination of `deliver_to` is checked before the first step of a run, a calibration or a campaign, and by `hmp check`: the host is allowed, the password is known, the server answers and enters the folder. A folder that is not on the server is refused, where it was made after the solve.
 - `hmp export <run> --deliver` sends again the exports that did not arrive or changed since. `published.jsonl` also holds the deliveries that failed.
+- `[sites.hubeau]` writes the sites table from the discharge gauges of a rectangle when its file is not there yet, with bounds on the years and on the area. `hydromodpy.sites.from_hubeau` gives the same table in Python.
+- `hmp note <run> "..."` and `hydromodpy.runs.note` write a note on a finished run. `hmp status`, `hmp show` and the report give it.
+- `hmp status` and `hmp query` read several projects at once, with a column `project`. So do `hydromodpy.runs.find` and `hydromodpy.runs.query`.
 
 ### Changed
 
@@ -103,6 +106,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - In the mesh report of a run, `frac_gt_30` and `share_gt_30` are now `share_skewed`, `share_gt_1_5` is `share_uneven`, `n_cells_gt_0_25` is `n_cells_off_middle` and `n_triangles_lt_20` is `n_sharp_triangles`. In `reports.soil_budget.ru_closing`, the names that held 5 % or 10 mm are `rain_minus_bias_mm`, `rain_plus_bias_mm`, `gauge_minus_bias_mm`, `gauge_plus_bias_mm` and `evaporation_shift_mm`.
 - In a script, `theme.COLOURS` and the size constants of the figures are replaced by `theme.Style()`, and the options of MODFLOW 6 are in `hydromodpy.solvers.modflow6.options`.
 - The parameter pages of the documentation are made again. An explorer searches every key by name, by meaning, by unit or by level, and each key shows an example line, its default, its bounds and the keys it depends on.
+- `hydromodpy.run(project)` follows `[run] mode` and `[sites]` as `hmp run` does, and gives back a run, a session, the result of the spin-up or the table of the sites. An argument that only one run can take, such as `on_step`, is refused elsewhere.
 
 ### Fixed
 
@@ -216,6 +220,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `hmp lock` takes `--data-root`, so a cache kept outside the project is pinned.
 - `[model.recharge]` with `steady_rate` alone is refused on a run with transient periods, which received no recharge.
 - The table of results of a campaign carries the SI unit of its parameters into the next sites table, so a project in m/day no longer reads m/s in m/day.
+- `hydromodpy.run` on a project with `[sites]` played one run and said nothing of the table.
+- `hmp run --resume` on a project with `[sites]` is refused. It was ignored.
 
 ### Removed
 

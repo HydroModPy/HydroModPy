@@ -2341,6 +2341,14 @@ key	sites.design.parameters.<name>.bounds
 key	sites.design.parameters.<name>.log	
 key	sites.design.seed	
 key	sites.exclude	
+key	sites.hubeau	
+key	sites.hubeau.bbox	
+key	sites.hubeau.crs	
+key	sites.hubeau.end	
+key	sites.hubeau.largest_area	
+key	sites.hubeau.min_years	
+key	sites.hubeau.smallest_area	
+key	sites.hubeau.start	
 key	sites.include	
 key	sites.memory_per_case	
 key	sites.parallel	

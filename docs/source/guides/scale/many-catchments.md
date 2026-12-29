@@ -52,6 +52,40 @@ flume,La Flume à Pacé,J721401001,344949.0,6797491.0,,
   key it fills.
 - {toml}`sites.include` and {toml}`sites.exclude` choose the rows without editing the table.
 
+### Let Hub'Eau write the table
+
+`[sites.hubeau]` writes the table when its file is not there yet, one row per gauged place of a
+rectangle:
+
+```toml
+[site]
+snap_window = "300 m"
+buffer = "10 %"
+
+[sites]
+table = "catchments.csv"
+
+[sites.hubeau]
+bbox = [300000, 6750000, 400000, 6850000]
+crs = "EPSG:2154"
+min_years = 15
+smallest_area = "10 km2"
+largest_area = "500 km2"
+```
+
+`hmp run` asks the service and writes `catchments.csv`, and the runs start from it. The file is
+the truth from then on. Edit it, drop a row, add a column `model.K`, and nobody writes over it.
+Delete it to ask the service again. `hmp check` sends no request unless you add `--inputs`.
+
+{toml}`min_years|sites.hubeau.min_years` counts the days between the opening and the closing of a
+gauge. The service does not say here whether the record has gaps, so read the series before you
+trust a gauge. The outlet is where the service puts the station, which may be beside the river.
+{toml}`site.snap_window`, which an outlet needs with {toml}`site.buffer`, moves it onto the river of the DEM, and a run warns when the area of the
+catchment is far from the published one.
+
+In Python, `hmp.sites.from_hubeau({"bbox": [...], "min_years": 15}, crs="EPSG:2154")` gives the
+same table as a GeoDataFrame, and its `attrs["left_out"]` says why each other station is not in it.
+
 ## Declare the cases
 
 By default the project itself is the only case. `[sites.cases.<name>]` names the variants to
@@ -90,6 +124,7 @@ written for the campaign land in `campaigns/<name>/`.
 
 ```bash
 hmp status                       # the runs of the project, one per case
+hmp status nancon semnon         # the runs of several projects, one folder each
 hmp run project.toml --case 2    # one case only, as a task of a Slurm array
 hmp run project.toml --collect   # gather what the cases gave, play nothing
 ```
@@ -116,7 +151,9 @@ one = hmp.runs.open("runs/nancon")
 print(one.score(period=("2016-01-01", "2020-12-31")))   # NSE on the scored window
 ```
 
-`hmp query` asks the tables of every completed run at once, in SQL. `hmp compare <a> <b>`
+`hmp query` asks the tables of every completed run at once, in SQL. Give several folders to
+`hmp.runs.find` and `hmp.runs.query`, or to `hmp query` after the request, to read several projects
+together. The column `project` of the table `runs` says which one a run comes from. `hmp compare <a> <b>`
 says what differs between two runs. {doc}`../calibrate/plan-and-score-experiments` shows how to
 score a whole set of runs on any window, without a new solve.
 

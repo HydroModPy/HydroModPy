@@ -12,6 +12,9 @@ The table reads from a CSV (coordinates by their usual names, the CRS of the fil
 GeoPackage by the extension, with the unit of each known column and the study of the
 project in its metadata.
 
+`from_hubeau` makes the table from the gauges of a rectangle, and `[sites.hubeau]` calls it when the
+file of the table is not there yet.
+
 Coordinates are metres in a projected CRS (or degrees for `longitude`/`latitude`);
 areas are m2. A polygon cell is written to `<folder>/<site>.gpkg` when `values_of`
 gives a `folder`, because `site.polygon` reads a file.
@@ -19,12 +22,16 @@ gives a `folder`, because `site.polygon` reads a file.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from hydromodpy.config.sites import DesignOptions
-from hydromodpy.errors import ConfigError, NotFoundError
+from hydromodpy.call import Call, require_path
+from hydromodpy.config.sites import DesignOptions, HubeauOptions
+from hydromodpy.errors import ConfigError, DataError, NotFoundError
+from hydromodpy.events import detail, doing, note
+from hydromodpy.io import atomic_write_text
 from hydromodpy.options import field_at, folder_name
 
 SITE = "site"
@@ -372,6 +379,147 @@ def write(sites, path: Path | str, *, study=None) -> Path:
             code="E101",
         )
     return path
+
+
+# -- the gauges of Hub'Eau --------------------------------------------------------------------
+
+
+def from_hubeau(
+    options: HubeauOptions | Mapping[str, Any], *, crs: str | None = None, call: Call | None = None
+):
+    """Make a sites table from the discharge gauges of a rectangle, one site per gauged place.
+
+        sites = hmp.sites.from_hubeau({"bbox": [...], "min_years": 15}, crs="EPSG:2154")
+
+    A place may hold several stations, one after the other: the one open for the longest is its
+    gauge. The outlet is where the service puts the station. The cut of the catchment moves it onto
+    the river of the DEM (`site.snap_window`) and warns when the area is not the published one.
+
+    Parameters
+    ----------
+    options : HubeauOptions | Mapping[str, Any]
+        Rectangle, years and areas asked, as in `[sites.hubeau]`.
+    crs : str | None, optional
+        CRS of the points of the table, and of the rectangle when `options` gives none. None for the
+        one of `options`.
+    call : Call | None, optional
+        Bounds of the requests, None for a local call.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        Sites table with the columns `site` (code of the place), `gauge`, `name`, `opened`,
+        `closed`, `years` and `gauge_area_km2`. `attrs["left_out"]` gives the reason of each
+        station left out, by its code.
+
+    Raises
+    ------
+    ConfigError
+        When the rectangle has no CRS.
+    DataError
+        When no gauge is kept.
+    """
+    import geopandas as gpd
+    import pandas as pd
+    from pyproj import Transformer
+
+    from hydromodpy.data.stations import gauges_in
+
+    options = HubeauOptions.model_validate(options)
+    written_in = options.crs or crs
+    if written_in is None:
+        raise ConfigError("the bbox of [sites.hubeau] needs a crs, or [site] crs", code="E102")
+    degrees = Transformer.from_crs(written_in, "EPSG:4326", always_xy=True)
+    found = gauges_in(call or Call.local(), degrees.transform_bounds(*options.bbox))
+
+    first = found["opened"].clip(lower=pd.Timestamp(options.start) if options.start else None)
+    last = found["closed"].fillna(pd.Timestamp.today().normalize())
+    last = last.clip(upper=pd.Timestamp(options.end) if options.end else None)
+    found["years"] = ((last - first).dt.days / 365.25).clip(lower=0.0).round(1)
+
+    left_out: dict[str, str] = {}
+
+    def leave(which, reason) -> None:
+        """Write the reason of the stations of a mask, unless they have one.
+
+        Parameters
+        ----------
+        which : pandas.Series
+            True for the stations left out.
+        reason : Callable
+            Function of the row of a station that gives the reason.
+        """
+        for _, row in found[which].iterrows():
+            left_out.setdefault(row["gauge"], reason(row))
+
+    leave(found["longitude"].isna(), lambda row: "it has no coordinates")
+    if options.min_years is not None:
+        leave(found["years"].isna(), lambda row: "its opening day is not published")
+        leave(found["years"] < options.min_years, lambda row: f"it was open {row['years']:g} years")
+    if options.smallest_area is not None or options.largest_area is not None:
+        area = found["area_km2"]
+        low, high = (options.smallest_area or 0.0) / 1e6, (options.largest_area or math.inf) / 1e6
+        leave(area.isna(), lambda row: "its area is not published")
+        leave((area < low) | (area > high), lambda row: f"it drains {row['area_km2']:g} km2")
+    kept = found[~found["gauge"].isin(list(left_out))]
+    kept = kept.sort_values(["site", "years", "gauge"], ascending=[True, False, True])
+    second = kept["site"].duplicated()
+    left_out |= dict.fromkeys(kept["gauge"][second], "another station of its site was open longer")
+    kept = kept[~second].reset_index(drop=True)
+    if kept.empty:
+        said = "; ".join(f"{gauge}, {why}" for gauge, why in list(left_out.items())[:5])
+        raise DataError(
+            f"no gauge of Hub'Eau is kept in the rectangle {list(options.bbox)} of {written_in}, "
+            f"{len(left_out)} are left out" + (f": {said}" if said else ""),
+            code="E207",
+        )
+    points = gpd.points_from_xy(kept["longitude"], kept["latitude"], crs="EPSG:4326")
+    out = gpd.GeoDataFrame(
+        kept.rename(columns={"area_km2": "gauge_area_km2"}).drop(columns=["longitude", "latitude"]),
+        geometry=points,
+    )
+    order = ["site", "gauge", "name", "opened", "closed", "years", "gauge_area_km2", "geometry"]
+    out = table(out[order], project_crs=crs or options.crs)
+    out.attrs["left_out"] = left_out
+    return out
+
+
+def make_table(project, call: Call) -> None:
+    """Write the file of the table that `[sites.hubeau]` asks, unless it is there.
+
+    A CSV holds the outlets in degrees, in the columns `longitude` and `latitude`, so it says by
+    itself where they are.
+
+    Parameters
+    ----------
+    project : ProjectBase
+        Project with [sites].
+    call : Call
+        Bounds of the requests and of the file.
+    """
+    options, path = project.sites, project.root / project.sites.table
+    if options.hubeau is None or path.exists():
+        return
+    require_path(call.bounds, path, "[sites] table")
+    if path.suffix.lower() not in (".csv", ".gpkg", ".parquet"):
+        raise ConfigError(
+            f"[sites.hubeau] writes a .csv, a .gpkg or a .parquet, table is {options.table}",
+            code="E101",
+        )
+    with doing(call, "sites"):
+        sites = from_hubeau(options.hubeau, crs=project.site.crs, call=call)
+        left_out = sites.attrs.pop("left_out")
+        for gauge, why in left_out.items():
+            detail(f"{gauge} is left out: {why}")
+        if path.suffix.lower() == ".csv":
+            degrees = sites.geometry.to_crs("EPSG:4326")
+            flat = sites.drop(columns="geometry").assign(
+                longitude=degrees.x.round(7), latitude=degrees.y.round(7)
+            )
+            atomic_write_text(path, flat.to_csv(index=False, date_format="%Y-%m-%d"))
+        else:
+            write(sites, path)
+        note(f"{len(sites)} gauges written in {options.table}, {len(left_out)} left out")
 
 
 # -- what one row sets in a project -----------------------------------------------------------

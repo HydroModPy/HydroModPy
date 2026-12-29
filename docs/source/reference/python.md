@@ -21,12 +21,16 @@ These are the names of the facade. A name is loaded at first use, so the import 
 
 ## Running
 
+`hmp.run` plays the project as `hmp run` does: {toml}`run.mode` says what is done, and a table
+{toml}`sites` repeats it on each catchment. The other functions do one thing each, whatever the mode.
+
 ```{eval-rst}
 .. autofunction:: hydromodpy.run
 .. autofunction:: hydromodpy.prepare
 .. autofunction:: hydromodpy.spinup
 .. autofunction:: hydromodpy.replay
 .. autofunction:: hydromodpy.calibrate
+.. autofunction:: hydromodpy.campaign.run_project
 ```
 
 ## Reading results
@@ -37,6 +41,8 @@ These are the names of the facade. A name is loaded at first use, so the import 
 ```{eval-rst}
 .. autofunction:: hydromodpy.runs.open
 .. autofunction:: hydromodpy.runs.find
+.. autofunction:: hydromodpy.runs.query
+.. autofunction:: hydromodpy.runs.note
 .. autoclass:: hydromodpy.Run
    :members:
 .. autofunction:: hydromodpy.report
@@ -78,6 +84,7 @@ Change it with `dataclasses.replace`.
 
 ```{eval-rst}
 .. autofunction:: hydromodpy.sites.read
+.. autofunction:: hydromodpy.sites.from_hubeau
 .. autofunction:: hydromodpy.campaign.run
 .. autofunction:: hydromodpy.campaign.calibrate
 ```

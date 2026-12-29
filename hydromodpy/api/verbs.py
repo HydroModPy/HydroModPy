@@ -16,6 +16,8 @@ from typing import Annotated, Any
 
 import pandas as pd
 
+from hydromodpy.api.play import refuse_many_sites
+from hydromodpy.api.play import run as play
 from hydromodpy.calibration.journal import Session, open_session
 from hydromodpy.call import Call, request_stop
 from hydromodpy.config.load import load, read_assignments, value_of
@@ -189,8 +191,9 @@ def run(
     Returns
     -------
     Any
-        Description of the run or summary of the calibration, a dict that starts with `mode`. The table of the cases for `[sites]`, the table of the cycles for
-        `spinup`, or the text of the Slurm script.
+        Description of the run or summary of the calibration, a dict that starts with `mode`. The
+        table of the cases for `[sites]`, the table of the cycles for `spinup`, or the text of the
+        Slurm script.
 
     Raises
     ------
@@ -206,10 +209,10 @@ def run(
             "simulation or prepare: take them out",
             code="E001",
         )
-    _refuse_many(loaded)
-    if (force or resume) and (slurm or mode == "spinup"):
+    if (case is not None or collect or slurm) and (force or resume):
         raise UsageError(
-            "--force and --resume are for a run or a calibration that is played now: take them out",
+            "--force and --resume are for one run: take them out, and trash the runs of the cases "
+            "to play again",
             code="E001",
         )
     if slurm:
@@ -221,57 +224,31 @@ def run(
             data_root=call.data_root if call.data_root != loaded.root else None,
             overlay=overlay,
             set=set,
+            call=call,
         )
+    if case is not None:
+        return {"mode": mode} | _one_case(loaded, case, call)
+    if collect:
+        from hydromodpy.campaign import cluster
+
+        return _cases_shown(loaded, cluster.collect(loaded, call))
+    done = play(loaded, call, force=force, resume=resume)
     if mode == "calibration":
-        return {"mode": mode} | _calibrated(loaded, call, force)
+        return {"mode": mode} | _session_shown(done)
     if many:
-        if force:
-            raise UsageError(
-                "--force computes one run again, trash the runs of the campaign to play them again",
-                code="E001",
-            )
-        done = _on_every_site(loaded, call, case, collect)
-        return {"mode": mode} | done if isinstance(done, dict) else done
+        return _cases_shown(loaded, done)
     if mode == "spinup":
-        return _spun_up(loaded, call)
-    from hydromodpy.pipeline.run import run as play
-
-    return {"mode": mode} | described(play(loaded, call, force=force, resume=resume))
+        return _cycles_shown(done)
+    return {"mode": mode} | described(done)
 
 
-def _refuse_many(loaded: ProjectBase) -> None:
-    """Refuse [sites] in a mode that plays one catchment.
+def _session_shown(session: Session) -> dict[str, Any]:
+    """The summary of a session, refused when it did not end by its own rule.
 
     Parameters
     ----------
-    loaded : ProjectBase
-        Project to play or to check.
-
-    Raises
-    ------
-    UsageError
-        When the project has [sites] and its mode is `spinup`.
-    """
-    if loaded.sites is not None and loaded.mode == "spinup":
-        raise UsageError(
-            f'[run] mode = "{loaded.mode}" plays one catchment, take [sites] out of the project',
-            code="E001",
-        )
-
-
-def _calibrated(loaded: ProjectBase, call: Call, force: bool) -> dict[str, Any]:
-    """Fit the parameters of [calibration], on one site or on every site of [sites].
-
-    A session that stopped goes on.
-
-    Parameters
-    ----------
-    loaded : ProjectBase
-        Project with its `[calibration]`. Set in `api.verbs.run`.
-    call : Call
-        Bounds and clock of the work.
-    force : bool
-        Solve every point again, in a new session.
+    session : Session
+        Session of the calibration, from `api.play.run`.
 
     Returns
     -------
@@ -283,11 +260,6 @@ def _calibrated(loaded: ProjectBase, call: Call, force: bool) -> dict[str, Any]:
     CalibrationError
         When the session does not end with the status `completed`.
     """
-    from hydromodpy.campaign.calibrate import site_projects
-    from hydromodpy.pipeline.calibrate import calibrate
-
-    sites = None if loaded.sites is None else site_projects(loaded, call)
-    session = calibrate(loaded, call, sites=sites, force=force)
     if session.status != "completed":
         raise CalibrationError(
             f"{session.name} did NOT converge, what it found is in {session.path / 'report.md'}",
@@ -296,39 +268,56 @@ def _calibrated(loaded: ProjectBase, call: Call, force: bool) -> dict[str, Any]:
     return session_described(session)
 
 
-def _on_every_site(loaded: ProjectBase, call: Call, case: int | None, collect: bool) -> Any:
-    """Play a project on every site of its [sites] table, and give the table of the results.
+def _one_case(loaded: ProjectBase, case: int, call: Call) -> dict[str, Any]:
+    """Play one case of `[sites]`, a task of a Slurm array.
 
     Parameters
     ----------
     loaded : ProjectBase
         Project with its `[sites]`. Set in `api.verbs.run`.
+    case : int
+        Number of the case.
     call : Call
         Bounds and clock of the work.
-    case : int | None
-        Number of the only case to play, None for all of them.
-    collect : bool
-        Play nothing, gather what the cases gave.
 
     Returns
     -------
-    Any
-        Dict of one case, or table of the results without geometry.
+    dict[str, Any]
+        Run of the case, its status, its error and its duration in s.
+
+    Raises
+    ------
+    PipelineError
+        When the case failed.
+    """
+    from hydromodpy.campaign import cluster
+
+    played = cluster.one(loaded, case, call)
+    if played["status"] == "failed":
+        raise PipelineError(f"{played['run']} failed: {played['error']}", code="E511")
+    return {key: played[key] for key in ("run", "status", "error", "seconds")}
+
+
+def _cases_shown(loaded: ProjectBase, frame: Any) -> pd.DataFrame:
+    """The table of the cases of `[sites]` without geometry, refused when one of them failed.
+
+    Parameters
+    ----------
+    loaded : ProjectBase
+        Project with its `[sites]`. Set in `api.verbs.run`.
+    frame : geopandas.GeoDataFrame
+        One row per case, from `api.play.run`.
+
+    Returns
+    -------
+    pd.DataFrame
+        Table of the results.
 
     Raises
     ------
     PipelineError
         When one case or more failed or stopped.
     """
-    from hydromodpy.campaign import cluster
-    from hydromodpy.campaign.run import run_project
-
-    if case is not None:
-        played = cluster.one(loaded, case, call)
-        if played["status"] == "failed":
-            raise PipelineError(f"{played['run']} failed: {played['error']}", code="E511")
-        return {key: played[key] for key in ("run", "status", "error", "seconds")}
-    frame = cluster.collect(loaded, call) if collect else run_project(loaded, call)
     failed = frame["run"][frame["status"].isin(["failed", "stopped"])].tolist()
     if failed:
         raise PipelineError(
@@ -339,24 +328,19 @@ def _on_every_site(loaded: ProjectBase, call: Call, case: int | None, collect: b
     return frame.drop(columns="geometry")
 
 
-def _spun_up(loaded: ProjectBase, call: Call) -> pd.DataFrame:
-    """Play the window of a project again and again until its first head settles.
+def _cycles_shown(result: Any) -> pd.DataFrame:
+    """The cycles of a spin-up, one row each.
 
     Parameters
     ----------
-    loaded : ProjectBase
-        Project to play. Set in `api.verbs.run`.
-    call : Call
-        Bounds and clock of the work.
+    result : SpinupResult
+        Cycles and whether the last one settled, from `api.play.run`.
 
     Returns
     -------
     pd.DataFrame
         One row per cycle: `run`, `head_change_m`, `stage_change_m` (in m) and `settled`.
     """
-    from hydromodpy.pipeline.spinup import spinup
-
-    result = spinup(loaded, call)
     rows = [(c.run.name, c.d_head, c.d_stage) for c in result.cycles]
     out = pd.DataFrame(rows, columns=["run", "head_change_m", "stage_change_m"])
     out["settled"] = [False] * (len(out) - 1) + [result.converged]
@@ -404,7 +388,7 @@ def check(
     check_dem_file(loaded, call)
     check_destinations(targets_of(loaded.export), call.root, call)
     mode, sites = loaded.mode, loaded.sites
-    _refuse_many(loaded)
+    refuse_many_sites(loaded)
     said = {"project": str(project_file(project)), "run": loaded.run.name, "mode": mode}
     if loaded.calibration is not None and mode != "calibration":
         said["not_played"] = "[calibration]"
@@ -412,6 +396,10 @@ def check(
         from hydromodpy.pipeline.spinup import changes_of
 
         changes_of(loaded)
+    if sites is not None and sites.hubeau is not None and not inputs:
+        if not (loaded.root / sites.table).exists():
+            said["cases"] = f"`hmp run` asks Hub'Eau for them and writes {sites.table}"
+            return said | {"valid": True}
     if mode == "calibration":
         from hydromodpy.campaign.calibrate import site_projects
         from hydromodpy.pipeline.calibrate import plan
@@ -597,13 +585,15 @@ def described(run: Run) -> dict[str, Any]:
     Returns
     -------
     dict[str, Any]
-        Keys `run`, `run_id`, `status`, `label`, `reason`, `started`, `ended` and `error`. A run that
+        Keys `run`, `run_id`, `status`, `label`, `reason`, `started`, `ended` and `error`, and
+        `note` when someone wrote one. A run that
         stopped before the solve adds `until`, `area_km2` and `cells`, and `missing` when a source of
         data did not answer.
     """
+    from hydromodpy.runs.catalog import note_of
     from hydromodpy.runs.label import label
 
-    outcome, judged = run.outcome(), label(run)
+    outcome, judged, note = run.outcome(), label(run), note_of(run)
     facts = run.manifest()["facts"] if run.status == "completed" else {}
     return {
         "run": str(run.path),
@@ -614,23 +604,24 @@ def described(run: Run) -> dict[str, Any]:
         "started": outcome["started_at"],
         "ended": outcome["ended_at"],
         "error": outcome["error"],
+        **({} if note is None else {"note": note}),
         **{key: facts[key] for key in ("until", "area_km2", "cells") if facts.get("until")},
         **({"missing": facts["missing"]} if facts.get("missing") else {}),
     }
 
 
 def status(
-    root: Annotated[str, "folder of the project"] = ".",
+    root: Annotated[list[str], "folder of the project, or several"] = (".",),
     *,
     name: Annotated[str | None, "name of the runs, without their version"] = None,
     label: Annotated[str | None, "failed, exploratory, calibrated or evaluated"] = None,
 ) -> pd.DataFrame:
-    """List the runs of a project, the newest first.
+    """List the runs of one or several projects, the newest first.
 
     Parameters
     ----------
-    root : str, optional
-        Folder of the project.
+    root : list[str], optional
+        Folder of the project, or several.
     name : str | None, optional
         Name of the runs, without their version.
     label : str | None, optional
@@ -639,11 +630,42 @@ def status(
     Returns
     -------
     pd.DataFrame
-        One row per run, the newest first.
+        One row per run, the newest first, with its `project` when there are several.
     """
     from hydromodpy.runs import catalog
 
-    return catalog.table(catalog.find(root, name=name, label=label))
+    found = catalog.table(catalog.find(root, name=name, label=label))
+    return found if len(catalog.projects_of(root)) > 1 else found.drop(columns="project")
+
+
+def note(
+    run: RunPath,
+    text: Annotated[str | None, 'what to remember of the run, "" to remove it'] = None,
+    *,
+    key: Annotated[str, "name of the note, to hold several"] = "note",
+) -> dict[str, str]:
+    """Write a note on a run, which `hmp status` shows. Without a text, read its notes.
+
+    The files of the run do not change, and its seal still holds.
+
+    Parameters
+    ----------
+    run : RunPath
+        Folder of a run, or its name in the current folder for its last version.
+    text : str | None, optional
+        What to remember of the run, an empty text to remove the note, None to read.
+    key : str, optional
+        Name of the note, to hold several.
+
+    Returns
+    -------
+    dict[str, str]
+        Notes of the run by key.
+    """
+    from hydromodpy.runs import catalog
+
+    found = run_of(run)
+    return found.notes() if text is None else catalog.note(found, text, key)
 
 
 def show(
@@ -744,7 +766,7 @@ def compare(
 
 def query(
     sql: Annotated[str, "a SELECT on the tables of the runs: budgets, timeseries, runs..."],
-    root: Annotated[str, "folder of the project"] = ".",
+    root: Annotated[list[str], "folder of the project, or several"] = (".",),
 ) -> pd.DataFrame:
     """Ask the tables of every completed run at once, in SQL.
 
@@ -752,8 +774,8 @@ def query(
     ----------
     sql : str
         SELECT on the tables of the runs, such as budgets, timeseries or runs.
-    root : str, optional
-        Folder of the project.
+    root : list[str], optional
+        Folder of the project, or several.
 
     Returns
     -------
@@ -1266,7 +1288,9 @@ def clean(
 def init(
     folder: Annotated[str, "folder of the new project"] = ".",
     *,
-    start: Annotated[str | None, "file to start from: synthetic (the default), dem, france"] = None,
+    start: Annotated[
+        str | None, "file to start from: synthetic (the default), catchment, dem, france"
+    ] = None,
     example: Annotated[str | None, "name of an example, `hmp example` lists them"] = None,
     call: Call | None = None,
 ) -> dict[str, Any]:
@@ -1495,6 +1519,7 @@ VERBS = {
     "stop": stop,
     "status": status,
     "show": show,
+    "note": note,
     "compare": compare,
     "query": query,
     "figure": figure,
