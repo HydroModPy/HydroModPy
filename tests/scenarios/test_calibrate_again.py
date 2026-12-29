@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import threading
 import time
@@ -156,6 +157,20 @@ def test_the_answer_is_a_run_of_its_own_session(made):
     again = calibrate(project(root), force=True)
     (name,) = again.runs()
     assert run_of(root / "runs" / name).manifest()["facts"]["calibration"]["session"] == "cal_v2"
+
+
+def test_a_search_cut_too_early_gives_no_width_outside_its_bounds(made):
+    """The record is a hundred times the recharge, no K fits it, and two trials end the search."""
+    cal = CAL.replace('method={ name = "grid", points = 3 }\nmax_trials=3\nuncertainty=false',
+        'method="scipy_nelder_mead"\nmax_trials=2\nfixed_range={ "model.Sy" = [0.01, 0.2] }')  # fmt: skip
+    session = calibrate(project(made(cal, record=100.0 * RECORD)))
+    row = session.document["phases"][0]
+    assert row["status"] == "partial"
+    width = row["uncertainty"]["widths"]["K"]
+    assert 1e-6 <= width["low"] <= session.values["K"] <= width["high"] <= 1e-3
+    assert width["kind"] == "none"
+    assert "the data do not place it between its bounds, 1e-06 and 0.001" in session.report()
+    assert not re.search(r"e[+-]\d{3}|\binf\b", session.report())
 
 
 def test_values_not_given_to_the_next_phases_are_still_the_answer(made):

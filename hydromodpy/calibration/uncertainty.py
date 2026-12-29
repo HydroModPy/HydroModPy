@@ -27,7 +27,9 @@ is one signed number whose accuracy is the tolerance of the map: what comes out 
 tolerance, the values where the gap leaves +- accuracy, never a confidence interval.
 
 Everything is computed on the scale of the search (log10 for a log parameter) and turned back to
-SI only in the widths, clipped by nothing.
+SI only in the widths. A slope is measured at the answer and no model ran outside the bounds, so an
+end that passes a bound stops there and the report says that nothing limits that side. A width that
+passes both bounds is no width: the data do not place the parameter between them.
 
 The numbers of all this are [calibration.widths], see `WidthNumbers`.
 """
@@ -266,9 +268,9 @@ class Width:
     Parameters
     ----------
     low : float
-        Low end of the width, in SI, not clipped by the bounds.
+        Low end of the width, in SI, the low bound when nothing limits it above that.
     high : float
-        High end of the width, in SI, not clipped by the bounds.
+        High end of the width, in SI, the high bound when nothing limits it below that.
     sigma : float
         Standard deviation or half-width on the scale of the search, nan when there is no width.
     on_bound : bool
@@ -279,8 +281,8 @@ class Width:
         One sentence for the report.
     """
 
-    low: float  # SI, not clipped by the bounds
-    high: float  # SI
+    low: float  # SI, never under the low bound
+    high: float  # SI, never over the high bound
     sigma: float  # scale of the search, nan when there is no width
     on_bound: bool  # the answer sits on a bound of the parameter
     kind: Literal["interval", "tolerance", "none"]
@@ -300,7 +302,8 @@ class Shift:
     value : float
         Value of the fixed parameter at that end, in SI.
     change : dict[str, float]
-        Move of each fitted parameter, a ratio for a log scale and a difference otherwise.
+        Move of each fitted parameter, a ratio for a log scale and a difference otherwise. A value
+        that would pass a bound stops there.
     """
 
     parameter: str  # the fixed parameter
@@ -494,7 +497,7 @@ def tolerance(
     -------
     Width
         Width of kind "tolerance" with its ends in SI, or of kind "none" when the gap at the answer
-        is beyond the accuracy.
+        is beyond the accuracy, or within it at both bounds.
     """
     (name,), parameter = space.names, next(iter(space.parameters.values()))
     what = what or f"the values whose streams stay within the accuracy of the map, {accuracy:.3g} m"
@@ -520,16 +523,59 @@ def tolerance(
         else:
             open_sides.append(side)
         ends.append(end)
-    low, high = (10.0**end if parameter.scale == "log" else end for end in ends)
+    if len(open_sides) == 2:
+        at = parameter.back(point)
+        return Width(at, at, math.nan, False, "none", _not_placed(space, 0))
+    low, high = (parameter.back(end) for end in ends)
     unit = f" {parameter.unit}" if parameter.unit else ""
     says = f"{name} between {low:.3g} and {high:.3g}{unit}: {what}"
     if open_sides:
-        says += (
-            f". Nothing limits it {' nor '.join(open_sides)} the answer inside the bounds: the "
-            "accuracy is too coarse for that, or the bounds too narrow"
-        )
+        says += f". {_nothing_limits(open_sides[0])}"
     half = max(abs(end - point) for end in ends)
     return Width(low, high, half, False, "tolerance", says)
+
+
+def _nothing_limits(side: str) -> str:
+    """Say that one end of a width is a bound of the search and no limit the data give.
+
+    Parameters
+    ----------
+    side : str
+        "below" or "above" the answer.
+
+    Returns
+    -------
+    str
+        One sentence, without its final stop.
+    """
+    return (
+        f"Nothing limits it {side} the answer inside the bounds: the data are too coarse for that, "
+        "or the bounds too narrow"
+    )
+
+
+def _not_placed(space: Space, j: int) -> str:
+    """Say that a parameter gets no width because the data allow all the values of the search.
+
+    Parameters
+    ----------
+    space : Space
+        Fitted parameters of the search, from `calibration.sharing.shared`.
+    j : int
+        Index of the parameter.
+
+    Returns
+    -------
+    str
+        One sentence, without its final stop.
+    """
+    name = space.names[j]
+    parameter = space.parameters[name]
+    unit = f" {parameter.unit}" if parameter.unit else ""
+    return (
+        f"{name} gets no width: the data do not place it between its bounds, "
+        f"{parameter.low:.3g} and {parameter.high:.3g}{unit}"
+    )
 
 
 def linearised(
@@ -659,7 +705,7 @@ def linearised(
         sentences = [CAVEAT_SENTENCE]
     for j, name in enumerate(names):
         parameter = space.parameters[name]
-        low_b, high_b, width_b = space.low[j], space.high[j], space.width[j]
+        low_b, high_b, width_b = float(space.low[j]), float(space.high[j]), float(space.width[j])
         on_bound = min(abs(point[j] - low_b), abs(high_b - point[j])) <= BOUND_TOLERANCE * width_b
         if by_trials and not on_bound:
             accuracy = sum(gap.weight * gap.accuracy for gap in gaps)
@@ -693,30 +739,36 @@ def linearised(
                 candidates.append(
                     (point[j] + float(low_q), point[j] + float(high_q), spread, "interval")
                 )
+        low_pos = min((c[0] for c in candidates), default=math.nan)
+        high_pos = max((c[1] for c in candidates), default=math.nan)
+        tolerated = all(c[3] == "tolerance" for c in candidates)
+        why_none = None
         if on_bound:
-            kind = "none"
-            says = f"{name} sits on its bound, so the solves give it no width"
-            low_pos = high_pos = point[j]
-            sigma_out = math.nan
+            why_none = f"{name} sits on its bound, so the solves give it no width"
         elif lost[j] or not candidates:
-            kind = "none"
-            says = f"{name} gets no width"
-            low_pos = high_pos = point[j]
-            sigma_out = math.nan
-        else:
-            low_pos = min(c[0] for c in candidates)
-            high_pos = max(c[1] for c in candidates)
-            sigma_out = max(candidates, key=lambda c: c[1] - c[0])[2]
-            kind = "tolerance" if all(c[3] == "tolerance" for c in candidates) else "interval"
-            unit = f" {parameter.unit}" if parameter.unit else ""
-            says = f"{name} between {10.0**low_pos if parameter.scale == 'log' else low_pos:.3g} and {10.0**high_pos if parameter.scale == 'log' else high_pos:.3g}{unit}"
-        low_si = 10.0**low_pos if parameter.scale == "log" else low_pos
-        high_si = 10.0**high_pos if parameter.scale == "log" else high_pos
-        widths[name] = Width(low_si, high_si, sigma_out, on_bound, kind, says)
+            why_none = f"{name} gets no width"
+        elif low_pos < low_b and high_pos > high_b:
+            why_none = _not_placed(space, j)
+        elif (
+            low_pos >= high_b
+            or high_pos <= low_b
+            or (tolerated and not low_pos <= point[j] <= high_pos)
+        ):
+            why_none = f"{name} gets no width: the data put it away from the answer, which is not the best value"
+        if why_none:
+            at = parameter.back(float(point[j]))
+            widths[name] = Width(at, at, math.nan, on_bound, "none", why_none)
+            sentences.append(why_none)
+            continue
+        low, high = parameter.back(max(low_pos, low_b)), parameter.back(min(high_pos, high_b))
+        unit = f" {parameter.unit}" if parameter.unit else ""
+        says = f"{name} between {low:.3g} and {high:.3g}{unit}"
+        if low_pos < low_b or high_pos > high_b:
+            says += f". {_nothing_limits('below' if low_pos < low_b else 'above')}"
+        sigma_out = max(candidates, key=lambda c: c[1] - c[0])[2]
+        kind = "tolerance" if tolerated else "interval"
+        widths[name] = Width(low, high, sigma_out, False, kind, says)
         sentences.append(says)
-        if kind != "none" and (low_pos < low_b or high_pos > high_b):
-            side = "low" if low_pos < low_b else "high"
-            sentences.append(f"the width of {name} passes its {side} bound")
 
     together: list[tuple[str, str, float]] = []
     if covariance is not None:
@@ -771,14 +823,17 @@ def linearised(
             for j, name in enumerate(names):
                 if lost[j]:
                     continue
-                parameter = space.parameters[name]
-                if parameter.scale == "log":
-                    ratio = 10.0 ** float(moved[j])
-                    change[name] = ratio
-                    parts.append(f"{name} by {100.0 * (ratio - 1.0):+.0f} %")
+                to = float(point[j] + moved[j])
+                stop = min(max(to, float(space.low[j])), float(space.high[j]))
+                move = float(moved[j]) if stop == to else stop - float(point[j])
+                logs = space.parameters[name].scale == "log"
+                change[name] = 10.0**move if logs else move
+                if stop != to:
+                    parts.append(f"{name} past its {'high' if to > stop else 'low'} bound")
+                elif logs:
+                    parts.append(f"{name} by {100.0 * (change[name] - 1.0):+.0f} %")
                 else:
-                    change[name] = float(moved[j])
-                    parts.append(f"{name} by {moved[j]:+.3g}")
+                    parts.append(f"{name} by {move:+.3g}")
             if not parts:
                 continue
             shifts.append(Shift(fixed_name, end, float(ends[end_index]), change))
@@ -1602,6 +1657,8 @@ def _together_sentence(
     logs = [space.parameters[name].scale == "log" for name in (first, second)]
     moved = slope * (math.log10(1.10) if logs[0] else 0.10 * values[first])
     said = f"the data do not separate {first} and {second}: {first} up 10 % is undone by {second} "
+    if abs(moved) > space.width[j]:
+        return f"{said}{'up' if moved > 0 else 'down'} by more than its bounds hold"
     if logs[1]:
         percent = (10.0**moved - 1.0) * 100.0
     elif values[second] != 0.0:

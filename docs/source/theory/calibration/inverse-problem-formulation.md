@@ -151,7 +151,8 @@ Every calibrated value is printed with a width, and the width never moves the va
   $V$ for a network, read between the trials already played. It is a tolerance of the map and not a confidence
   interval.
 
-A parameter that no observation sees gets no width. The key
+The slope is measured at the answer, so a width stops at the bounds of the search. One that passes
+both bounds is not given. A parameter that no observation sees gets no width. The key
 {toml}`calibration.fixed_range` names keys that are not fitted, with a plausible range, and
 two more solves each say how far the fitted values would move across it.
 {doc}`../../results/how-sure` says how to read each case.

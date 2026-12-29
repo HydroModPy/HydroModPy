@@ -306,16 +306,67 @@ def test_the_refusals():
         )
 
 
-def test_the_width_passing_a_bound_is_said():
-    space = _space(Parameter(0.0, 10.0))
-    point = np.array([1.0])
+def _weakly_seen(metric: str, slope: float, start: float = -5.0):
+    """A series that misses its record by far and hardly moves with K: a search cut too early."""
+    t = np.arange(40.0)
+    space = Space({"K": Parameter(1e-6, 1e-2, scale="log", unit="m/s")})
+    point = np.array([start])
     step = steps(space, point)
-    # a huge accuracy widens the interval past the bounds, which are not clipped
-    misfit = _misfit([3.0], [3.0], [[5.0]], accuracy=100.0)
-    out = linearised(space, point, step, [misfit])
-    width = out.widths["p0"]
-    assert width.low < 0.0 and width.high > 10.0  # clipped by nothing
-    assert any("passes its" in s and "p0" in s for s in out.sentences)
+    simulated = 2.0 + 0.1 * np.sin(t / 5.0)
+    observed = 5.0 + 2.0 * np.sin(t / 6.0)
+    moved = [simulated + step[0] * slope * np.cos(t / 5.0)]
+    fixed = [[0.9 * simulated, 1.1 * simulated]]
+    misfit = _misfit(simulated, observed, moved, metric=metric, accuracy=None, fixed=fixed)
+    return linearised(space, point, step, [misfit], fixed={"Sy": (0.01, 0.1)})
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("metric", ["nse", "rmse", "kge", "mae"])
+@pytest.mark.parametrize("slope", [20.0, 1.0, 0.1, 1e-2, 1e-4, 1e-6])
+def test_no_end_of_a_width_and_no_shift_leaves_the_bounds(metric, slope):
+    out = _weakly_seen(metric, slope)
+    width = out.widths["K"]
+    assert 1e-6 <= width.low <= 1e-5 * 1.0001  # a refit of `mae` ends on the answer, to its simplex
+    assert 1e-5 <= width.high <= 1e-2
+    for shift in out.shifts:
+        assert 1e-6 * 0.999 <= 1e-5 * shift.change["K"] <= 1e-2 * 1.001
+    assert not any("inf" in s or "nan" in s or "e+" in s for s in out.sentences)
+
+
+def test_a_width_past_both_bounds_is_no_width():
+    """The slope alone gives K from 5e-233 to 2e+222 m/s."""
+    out = _weakly_seen("nse", 1e-2)
+    assert out.widths["K"].kind == "none"
+    assert any("the data do not place it between its bounds, 1e-06 and 0.01 m/s" in s for s in out.sentences)  # fmt: skip
+    assert any("K past its high bound" in s for s in out.sentences)
+
+
+def test_a_width_past_one_bound_stops_there_and_says_it():
+    out = _weakly_seen("nse", 1.0)
+    width = out.widths["K"]
+    assert width.kind == "interval"
+    assert width.low == pytest.approx(1e-6) and width.high == pytest.approx(1.87e-3, rel=0.01)
+    assert "Nothing limits it below the answer" in width.says
+
+
+@pytest.mark.parametrize(
+    ("gap", "slope", "kind"),
+    [(0.0, 1e-3, "none"), (2.0, 30.0, "tolerance"), (9.0, 1e-3, "none"), (9.0, 30.0, "none")],
+)
+def test_the_tolerance_of_a_gap_holds_the_answer_or_is_no_width(gap, slope, kind):
+    """The last two gaps are beyond the 5 m of the map, so the answer is not in its tolerance."""
+    space = Space({"K": Parameter(1e-6, 1e-2, scale="log")})
+    signed = Signed(gap, np.array([gap + 0.1 * slope]), np.empty((0, 2)))
+    misfit = _misfit([0.0], [0.0], [[0.0]], metric="distance_gap", accuracy=5.0, signed=signed)
+    width = linearised(space, np.array([-5.0]), np.array([0.1]), [misfit]).widths["K"]
+    assert width.kind == kind
+    assert 1e-6 <= width.low <= 1e-5 <= width.high <= 1e-2
+
+
+def test_a_map_that_limits_neither_side_gives_no_width():
+    space = Space({"K": Parameter(1e-6, 1e-2, scale="log")})
+    width = tolerance(space, -4.0, [(-6.0, 8.0), (-4.0, 0.0), (-2.0, -9.0)], 10.0)
+    assert width.kind == "none" and "between its bounds" in width.says
 
 
 def test_the_step_of_a_network_stays_inside_very_narrow_bounds():
@@ -512,8 +563,8 @@ def test_a_negative_discharge_does_not_break_the_logarithms():
     observed = np.array([-0.5, 1.0, 2.0, 3.0])
     simulated = np.array([0.1, 1.1, 1.9, 3.2])
     misfit = _misfit(simulated, observed, [simulated * 1.02], metric="nse_log", accuracy=None)
-    width = linearised(space, np.array([5.0]), np.array([0.1]), [misfit]).widths["p0"]
-    assert math.isfinite(width.low) and width.low < 5.0 < width.high
+    out = linearised(space, np.array([5.0]), np.array([0.1]), [misfit])
+    assert math.isfinite(out.covariance[0, 0]) and out.covariance[0, 0] > 0.0
 
 
 @pytest.mark.parametrize("metric", ["nse_seasonal", "reservoir", "bfi_error"])

@@ -112,6 +112,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- The width of a calibrated value stays inside the bounds of its search. An end that nothing limits stops at its bound and the report says so. When nothing limits either end, the value gets no width and the report says that the data do not place it.
 - A soil capacity and the durations of the soil can be calibrated, with bounds such as `["50 mm", "300 mm"]` or `["12 hours", "5 days"]`. The search took mm for metres and days for seconds, so every trial of a capacity was refused and a `transit_time` was wrong without a word.
 - The file of a station that a source downloads, such as a Hub'Eau series, is an input of the run: `[[export]] variable = "inputs"` copies it, and a series that changed makes the run solve again. The solution key of a run that reads such a station changes once.
 - An export that lists several variables of a run in the mode `prepare` writes the ones that are there. One missing layer dropped them all.

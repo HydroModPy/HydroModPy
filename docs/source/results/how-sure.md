@@ -35,6 +35,12 @@ K is held fixed during this phase, so this interval is narrower than what is rea
 On a series scored by another metric, the residuals are resampled by blocks and the fit is redone,
 and the width runs from the 2.5 to the 97.5 percentile.
 
+A width never leaves the bounds of the parameter, because no trial was played outside them. When it
+reaches one bound, it stops there and the report says that nothing limits that side. When it would
+pass both, the parameter gets no width: the data do not place it between its bounds. This happens
+when the simulated values hardly move with the parameter, and often when the search stopped far
+from a good fit. Look then at the cost before anything else, and give the search more trials.
+
 A parameter on a bound of its range gets no width, and neither does one that the data do not see,
 alone or in a combination with others. When two parameters are strongly correlated (0.8 or more),
 the report says that the data do not separate them and keeps both widths, so read them together. A

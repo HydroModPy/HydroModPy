@@ -198,10 +198,13 @@ def test_uncertainty_steps_stay_in_bounds_and_covariance_scales_with_accuracy(
         rtol=1e-10,
         atol=1e-11 * (scale**2) * cov_scale,
     )
-    for name in space.names:
-        assert unc_k.widths[name].sigma == pytest.approx(
-            scale * unc_1.widths[name].sigma, rel=1e-10
-        )
+    # A width is the root of the covariance, inside the bounds, or it is not given.
+    for found in (unc_1, unc_k):
+        for k, name in enumerate(space.names):
+            width, param = found.widths[name], space.parameters[name]
+            assert param.low <= width.low <= width.high <= param.high
+            if width.kind != "none":
+                assert width.sigma == pytest.approx(math.sqrt(found.covariance[k, k]), rel=1e-10)
 
     # Shift law: with fixed at its high end (s0 + J @ delta_true), fitted values move by -delta_true.
     high_shift = next(s for s in unc_1.shifts if s.end == "high")
