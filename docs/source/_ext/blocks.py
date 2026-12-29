@@ -119,6 +119,12 @@ def _tables(annotation: Any, value: Any, path: Path_) -> Iterator[tuple[list, di
                 yield from _tables(entry, one, (*path, name))
         elif classes := classes_of(annotation):
             first = class_of(annotation, value)
+            if "sources" in first.model_fields and "sources" not in value:
+                # a data section with one source holds its keys itself, `path` beside `start`
+                full = first.expand(value)
+                sources = full.pop("sources", []) if full is not value else []
+                yield from _tables(first.model_fields["sources"].annotation, sources, path)
+                value = full
             yield [first, *(cls for cls in classes if cls is not first)], value, path
 
 

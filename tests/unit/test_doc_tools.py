@@ -83,6 +83,8 @@ def extension(name):
         ("```toml\n[modle]\nK = 1e-5\n```", 4, "did you mean model"),
         ('```toml\n[model]\nK = "5e-5 m/s"\n```', None, None),
         ("```toml other-file\n[modle]\nK = 1\n```", None, None),
+        ('```toml\n[data.groundwater_level]\npath = "a.csv"\nstart = 2001-01-01\n```', None, None),
+        ('```toml\n[data.groundwater_level]\npath = "a.csv"\nunti = "m"\n```', 6, "mean unit"),
     ],
 )
 def test_a_toml_block_is_checked_with_its_line(block, line, said):
