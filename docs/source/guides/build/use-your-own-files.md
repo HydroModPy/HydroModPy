@@ -3,6 +3,7 @@
 A source of `[data]` can read a public service or a file on disk. When I bring my own data, I put
 the files in the project, in `inputs/` for instance, and declare them with `source = "file"`.
 Units are converted to SI when the file is read.
+What HydroModPy downloads goes in `downloads/`, one folder per variable, so `inputs/` holds only my files.
 
 ## Where a path is read
 
@@ -23,7 +24,7 @@ project file, and `~` is your home.
 
 ```text
 hydro/
-├── shared/     the files you share, and data/ for the downloads
+├── shared/     the files you share, and downloads/ for what is fetched
 ├── nancon/     project.toml, runs/
 └── canut/      project.toml, runs/
 ```

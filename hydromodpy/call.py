@@ -538,8 +538,8 @@ def off() -> Clock:
 class Call:
     """What one run may touch, passed by argument, never global.
 
-    `root` holds `runs/` and `.hmp/` (the project folder). `data_root` holds the input
-    data. `lock` is the lockfile of a frozen run, where a cache miss is refused.
+    `root` holds `runs/` and `.hmp/` (the project folder). `data_root` holds `downloads/` and the
+    files of the `data:` paths. `lock` is the lockfile of a frozen run, where a cache miss is refused.
     `stop_flag` is read at every step: its presence stops the run. `pulse` is called at the
     same places, so a run says it is alive. `work` is the folder the solvers write in, another
     one for each process of a calibration, so what a killed process leaves is found and deleted.
@@ -552,7 +552,7 @@ class Call:
     root : Path
         Project folder, which holds `runs/` and `.hmp/`.
     data_root : Path
-        Folder of the input data.
+        Folder of `downloads/` and of the `data:` paths.
     bounds : Bounds, optional
         Hosts, roots, bytes and seconds the run may use.
     lock : Path | None, optional
@@ -584,6 +584,11 @@ class Call:
     work: Path | None = None  # where the solvers write, `<root>/.hmp/work` when None
     listeners: tuple[Listener, ...] = field(default=(), repr=False)
     network: Any = None  # a `NetworkNumbers` of data/http.py, which is above this module
+
+    @property
+    def downloads(self) -> Path:
+        """Folder of what the sources download, one folder per variable."""
+        return self.data_root / "downloads"
 
     def __getstate__(self) -> dict:
         """Give the state that travels to another process.

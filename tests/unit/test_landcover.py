@@ -8,6 +8,7 @@ stubbed, everything from the archive to the burned map runs. No network is opene
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -111,6 +112,17 @@ def test_an_archive_gives_its_cover_polygons_inside_the_box(tmp_path):
     assert kept["code_cs"].tolist() == ["CS2.1.1.1"]
     outside = lc.cover_polygons(archive, (1000.0, 1000.0, 1010.0, 1010.0))
     assert outside.empty
+
+
+def test_the_archives_go_in_the_downloads(monkeypatch, tmp_path):
+    name = "OCS-GE_2-0__GPKG_LAMB93_D035_2023"
+    monkeypatch.setattr(lc.http, "get", lambda *a, **k: SimpleNamespace(text=name))
+    monkeypatch.setattr(lc, "ocsge_edition", lambda *a: name)
+    monkeypatch.setattr(lc.http, "download", lambda call, url, path: path.write_bytes(b"7z"))
+    call = Call.local(tmp_path, data_root=tmp_path)
+    box = (350000.0, 6789000.0, 350100.0, 6789100.0)  # Rennes, one department
+    archives, _ = lc.department_archives(call, box, 2023, "impervious", "ocsge")
+    assert archives == [tmp_path / "downloads" / "ocsge" / f"{name}.7z"]
 
 
 @pytest.fixture

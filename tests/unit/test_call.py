@@ -147,6 +147,7 @@ def test_call_local_allows_everything(scratch):
     call = Call.local(scratch)
     assert call.root == scratch.resolve()
     assert call.data_root == call.root
+    assert call.downloads == call.root / "downloads"
     assert permits_host(call.bounds, "anywhere.example")
     assert call.clock.on is False
 

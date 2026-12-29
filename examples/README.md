@@ -55,4 +55,4 @@ hmp init my_projects --example 04_streamflow_intermittence_in_transient
 ```
 
 The name of an example is its folder name. `hmp init` copies the files of `examples/data/` that the
-example names into its own `data/` folder and writes their new paths in `project.toml` and the scripts.
+example names into its own `inputs/` folder and writes their new paths in `project.toml` and the scripts.

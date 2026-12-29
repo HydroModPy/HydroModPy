@@ -6,6 +6,8 @@ Six words name the things on disk. This page is the whole mental model you need 
 ```text
 demo/                                a project: a folder with a project.toml
 ├── project.toml                     marks the root; every relative path is read from it
+├── inputs/                          your own files, under any name you like
+├── downloads/                       what the data sources fetched, one folder per variable
 ├── runs/
 │   ├── demo/                        a run, see below
 │   └── demo_v2/                     the next run of the same name

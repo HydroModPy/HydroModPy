@@ -109,7 +109,7 @@ def test_the_answer_names_the_format_of_a_file_without_suffix(scratch, headers):
         file = _request(scratch, _dem_of(address))
         found = _reached(file)
         (row,) = cache.scan(scratch).rows
-        assert row.path.suffix == ".tif" and row.path.parent == scratch / "data" / "dem"
+        assert row.path.suffix == ".tif" and row.path.parent == scratch / "downloads" / "dem"
         assert found.raster("watershed_dem").crs == "EPSG:2154"
     # the server is gone: the cached file answers
     assert _reached(file).run_id == found.run_id
@@ -119,8 +119,8 @@ def test_a_download_an_older_version_kept_without_its_suffix_is_not_read(scratch
     with map_server(DEM.read_bytes(), TIFF) as address:
         dem = _dem_of(address)
         digest = dem["sources"][0]["sha256"]
-        (scratch / "data" / "dem").mkdir(parents=True)
-        (scratch / "data" / "dem" / f"dem_url_127-0-0-1_{digest[:8]}.bin").write_bytes(
+        (scratch / "downloads" / "dem").mkdir(parents=True)
+        (scratch / "downloads" / "dem" / f"dem_url_127-0-0-1_{digest[:8]}.bin").write_bytes(
             DEM.read_bytes()
         )
         assert _reached(_request(scratch, dem)).status == "completed"
@@ -148,7 +148,7 @@ def test_the_message_of_a_map_service_is_shown(scratch, kind, body):
         dem["sources"][0]["sha256"] = hashlib.sha256(body.encode()).hexdigest()
         with pytest.raises(DataError, match="E205.*not with a file: Layer MNT not found"):
             _reached(_request(scratch, dem))
-    assert not list((scratch / "data" / "dem").iterdir())
+    assert not list((scratch / "downloads" / "dem").iterdir())
 
 
 def test_gml_and_geojson_are_no_message(scratch):

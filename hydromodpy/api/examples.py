@@ -199,7 +199,7 @@ def describe(name: str, call: Call | None = None) -> dict:
 def install(name: str, folder: Path, call: Call | None = None) -> Path:
     """Copy an example in `folder`, under its name. Never over an existing folder.
 
-    The examples share the files of `examples/data`. The copy takes the ones it names in a `data`
+    The examples share the files of `examples/data`. The copy takes the ones it names in an `inputs`
     folder of its own, so it plays from anywhere.
 
     Parameters
@@ -230,9 +230,9 @@ def install(name: str, folder: Path, call: Call | None = None) -> Path:
         text = file.read_text(encoding="utf-8")
         for named in set(re.findall(rf"{re.escape(SHARED)}([\w./-]+)", text)):
             _copy_data(
-                source_folder / SHARED / named.rstrip("."), target / "data" / named.rstrip(".")
+                source_folder / SHARED / named.rstrip("."), target / "inputs" / named.rstrip(".")
             )
-        file.write_text(text.replace(SHARED, "data/"), encoding="utf-8")
+        file.write_text(text.replace(SHARED, "inputs/"), encoding="utf-8")
     return target
 
 

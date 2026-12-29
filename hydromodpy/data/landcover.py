@@ -7,7 +7,7 @@ below and the GCN250 row of its soil group: each class of another legend points 
 one CCI class, so each curve number is a published row of Jaafar et al. (2019, Scientific
 Data 6:145), never a mean. Sealed, built-up, water and snow classes point to nothing (0):
 the sealed share has its own map. A built map is written under a digest of what it is built
-from, and read back by the next run. The OCS GE archives are kept in `<data root>/ocsge`.
+from, and read back by the next run. The OCS GE archives are kept in `<data root>/downloads/ocsge`.
 """
 
 from __future__ import annotations
@@ -493,7 +493,7 @@ def department_archives(call: Call, bbox, year: int | None, variable: str, sourc
             "Use a source that covers the area, or a file",
             code="E207",
         )
-    folder = call.data_root / "ocsge"
+    folder = call.downloads / "ocsge"
     folder.mkdir(parents=True, exist_ok=True)
     archives, editions = [], []
     server = http.network_of(call).addresses.geoplateforme_downloads

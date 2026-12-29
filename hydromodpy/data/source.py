@@ -56,7 +56,7 @@ class Request:
     variable : str
         Kind of data asked.
     folder : Path
-        Folder `data/<variable>` under the data root, the cache of this variable.
+        Folder `downloads/<variable>` under the data root, the cache of this variable.
     bbox : tuple[float, float, float, float] | None, optional
         Box (xmin, ymin, xmax, ymax) in the CRS of the project, None without extent.
     crs : str | None, optional
@@ -72,7 +72,7 @@ class Request:
     """
 
     variable: str
-    folder: Path  # data/<variable> under the data root: the cache of this variable
+    folder: Path  # downloads/<variable> under the data root: the cache of this variable
     bbox: tuple[float, float, float, float] | None = None
     crs: str | None = None
     mask: object | None = None  # shapely Polygon of the watershed, for clipping

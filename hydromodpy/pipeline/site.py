@@ -108,7 +108,7 @@ def dem_of(data, site: SiteOptions, call: Call) -> DemLoaded | None:
     bbox, crs = (None, None)
     if spec.source not in ("file", "url"):
         bbox, crs = dem_extent(site, spec.source, resolution_m)
-    request = Request(variable="dem", folder=call.data_root / "data" / "dem", bbox=bbox, crs=crs)
+    request = Request(variable="dem", folder=call.downloads / "dem", bbox=bbox, crs=crs)
     return with_plugins("data.source", SOURCES)[f"dem_{spec.source}"](spec, request, call)
 
 

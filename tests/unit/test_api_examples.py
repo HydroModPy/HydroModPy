@@ -189,9 +189,9 @@ def test_install_copies_an_example(scratch):
 
 
 def test_the_copy_of_an_example_holds_the_shared_files_it_names(scratch):
-    """The project reads `../../data` in the repository, and its own `data` once copied."""
+    """The project reads `../../data` in the repository, and its own `inputs` once copied."""
     target = examples.install("04_streamflow_intermittence_in_transient", scratch)
-    names = {path.name for path in (target / "data").rglob("*")}
+    names = {path.name for path in (target / "inputs").rglob("*")}
     assert {"DEM_armorican_massif.tif", "runoff_custom_LOC.csv"} <= names
     assert not any("../../data" in f.read_text() for f in target.glob("*.[tp][oy]*"))
     project = load(target / "project.toml")

@@ -30,8 +30,8 @@ class DataBase(Options):
         None,
         unset="the project folder",
         examples=["../shared-data"],
-        description="Folder of the downloads and of the `data:` paths. Several projects may name "
-        "the same one. `--data-root` wins over it.",
+        description="Folder that holds `downloads/` and the files of the `data:` paths. Several "
+        "projects may name the same one. `--data-root` wins over it.",
     )
     closure: ClosureOptions | None = user(
         None,

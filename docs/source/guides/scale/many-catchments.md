@@ -17,8 +17,8 @@ hmp run run_calibration.toml --data-root ~/.cache/hydromodpy-cible    # K then S
 ```
 
 `--data-root` sends the downloads to the shared cache of the library
-(`~/.cache/hydromodpy-cible/data/`). Write {toml}`data.folder` in the project to give the folder once
-and drop the option. Without either the data root is the project folder. The second
+(`~/.cache/hydromodpy-cible/downloads/`). Write {toml}`data.folder` in the project to give the
+folder once and drop the option. Without either the data root is the project folder. The second
 file holds `base = "project.toml"` and {toml}`run.mode` = `"calibration"`. The modes `simulation`,
 `prepare` and `calibration` play every row of the table.
 

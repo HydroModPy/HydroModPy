@@ -1,6 +1,6 @@
 """The data step of a run: load every kind of data written in [data], once, before the mesh.
 
-Each kind gets one `Request`: the cache folder `data/<kind>` under the data root of the
+Each kind gets one `Request`: the cache folder `downloads/<kind>` under the data root of the
 call, the box and the CRS of the site, the watershed polygon as a clipping mask where the
 kind is spatial, the period (`start` and `end` of its section, else those of [run] for the
 dated series), and the DEM grid the sources rasterise on. Every source of a section runs
@@ -571,7 +571,7 @@ def _request_of(variable: str, section, site: Site, call: Call, window, grid) ->
     start, end = period if period is not None else (None, None)
     request = Request(
         variable=variable,
-        folder=call.data_root / "data" / variable,
+        folder=call.downloads / variable,
         bbox=site.bounds,
         crs=site.crs,
         mask=_mask_of(variable, site),
@@ -714,7 +714,7 @@ def _named_maps(maps: dict[str, MapEntry], site: Site, call: Call, sources) -> L
     Loaded
         Maps as one loaded set, each raster under its name.
     """
-    request = Request("maps", call.data_root / "data" / "maps", site.bounds, site.crs)
+    request = Request("maps", call.downloads / "maps", site.bounds, site.crs)
     parts = {
         name: sources[f"maps_{spec.source}"](spec, request, call) for name, spec in maps.items()
     }
