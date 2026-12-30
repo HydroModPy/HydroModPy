@@ -20,6 +20,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- `[mesh.rivers] by_order = { 1 = "10 m", 2 = "20 m" }` sizes the cells along the rivers by the Strahler order of the network traced from the DEM.
 - `[model.streams.<name>] bank_drain = true` keeps the drain of the ground in the cells a stream crosses. Without it the bed is their only exit, and a low `bed_K` lets the water table stand metres above the valley floor.
 - `hmp check` and `hmp run` warn when the bed of a stream lets out more than 5 times less water than the drain it replaces (`widest_drain_ratio`).
 - `[model.boundaries.<place>] conductance` makes the head the one of a far water body: each cell exchanges `conductance * (head - head of the cell)` with it, the GHB package of MODFLOW 6, stored as `budget_general_head`. MODFLOW-NWT and Boussinesq refuse it when the project is read.
@@ -76,6 +77,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- A width by Strahler order (`[model.streams.<name>] width = { by_order = ... }`) is refused when `site.streams.order` is false. Every reach silently took the width of order 1.
 - Two calibration parameters that write the same key are refused, and so is a key that names a zone, a lake or a well the project does not have (E101).
 - Every function and dataclass of the package has a NumPy docstring: what each argument is, its unit, the meaning of None and where its value comes from. The Python API page shows them.
 - `[site] terrain_engine` has one built-in value, `"numpy_d8"`, now the default. It does all the steps the Whitebox engine did, `breach` and `capped_breach` included, with the same results. `numba` is a new dependency: it compiles the terrain loops at the first run, about ten seconds, once per installation. The code comes in part from the MIT-licensed WhiteboxTools, see `NOTICE`.

@@ -92,6 +92,10 @@ HydroModPy fills it as follows.
   `bed_K` in place of `bank_drain` also lowers the water table, but sends all the water through the
   bed. Measured beds are mostly between 1e-7 and 1e-3 m/s (Calver, 2001,
   [doi:10.1111/j.1745-6584.2001.tb02343.x](https://doi.org/10.1111/j.1745-6584.2001.tb02343.x)).
+- Finer cells along the stream ({toml}`mesh.rivers.cell_size`, or {toml}`mesh.rivers.by_order` for
+  one size per Strahler order) bring the drain of the next cell closer to the channel. They reduce the
+  rise without removing it, because the cell stays wider than a small channel. With `bank_drain` the
+  water table no longer depends much on the size of these cells.
 
 (streams-storage)=
 ## The water a channel holds

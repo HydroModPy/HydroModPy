@@ -7,9 +7,13 @@ import pytest
 from hydromodpy.mesh import MeshOptions
 from hydromodpy.model import ModelOptions
 from hydromodpy.model.recharge_options import refuse_a_point_method_under_a_lumped_mesh
-from hydromodpy.model.streams import refuse_a_river_mesh_without_a_threshold
+from hydromodpy.model.streams import (
+    refuse_a_river_mesh_without_a_threshold,
+    refuse_a_size_by_order_without_orders,
+)
 from hydromodpy.model.wells import refuse_a_cell_address_on_an_irregular_mesh
 from hydromodpy.terrain.site import SiteOptions
+from hydromodpy.terrain.streams import Streams
 
 CELL_WELL = {"w1": {"cell": [1, 1], "rate": -1.0e-4}}
 
@@ -105,3 +109,21 @@ def test_a_mesh_that_does_not_follow_the_rivers_passes(mesh):
         standard(), MeshOptions.model_validate(mesh), model()
     )
     assert found is None
+
+
+@pytest.mark.parametrize(
+    ("order", "mesh", "width", "named"),
+    [
+        (False, {"by_order": {1: 10.0}}, "2 m", "mesh.rivers.by_order"),
+        (False, {"cell_size": 10.0}, {"by_order": {1: 1.0}}, "model.streams.brook.width.by_order"),
+        (False, {"cell_size": 10.0}, "2 m", None),
+        (True, {"by_order": {1: 10.0}}, {"by_order": {1: 1.0}}, None),
+    ],
+)
+def test_a_size_by_order_needs_the_orders(order, mesh, width, named):
+    found = refuse_a_size_by_order_without_orders(
+        SiteOptions.model_construct(streams=Streams(threshold="1 km2", order=order)),
+        MeshOptions.model_validate({"engine": "voronoi", "cell_size": 50.0, "rivers": mesh}),
+        model(streams={"brook": {"width": width}}),
+    )
+    assert found is None if named is None else found.startswith(named)

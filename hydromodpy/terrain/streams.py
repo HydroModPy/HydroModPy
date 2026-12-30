@@ -14,7 +14,7 @@ the `[site.streams]` options section follow at the end.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -110,6 +110,24 @@ def active_channel(site: Site) -> Raster | None:
     """
     names = (LINKS_FULL, STREAMS_PRUNED_FULL, STREAMS_FULL)
     return next((site.rasters[name] for name in names if name in site.rasters), None)
+
+
+def of_order(by_order: Mapping[int, float], order: int) -> float:
+    """The value of a Strahler order: its own, else the one of the order below, else the first.
+
+    Parameters
+    ----------
+    by_order : Mapping[int, float]
+        Values by order, one at least, such as `mesh.rivers.by_order`.
+    order : int
+        Strahler order asked.
+
+    Returns
+    -------
+    float
+        Value of the order.
+    """
+    return float(by_order[max((n for n in by_order if n <= order), default=min(by_order))])
 
 
 def _positive(raster: Raster) -> np.ndarray:

@@ -389,6 +389,8 @@ def requested_families(
 def river_margin(options: MeshOptions, pixel: float) -> float:
     """How far [m] a river of a generated Voronoi mesh stays off the lake outlines.
 
+    With sizes by order, the largest one sets the margin.
+
     Parameters
     ----------
     options : MeshOptions
@@ -401,7 +403,11 @@ def river_margin(options: MeshOptions, pixel: float) -> float:
     float
         Margin in m.
     """
-    size = options.rivers.cell_size if options.rivers is not None else None
+    rivers = options.rivers
+    if rivers is not None and rivers.by_order is not None:
+        size = max(rivers.by_order.values())
+    else:
+        size = rivers.cell_size if rivers is not None else None
     return options.lines.river_margin * max(size or pixel, pixel)
 
 

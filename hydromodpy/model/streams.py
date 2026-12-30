@@ -31,6 +31,7 @@ from hydromodpy.model.properties import si_value
 from hydromodpy.model.streams_options import ReachNetworkOptions, ReachTolerances, ReachWidth
 from hydromodpy.model.streams_rectify import rectify_reaches
 from hydromodpy.terrain.site import missing_streams_refusal
+from hydromodpy.terrain.streams import of_order
 from hydromodpy.time import TimeAxis
 
 
@@ -224,11 +225,7 @@ def reach_width(width: ReachWidth, *, strahler: int, area_km2: float) -> float:
     if width.value is not None:
         return float(width.value)
     if width.by_order is not None:
-        by_order = {int(order): float(w) for order, w in width.by_order.items()}
-        if strahler in by_order:
-            return by_order[strahler]
-        below = [order for order in by_order if order < strahler]
-        return by_order[max(below)] if below else by_order[min(by_order)]
+        return of_order(width.by_order, strahler)
     return float(width.coef * max(float(area_km2), 0.0) ** width.exp)
 
 
@@ -1463,6 +1460,37 @@ def refuse_a_river_mesh_without_a_threshold(geographic, mesh, model) -> str | No
     return missing_streams_refusal(geographic.streams, needed_by)
 
 
+def refuse_a_size_by_order_without_orders(geographic, mesh, model) -> str | None:
+    """A cell size or a width by Strahler order needs the orders of `[site.streams]`.
+
+    Parameters
+    ----------
+    geographic : SiteOptions
+        The `[site]` table.
+    mesh : MeshOptions
+        The `[mesh]` table.
+    model : ModelOptions
+        The `[model]` table.
+
+    Returns
+    -------
+    str | None
+        Refusal sentence, None when the orders are computed or not needed.
+    """
+    if geographic.streams is None or geographic.streams.order:
+        return None
+    named = [
+        f"model.streams.{name}.width.by_order"
+        for name, net in model.streams.items()
+        if net.width.by_order is not None and net.reaches is None
+    ]
+    if mesh.rivers is not None and mesh.rivers.by_order is not None:
+        named.insert(0, "mesh.rivers.by_order")
+    if not named:
+        return None
+    return f"{named[0]} reads the Strahler orders: write site.streams.order = true"
+
+
 def refuse_unknown_lake_names(model) -> str | None:
     """A lake named by an outlet, a mover or a network is one of [model.lakes], and another one.
 
@@ -1502,6 +1530,7 @@ def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
     The cell of a reach has no drain without `bank_drain`, so the bed is its only exit. For a cell of
     side d the drain is K d^2 / b, the bed bed_K w d / bed_thickness. The ratio is known here for a
     written cell size, a K written as a value or by zone (the largest is read) and a traced network.
+    With sizes or widths by Strahler order, the order with the highest ratio is read.
 
     Parameters
     ----------
@@ -1510,7 +1539,9 @@ def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
     model : ModelOptions
         The `[model]` table.
     """
+    by_order = (mesh.rivers.by_order if mesh.rivers else None) or {}
     side = (mesh.rivers.cell_size if mesh.rivers else None) or mesh.cell_size
+    side = side or (max(by_order.values()) if by_order else None)
     K = model.K
     if model.drain is None or model.drain.conductance is not None or side is None or K is None:
         return
@@ -1518,12 +1549,17 @@ def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
     if not written:
         return
     largest = K.factor * max(si_value("K", one, K.unit) for one in written)
-    drain = largest * side**2 / model.drain.bed_thickness
     for name, net in model.streams.items():
         if net.bank_drain or net.reaches is not None or not net.connected_to_aquifer:
             continue
-        width = net.width.value or net.width.coef or max(net.width.by_order.values())
-        bed = net.bed_K * width * side / net.bed_thickness
+        widths = net.width.by_order or {1: net.width.value or net.width.coef}
+        sizes = by_order or {1: side}
+        across, width = max(
+            ((of_order(sizes, n), of_order(widths, n)) for n in sorted({*sizes, *widths})),
+            key=lambda pair: pair[0] / pair[1],
+        )
+        drain = largest * across**2 / model.drain.bed_thickness
+        bed = net.bed_K * width * across / net.bed_thickness
         if drain <= net.widest_drain_ratio * bed:
             continue
         times = (
@@ -1531,7 +1567,7 @@ def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
         )
         warn(
             f"[model.streams.{name}] the bed lets out {times} the drain it replaces in the cells "
-            f"of about {side:.0f} m the stream crosses, so the water table can stand metres above the "
+            f"of about {across:.0f} m the stream crosses, so the water table can stand metres above the "
             "ground there. Write bank_drain = true to keep the drain beside the channel, or raise "
             "bed_K."
         )
@@ -1544,6 +1580,10 @@ RULES = {
     "refuse_a_river_mesh_without_a_threshold": (
         ("site", "mesh", "model"),
         refuse_a_river_mesh_without_a_threshold,
+    ),
+    "refuse_a_size_by_order_without_orders": (
+        ("site", "mesh", "model"),
+        refuse_a_size_by_order_without_orders,
     ),
     "refuse_unknown_lake_names": (("model",), refuse_unknown_lake_names),
     "warn_a_bed_that_holds_the_water_table_up": (

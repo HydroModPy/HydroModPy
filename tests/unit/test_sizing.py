@@ -146,15 +146,36 @@ def test_options_set_the_river_and_outside_terms():
         engine="triangle", cell_size=60.0, rivers={"cell_size": 5.0}, outside_factor=3.0
     )
     river = LineFamily("rivers", "cell", (LineString([(0, 0), (100, 0)]),))
-    (term,) = sizing.river_terms(options, [river], 60.0, 20.0)
-    assert (term.name, term.size_m, term.ramp_m) == ("rivers", 20.0, 120.0)
-    assert sizing.river_terms(options, [], 60.0, 20.0) == []
     flat = MeshInputs(domain=box(0, 0, 9, 9), grid=grid(1, 1, 10.0))
+    (term,) = sizing.river_terms(options, flat, [river], 60.0, 20.0)
+    assert (term.name, term.size_m, term.ramp_m) == ("rivers", 20.0, 120.0)
+    assert sizing.river_terms(options, flat, [], 60.0, 20.0) == []
     walled = MeshInputs(domain=box(0, 0, 9, 9), grid=grid(1, 1, 10.0), catchment=box(0, 0, 1, 1))
     assert sizing.outside_coarsening(options, flat) is None
     assert sizing.outside_coarsening(MeshOptions(outside_factor=1.0), walled) is None
     outside = sizing.outside_coarsening(options, walled)
     assert (outside.factor, outside.transition_m) == (3.0, 500.0)
+
+
+def test_each_strahler_order_gets_its_size_along_its_rivers():
+    """Two rivers of order 1 and 4. The line of order 1 runs one pixel beside its traced pixels."""
+    options = MeshOptions(
+        engine="voronoi",
+        cell_size=80.0,
+        rivers={"by_order": {1: 4.0, 2: 20.0, 3: 40.0}, "band": 100.0},
+    )
+    orders = np.full((40, 40), -32768, dtype=np.int16)
+    orders[:, 5], orders[:, 30] = 1, 4
+    g = grid(40, 40, 10.0)
+    lines = tuple(LineString([(x, 0.0), (x, 400.0)]) for x in (65.0, 305.0))
+    inputs = MeshInputs(domain=box(0, 0, 400, 400), grid=g, river_orders=orders)
+    terms = sizing.river_terms(options, inputs, [LineFamily("rivers", "cell", lines)], 80.0, 10.0)
+    assert [(t.name, t.size_m) for t in terms] == [("rivers:1", 4.0), ("rivers:4", 40.0)]
+    (note,) = sizing.floor_notes(terms, 80.0, 10.0)
+    assert "'rivers:1' asks 4.00 m" in note
+    values = build_size_field(g, 80.0, 10.0, terms, None, 1.0).values
+    np.testing.assert_allclose(values[:, 6], 10.0)
+    np.testing.assert_allclose(values[:, 30], 40.0)
 
 
 def test_barrier_corners_get_a_term_only_when_a_stretch_is_shorter_than_h0():

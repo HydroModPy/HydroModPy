@@ -8,9 +8,11 @@ field refines inside them only.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
-from shapely.geometry import box
+from shapely.geometry import LineString, box
 
 from hydromodpy.call import Call
 from hydromodpy.errors import ConfigError, NotFoundError
@@ -26,7 +28,9 @@ from hydromodpy.mesh.sizing import (
 )
 from hydromodpy.pipeline.mesh import mesh_inputs, run_field_of
 from hydromodpy.terrain.delineate import synthetic_domain
+from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.site import SiteOptions
+from hydromodpy.terrain.streams import ORDER_FULL
 from tests.unit.run_folders import make_run
 
 N, DX = 4, 10.0
@@ -136,3 +140,26 @@ def test_the_mesh_step_outlines_a_previous_run(scratch):
     (region,) = inputs.zones
     # four rows of five came close to the ground, the last one holds the inactive cells
     assert region.region.equals(box(0.0, 10.0, 40.0, 50.0))
+
+
+def test_the_orders_of_the_rivers_are_cut_to_the_dem_of_the_site(scratch):
+    """The order raster covers the routed DEM, one pixel wider on each side than the site."""
+    import geopandas as gpd
+
+    site_options, site = synthetic_site()
+    routed = np.zeros((N + 2, N + 2), dtype=np.int16)
+    routed[1:-1, 2] = [1, 1, 2, 2]
+    wide = Raster(routed, (DX, 0.0, -DX, 0.0, -DX, (N + 1) * DX), "EPSG:2154", -32768.0)
+    river = LineString([(15.0, 40.0), (15.0, 0.0)])
+    site = replace(
+        site,
+        network=gpd.GeoDataFrame(geometry=[river], crs="EPSG:2154"),
+        rasters={ORDER_FULL: wide},
+    )
+    options = MeshOptions.model_validate(
+        {"engine": "voronoi", "cell_size": 40.0, "rivers": {"by_order": {1: 10.0, 2: 20.0}}}
+    )
+    site_options = site_options.model_construct(outlet=None, synthetic=None, extent="box")
+    inputs, _outlet = mesh_inputs(options, site_options, site, Call.local(scratch))
+    assert inputs.river_orders.shape == (N, N)
+    assert inputs.river_orders[:, 1].tolist() == [1, 1, 2, 2]

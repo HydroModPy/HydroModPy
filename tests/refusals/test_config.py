@@ -72,6 +72,13 @@ ROWS = [
     pytest.param(
         SITE, ('mesh.rivers="-20 m"',), "E101", "mesh.rivers.cell_size: Input", id="river_cell"
     ),
+    pytest.param(
+        SITE,
+        ("mesh.engine='voronoi'", "mesh.cell_size=50", "mesh.rivers.by_order={2=60}"),
+        "E101",
+        "mesh: rivers.by_order.2 (60 m) is larger",
+        id="river_cell_by_order",
+    ),
     pytest.param(SITE, ('model.recharge="0.001"',), "E101", "model.recharge: write the", id="rain"),
     pytest.param(SITE, ('run.name="m_v2"',), "E101", "run.name: m_v2 ends like", id="version"),
     pytest.param(

@@ -1253,6 +1253,7 @@ key	mesh.quality.straight_corner
 key	mesh.quality.uneven_cells	
 key	mesh.rivers	
 key	mesh.rivers.band	
+key	mesh.rivers.by_order	
 key	mesh.rivers.cell_size	
 key	mesh.seed	
 key	mesh.seeds	

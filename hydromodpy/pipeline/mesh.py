@@ -46,9 +46,9 @@ from hydromodpy.pipeline.site import project_file
 from hydromodpy.registry import with_plugins
 from hydromodpy.runs.restart import run_named
 from hydromodpy.runs.run import Run
-from hydromodpy.terrain.dem import Site
+from hydromodpy.terrain.dem import Site, window_of
 from hydromodpy.terrain.site import SiteOptions
-from hydromodpy.terrain.streams import river_trace
+from hydromodpy.terrain.streams import ORDER_FULL, river_trace
 
 
 def raster_grid(site: Site) -> RasterGrid:
@@ -484,6 +484,11 @@ def mesh_inputs(
         grid=grid,
         catchment=catchment,
         rivers=rivers,
+        river_orders=(
+            window_of(site.rasters[ORDER_FULL], site)
+            if rivers and mesh.rivers is not None and mesh.rivers.by_order is not None
+            else None
+        ),
         zones=zones,
         lakes=structures.lakes,
         cutoff_walls=structures.cutoff_walls,

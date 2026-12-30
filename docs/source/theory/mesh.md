@@ -102,7 +102,11 @@ area of a cell ({ref}`mesh-budget`). The background size $\ell_g$ is {toml}`mesh
 the DEM pixel when unset. Each refined line or zone adds a term. For the rivers, the size is
 $\ell_s$ = {toml}`mesh.rivers.cell_size` on the line, the DEM pixel when unset, and grows back
 to $\ell_g$ over the distance $\xi_s$ = {toml}`mesh.rivers.band`, $2\,\ell_g$ when unset. So
-rivers that the mesh follows are refined to the DEM pixel unless a size is written. Lake shores
+rivers that the mesh follows are refined to the DEM pixel unless a size is written.
+{toml}`mesh.rivers.by_order` writes one size per Strahler order of the traced network in place of
+`cell_size`, for finer cells on the headwaters than on the main river. A size under the DEM pixel
+gives cells of one pixel, because the ground is not known below it. The channel keeps its own width,
+{toml}`width|model.streams.<name>.width`, in the conductance of the bed. Lake shores
 ({toml}`mesh.lakes`), wells ({toml}`mesh.wells`) and zones ({ref}`mesh-refinement-zones`) are
 other terms. The field reads
 
@@ -455,7 +459,7 @@ no mesh for its shape, it warns. The table lists the checks that the sections ab
 |---|---|---|
 | Solver and mesh | the solver reads the engine of `[mesh]` | refused when the file is read |
 | Refinement tables | {toml}`mesh.rivers`, {toml}`mesh.lakes`, {toml}`mesh.wells` and `[[mesh.zones]]` require a generated `triangle` or `voronoi` mesh | refused when the file is read |
-| River size | {toml}`mesh.rivers.cell_size` at most {toml}`mesh.cell_size` | refused |
+| River size | {toml}`mesh.rivers.cell_size` and each size of {toml}`mesh.rivers.by_order` at most {toml}`mesh.cell_size` | refused |
 | Voronoi build | each cell covers its generator, the faces lie on their lines, river chains are connected, the areas add up to the domain | the build stops |
 | Top and bottom | one valid cell at least, and the bottom strictly below the top on every valid cell | refused with E101 |
 | Cell shape | no triangle corner under 20 degrees, no concave cell, and on a mesh that is not orthogonal no face crossed more than 0.25 of its length from its middle | warning at build |

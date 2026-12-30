@@ -161,6 +161,9 @@ class MeshInputs:
         Shapely Polygon of the catchment, None when the mesh reads none.
     rivers : tuple, optional
         River LineStrings, upstream to downstream, from `terrain.streams.river_trace`.
+    river_orders : np.ndarray | None, optional
+        Strahler order of the river pixels of `grid`, 0 or less elsewhere, None when no size reads
+        it. From `Site.rasters`.
     lakes : tuple, optional
         Pairs (lake id, Polygon), from `model.lake_wall.mesh_lines`.
     cutoff_walls : tuple, optional
@@ -185,6 +188,7 @@ class MeshInputs:
     grid: RasterGrid
     catchment: object | None = None  # shapely Polygon
     rivers: tuple = ()  # LineStrings, upstream to downstream
+    river_orders: np.ndarray | None = None  # (nrow, ncol) of grid, 0 or less off the rivers
     lakes: tuple = ()  # (lake id, Polygon)
     cutoff_walls: tuple = ()  # (wall id, LineString)
     barriers: tuple = ()  # (barrier id, LineString)

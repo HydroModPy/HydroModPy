@@ -48,6 +48,7 @@ from hydromodpy.mesh.linework import kink_pieces
 from hydromodpy.mesh.numbers import GapNumbers, LineNumbers, ShoreNumbers, SillNumbers
 from hydromodpy.mesh.options import LakesOptions, MeshOptions, ZoneOptions
 from hydromodpy.terrain.hand import height_above_stream
+from hydromodpy.terrain.streams import of_order
 
 # --- the size field ---------------------------------------------------------------------------
 
@@ -336,7 +337,7 @@ def refinement_terms(
     import shapely
 
     terms = barrier_corner_terms(families, h0, pixel, options.lines.corner_angle)
-    terms += river_terms(options, families, h0, pixel)
+    terms += river_terms(options, inputs, families, h0, pixel)
     lake = options.lakes
     if lake is not None:
         band = lake.shoreline_band if lake.shoreline_band is not None else 2.0 * lake.cell_size
@@ -365,14 +366,25 @@ def refinement_terms(
 
 
 def river_terms(
-    options: MeshOptions, families: Sequence[LineFamily], h0: float, pixel: float
+    options: MeshOptions,
+    inputs: MeshInputs,
+    families: Sequence[LineFamily],
+    h0: float,
+    pixel: float,
 ) -> list[SizeTerm]:
-    """The term of the rivers, none when no river family is planned.
+    """The term of the rivers, or one per Strahler order; none when no river family is planned.
+
+    A pixel under a river line takes the order of the nearest pixel that has one, because the
+    lines are cleaned and may run beside the pixels they were traced on. A size by order under the
+    pixel stays as written, so `floor_notes` says it is not reached.
 
     Parameters
     ----------
     options : MeshOptions
         Mesh options, from `[mesh]`.
+    inputs : MeshInputs
+        Geometries of the planner, read for the grid and the orders, from
+        `mesh.plan.prepare_inputs`.
     families : Sequence[LineFamily]
         Line families to mesh, from `mesh.linework.requested_families`.
     h0 : float
@@ -384,13 +396,31 @@ def river_terms(
     Returns
     -------
     list[SizeTerm]
-        List of one term, or an empty list.
+        One term, one per order with `rivers.by_order`, or an empty list.
     """
     import shapely
 
     rivers = next((family for family in families if family.name == "rivers"), None)
     if rivers is None:
         return []
+    by_order = options.rivers.by_order if options.rivers is not None else None
+    if by_order is not None:
+        from scipy.ndimage import distance_transform_edt
+
+        on_river = stream_pixels(rivers.lines, inputs.grid, all_touched=True)
+        nearest = distance_transform_edt(
+            inputs.river_orders <= 0, return_distances=False, return_indices=True
+        )
+        orders = np.where(on_river, inputs.river_orders[tuple(nearest)], 0)
+        return [
+            SizeTerm(
+                name=f"rivers:{order}",
+                region=PixelRegion(orders == order, inputs.grid),
+                size_m=of_order(by_order, order),
+                ramp_m=river_band_m(options, h0),
+            )
+            for order in np.unique(orders[orders > 0]).tolist()
+        ]
     return [
         SizeTerm(
             name="rivers",
@@ -1227,7 +1257,7 @@ def _height_from_streams(
     return height_above_stream(dem, pixels, grid.dx, grid.dy, fill_rise=fill_rise)
 
 
-def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
+def stream_pixels(lines: Sequence, grid: RasterGrid, *, all_touched: bool = False) -> np.ndarray:
     """The pixels of `grid` the stream `lines` run through, row 0 at the north.
 
     Parameters
@@ -1236,6 +1266,8 @@ def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
         Stream lines (shapely), in the CRS of the grid. Set in `pipeline.mesh.mesh_inputs`.
     grid : RasterGrid
         DEM grid to draw them on. From `pipeline.mesh.raster_grid`.
+    all_touched : bool, optional
+        True for every pixel a line touches, False for one pixel wide lines.
 
     Returns
     -------
@@ -1252,7 +1284,7 @@ def stream_pixels(lines: Sequence, grid: RasterGrid) -> np.ndarray:
         out_shape=(grid.nrow, grid.ncol),
         transform=grid_transform(grid),
         fill=0,
-        all_touched=False,
+        all_touched=all_touched,
         dtype="uint8",
     ).astype(bool)
 

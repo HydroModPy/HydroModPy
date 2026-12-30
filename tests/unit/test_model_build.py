@@ -181,10 +181,21 @@ def _tight_bed(K="1e-5 m/s", mesh=None, drain=True, **stream) -> None:
         ({"K": "0.864 m/day"}, "250 times less"),
         ({"K": {"zones": "geology", "values": {"a": 1e-7, "b": 1e-5}}}, "250 times less"),
         ({"mesh": {"engine": "voronoi", "cell_size": 100.0, "rivers": 50.0}}, "125 times less"),
-        ({"width": {"by_order": {1: 1.0, 2: 4.0}}}, "125 times less"),
+        ({"width": {"by_order": {1: 1.0, 2: 4.0}}}, "500 times less"),
+        (
+            {
+                "mesh": {
+                    "engine": "voronoi",
+                    "cell_size": 100.0,
+                    "rivers": {"by_order": {1: 20.0, 2: 50.0}},
+                },
+                "width": {"by_order": {1: 0.5, 2: 1.0}},
+            },
+            "250 times less",
+        ),
         ({"bed_K": 0.0}, "no water"),
     ],
-    ids=["value", "unit", "zones", "river_cells", "widest_order", "sealed_bed"],
+    ids=["value", "unit", "zones", "river_cells", "narrowest_order", "size_by_order", "sealed_bed"],
 )
 def test_a_bed_far_tighter_than_the_drain_warns(given, said):
     with pytest.warns(UserWarning, match=said):

@@ -11,7 +11,7 @@ classes are in `numbers.py`.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, PositiveInt, field_validator, model_validator
 
@@ -133,13 +133,23 @@ class RiversOptions(Options):
     """[mesh.rivers] finer cells along the rivers."""
 
     shorthand = "cell_size"
+    ties = (refuses("by_order", "cell_size", why="which is one size for every river"),)
 
     cell_size: Length | None = user(
         None,
         gt=0,
-        unset="the DEM pixel",
+        unset="the sizes of `by_order`, else the DEM pixel",
         examples=["25 m"],
         description="Cell size along the rivers, never finer than the DEM pixel.",
+    )
+    by_order: dict[Annotated[int, Field(ge=1)], Annotated[Length, Field(gt=0.0)]] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="one size for every river, `cell_size`",
+        examples=[{1: "10 m", 2: "15 m", 3: "20 m"}],
+        description="Cell size along the rivers of each Strahler order, never finer than the DEM "
+        "pixel. An order that is not written takes the size of the order below it.",
     )
     band: Length | None = expert(
         None,
@@ -408,11 +418,15 @@ class MeshOptions(Options):
 
     @model_validator(mode="after")
     def _rivers_are_the_finer_ones(self) -> MeshOptions:
-        """The cells along the rivers are not larger than those of the mesh: rivers.cell_size <=
-        cell_size."""
-        fine = None if self.rivers is None else self.rivers.cell_size
-        if fine is not None and self.cell_size is not None and fine > self.cell_size:
-            raise ValueError(
-                f"rivers.cell_size ({fine:g} m) is larger than cell_size ({self.cell_size:g} m)"
-            )
+        """The cells along the rivers are not larger than those of the mesh: rivers.cell_size and
+        each size of rivers.by_order <= cell_size."""
+        if self.rivers is None or self.cell_size is None:
+            return self
+        written = {"cell_size": self.rivers.cell_size} if self.rivers.cell_size else {}
+        written |= {f"by_order.{n}": size for n, size in (self.rivers.by_order or {}).items()}
+        for key, fine in written.items():
+            if fine > self.cell_size:
+                raise ValueError(
+                    f"rivers.{key} ({fine:g} m) is larger than cell_size ({self.cell_size:g} m)"
+                )
         return self
