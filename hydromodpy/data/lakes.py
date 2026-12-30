@@ -439,15 +439,17 @@ def lake_bathymetry(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[s
     dict[str, Raster]
         Bed raster of each lake, by lake id.
     """
-    rasters = [(item.files[0], item.rasters[0]) for item in loaded if item.rasters]
+    # The sources of a variable are joined in one answer, with one file per raster.
+    rasters = [pair for item in loaded for pair in zip(item.files, item.rasters, strict=True)]
     if len(rasters) == 1 and len(lake_ids) == 1:
         return {lake_ids[0]: rasters[0][1]}
-    return {
-        lake_id: raster
-        for path, raster in rasters
-        for lake_id in lake_ids
-        if lake_id in Path(path).stem
-    }
+    found: dict[str, Raster] = {}
+    for path, raster in rasters:
+        named = [lake_id for lake_id in lake_ids if lake_id in Path(path).stem]
+        if named:
+            # A file named "preretenue" also holds "retenue": the longest id is the lake.
+            found[max(named, key=len)] = raster
+    return found
 
 
 SOURCES = {

@@ -306,7 +306,7 @@ def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
     Returns
     -------
     list[list[int]]
-        Faces as pairs of cells.
+        Faces as pairs of cells, none for a lake without a wall.
     """
     lake_cells = {int(c) for c in lake.cells}
     faces: list[list[int]] = []
@@ -335,9 +335,10 @@ def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
             faces.append([a, b])
 
     wall = next((b for b in model.barriers if b.name == lake.id), None)
-    if wall is not None:
-        for a, b in zip(wall.cell_a, wall.cell_b, strict=True):
-            add(int(a), int(b))
+    if wall is None:
+        return []  # a dry shore face of a lake without a wall is no wall
+    for a, b in zip(wall.cell_a, wall.cell_b, strict=True):
+        add(int(a), int(b))
     if lake_cells:
         geo = geometry(model.grid)
         lake_mask = np.zeros(geo.n_cells, dtype=bool)

@@ -121,6 +121,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- A model with two lakes reads the bathymetry of each one. Only the raster of the first source was read, so the second lake stopped the run on E101. `cutoff_wall_flow` is stored only for a lake that has a cutoff wall: the dry shore of the others gave a small flow under that name.
 - MODFLOW 6 converges with a small Sy under many drains. The backtracking of its `complex` preset kept 1 % of each Newton step once the water table reached the ground, so the run ended with E401 after 500 iterations. It is off with Newton, and `relaxation_theta` 0.7 and `relaxation_kappa` 0.1 damp the solve. The solve is 5 to 9 times shorter in outer iterations on the Nancon.
 - `hmp check` refuses a bisection whose targets give no sign, such as `nse_log` (E602). Only the run said it.
 - `cma_es` plays its whole budget. The trials left after the last whole generation were not played.

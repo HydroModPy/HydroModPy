@@ -207,6 +207,16 @@ def test_the_bathymetry_is_read_and_matched_by_the_id_in_the_file_name(tmp_path)
     single = [item("bathy.tif")]
     assert lakes.lake_bathymetry(single, ["only"])["only"] is single[0].rasters[0]
 
+    # A project with two sources gets one answer with two files.
+    parts = [item("bathy_retenue.tif"), item("bathy_preretenue.tif")]
+    joined = Loaded(
+        "lake_bathymetry",
+        rasters=tuple(p.rasters[0] for p in parts),
+        files=tuple(p.files[0] for p in parts),
+    )
+    both = lakes.lake_bathymetry([joined], ["retenue", "preretenue"])
+    assert both["retenue"] is parts[0].rasters[0] and both["preretenue"] is parts[1].rasters[0]
+
 
 SECTION_REFUSALS = [
     (rasters.SoilCapacityData, {"sources": [{"path": "a"}, {"path": "b"}]}, "at most 1"),

@@ -16,6 +16,7 @@ import pytest
 
 from hydromodpy.call import Call
 from hydromodpy.errors import SolverError
+from hydromodpy.model.barriers import Barrier
 from hydromodpy.model.initial import SolvedState
 from hydromodpy.model.lake_cells import apply_lake_mask
 from hydromodpy.model.lakes import Lake, Outlet, lake_connections, release_key
@@ -304,6 +305,24 @@ def test_the_lake_observations_carry_what_the_reader_reads(scratch: Path):
     assert set(lak_meta["connections"]) == {str(lake.id)}
     assert lak_meta["connections"][str(lake.id)][0] is True  # VERTICAL connection
     assert any(e["quantity"] == "outlet" for e in lak_meta["entries"])
+
+
+def test_only_a_lake_with_a_wall_has_wall_faces(scratch: Path):
+    lake = one_lake()
+    bed = lake.conn_kind == "VERTICAL"  # no bank connection, so every shore face is dry
+    names = ("layer", "cell", "kind", "bedleak", "belev", "telev", "len", "width")
+    sealed = replace(lake, **{f"conn_{n}": getattr(lake, f"conn_{n}")[bed] for n in names})
+    wall = Barrier("l0", np.array([4]), np.array([5]), np.array([0]), np.array([1.0e-12]))
+
+    def walls(name: str, **kwargs) -> dict:
+        folder = scratch / name
+        folder.mkdir()
+        return write_lakes(gwf_of(folder), small_model(lakes=(sealed,), **kwargs), "m", Options())[
+            "cutoff_walls"
+        ]
+
+    assert walls("bare") == {}
+    assert walls("walled", barriers=(wall,))["l0"][0] == [4, 5]
 
 
 # --- the laws on real MODFLOW 6 runs ----------------------------------------------------------
