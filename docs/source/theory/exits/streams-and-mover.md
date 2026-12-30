@@ -45,16 +45,48 @@ $$ (eq-reach-box)
 
 where $z^{\mathrm{top}}_j$ and $z^{\mathrm{bot}}_j$ are the top and the bottom of
 the reach cell, $c_b$ is
-{toml}`bed_clearance|model.streams.<name>.bed_clearance`, and $\beta_\mathrm{inc}$ is zero when
-the incision is not set. A
-bed never sits above the ground of its own cell. When the incision is set, the
+{toml}`bed_clearance|model.streams.<name>.bed_clearance`, and $\beta_\mathrm{inc}$ is
+{toml}`bed_incision|model.streams.<name>.bed_incision`, 0.5 m by default. A
+bed never sits above the ground of its own cell. Where the incision is above 0, the
 bed may also not sink more than
-{toml}`max_bed_sag|model.streams.<name>.max_bed_sag` below the upper
-bound. An empty box stops the build and names the reach. Inside the boxes the bed
+{toml}`max_bed_sag|model.streams.<name>.max_bed_sag` below the altitude the DEM and the upper bound
+give it. An empty box stops the build, names the reach and gives the thickness the bed asks for. Inside the boxes the bed
 descends downstream by at least $S_\mathrm{min}$ times the mean length of two
 neighboring reaches. Where a traced channel climbs and the box and the order
 cannot both hold, the box wins and the build logs the worst step, so a defect of
 the trace cannot drag a bed far below the ground of its cell.
+
+(streams-incision)=
+### The depth of the bed
+
+A small stream runs in a channel cut into its valley floor, but a DEM pixel of 5 m or more gives the
+altitude of the floor. A bed at this altitude puts the water of the channel above the drain of the
+ground in the same cell. The bed then loses water that the drain takes at once and gives back to the
+reach. The balance closes and the water table is right, but this loop swells `budget_stream` and
+`budget_drain_to_mover`, slows the solver and can stop it. It grows with `bed_K`.
+
+{toml}`bed_incision|model.streams.<name>.bed_incision` is therefore 0.5 m by default. It is a depth
+for small streams, chosen so that the loop goes away, and no source gives one value for every stream.
+A channel measured in the field is better. Three ways to write it:
+
+```toml
+[model.streams.main]
+bed_incision = "0.8 m"                                  # one depth for every reach
+# bed_incision = { by_order = { 1 = 0.3, 2 = 0.5, 3 = 1.0 } }   # one per Strahler order
+# bed_incision = 0                                      # the altitude of the DEM, as in version 2
+```
+
+- The depth is counted from the top of the cell, and it is a least depth. Where the DEM already puts
+  the stream lower than this, the bed does not move, so a channel a fine DEM sees is not dug twice.
+- With `by_order`, an order that is not written takes the depth of the order below it. The orders come
+  from {toml}`site.streams.order`, on by default. The bed still goes down along the stream: below a
+  deep reach, a shallower order stays at the altitude the slope asks for.
+- A lower bed drains the aquifer from lower and gives it less water where the stream loses.
+- The first layer must hold the depth, the bed and the clearance, 1.6 m with the defaults. A thinner
+  one is refused with the keys to change (E405).
+- A network written in {toml}`model.streams.<name>.reaches` keeps the `top` of each reach, and
+  `bed_incision` is refused beside it.
+- A calibration can look for one depth, with the key `model.streams.<name>.bed_incision`.
 
 (streams-flow)=
 ## Flow and exchange
@@ -86,12 +118,9 @@ HydroModPy fills it as follows.
   example [ex-gwf-drn-p01](https://github.com/MODFLOW-ORG/modflow6-examples/blob/develop/scripts/ex-gwf-drn-p01.py)
   of MODFLOW 6 uses the same packages: a drain in every active cell, moved to the reaches of SFR by
   MVR. `hmp check` and the log of a run say which exits each network has.
-- That example puts its beds 1.5 m under the ground in median. Here the bed keeps the altitude of the
-  DEM unless {toml}`bed_incision|model.streams.<name>.bed_incision` is written. The water of the channel
-  then stands above the drain of its own cell: the bed loses water that the drain takes at once and
-  gives back to the reach. The balance closes and the water table is right, but this loop swells
-  `budget_stream` and `budget_drain_to_mover`, so read their sum. It grows with `bed_K` and can stop
-  the solver. A `bed_incision` of 0.5 m removes most of it.
+- That example puts its beds 1.5 m under the ground in median. Here they lie at least 0.5 m under it
+  ([](#streams-incision)). With `bed_incision = 0`, read the sum of `budget_stream` and
+  `budget_drain_to_mover`, because both hold the water that goes round.
 - With `bank_drain = false`, as in version 2, the bed is the only exit of the cell. The drain had the
   conductance $K A / b$ over the whole cell, the bed has $K_b L w / b_b$ over the channel, often a
   hundred times less. With a low {toml}`bed_K|model.streams.<name>.bed_K` the water table then stands

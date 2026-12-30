@@ -171,8 +171,9 @@ def test_bank_drain_keeps_the_drain_beside_the_stream(bank_drain, drained):
     ("model", "stream", "said"),
     [
         ({}, {}, "feeds the reach. This is bank_drain, on by default"),
-        ({}, {}, "write bed_incision = 0.5"),
-        ({}, {"bed_incision": 0.5}, "false leaves the bed only, as in version 2"),
+        ({}, {}, "The bed lies 0.5 m under the ground at least"),
+        ({}, {"bed_incision": {"by_order": {1: 0.3, 2: 1.0}}}, "lies 0.3 to 1 m under the ground"),
+        ({}, {"bed_incision": 0.0}, "the bed lies at the ground"),
         ({}, {"route_drainage": False}, "leaves the model"),
         ({}, {"bank_drain": False}, "by the bed only"),
         ({}, {"connected_to_aquifer": False}, None),
@@ -180,8 +181,9 @@ def test_bank_drain_keeps_the_drain_beside_the_stream(bank_drain, drained):
     ],
     ids=[
         "default",
+        "bed_depth",
+        "bed_depth_by_order",
         "bed_at_the_ground",
-        "bed_lower",
         "not_routed",
         "bed_only",
         "no_exchange",
@@ -192,8 +194,6 @@ def test_a_project_says_where_the_water_table_leaves_along_a_stream(model, strea
     options = ModelOptions(**({"K": 1e-5, "drain": True, "streams": {"brook": stream}} | model))
     found = exits_said(options)
     assert found == {} if said is None else said in found["brook"]
-    if stream.get("bed_incision"):
-        assert found["brook"].endswith(said)
 
 
 def _tight_bed(K="1e-5 m/s", mesh=None, drain=True, **stream) -> None:

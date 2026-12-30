@@ -2018,6 +2018,8 @@ key	model.streams.<name>.bank_drain
 key	model.streams.<name>.bed_K	
 key	model.streams.<name>.bed_clearance	
 key	model.streams.<name>.bed_incision	
+key	model.streams.<name>.bed_incision.by_order	
+key	model.streams.<name>.bed_incision.value	
 key	model.streams.<name>.bed_thickness	
 key	model.streams.<name>.connected_to_aquifer	
 key	model.streams.<name>.diversions	

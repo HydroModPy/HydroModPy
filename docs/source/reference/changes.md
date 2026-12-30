@@ -90,6 +90,7 @@ Most results match HydroModPy 2. These differ, because the computation was wrong
 | Boussinesq | The flux of a cell held at a moving head leaves out its storage, so the budget closes |
 | Lakes and streams | The runoff excludes the area of the lakes |
 | Cells a stream crosses | They keep the drain of the ground, sent to the reach. The bed was their only exit, so the water table could stand metres above the valley floor. {toml}`model.streams.<name>.bank_drain` `= false` gives version 2 back |
+| Bed of a stream traced on the DEM | At least 0.5 m under the ground of its cell. It was at the altitude of the DEM, so the stream stood above the drain beside it. {toml}`model.streams.<name>.bed_incision` `= 0` gives version 2 back |
 | Discharge of a catchment with streams | Read at the last reach of the catchment, and the runoff goes to its reaches only. It was read at the edge of the model, with the water of the margin of {toml}`site.buffer` |
 | Steady periods | Every one is solved, not only the first |
 | Daily accumulations of ERA5 | The first hour of a day is kept, so no rain is lost |

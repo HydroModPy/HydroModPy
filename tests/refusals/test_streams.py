@@ -114,6 +114,18 @@ SECTION_ROWS = [
     pytest.param({"width": {"value": 1.0, "coef": 2.0}}, "say the same thing", id="two_widths"),
     pytest.param({"width": {"exp": 0.5}}, "needs value or by_order or coef", id="no_width"),
     pytest.param({"width": {"value": 1.0, "exp": 0.5}}, "exp", id="exp_alone"),
+    pytest.param({"bed_incision": -0.1}, "greater than or equal to 0", id="bed_above_the_ground"),
+    pytest.param({"bed_incision": {}}, "needs value or by_order", id="no_depth"),
+    pytest.param(
+        {"bed_incision": {"value": 0.5, "by_order": {1: 0.3}}},
+        "say the same thing",
+        id="two_depths",
+    ),
+    pytest.param(
+        {"bed_incision": 0.5, "reaches": [{**_REACH}]},
+        "does not go with reaches",
+        id="depth_and_top",
+    ),
     pytest.param(
         {"outflow_to_lake": "a", "outflow_value": 2.0},
         "share in [0, 1]",
@@ -411,13 +423,13 @@ def test_a_bed_that_cannot_fit_its_cell_is_refused():
             net,
             column,
             min_slope=1e-4,
-            bed_incision=None,
+            bed_incision=0.0,
             max_bed_sag=5.0,
             bed_clearance=0.1,
             location="t",
         )
     assert exc.value.code == "E405"
-    assert "streambed" in str(exc.value)
+    assert "is 0.10 m thick there, and the bed asks for 1.10 m" in str(exc.value)
 
 
 def test_several_outlets_without_a_terminal_flag_are_refused():

@@ -96,6 +96,37 @@ class ReachWidth(Options):
     )
 
 
+class BedIncision(Options):
+    """Depth of the bed under the ground: one length (`"0.5 m"`), or one per Strahler order."""
+
+    shorthand = "value"
+    choices = ({"value": (), "by_order": ()},)
+    ties = (needs_one(None, "value", "by_order"),)
+
+    value: Length | None = user(
+        None,
+        ge=0.0,
+        unit="m",
+        unset="the depth follows by_order",
+        examples=["0.5 m"],
+        description="One depth for every reach. 0 keeps the altitude of the DEM, as in version 2.",
+    )
+    by_order: dict[Annotated[int, Field(ge=1)], Annotated[Length, Field(ge=0.0)]] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the depth follows value",
+        examples=[{1: 0.3, 2: 0.5, 3: 1.0}],
+        description="Depth of the bed of each Strahler order. An order that is not written takes "
+        "the depth of the order below it.",
+    )
+
+    @property
+    def depths(self) -> dict[int, float]:
+        """The depth in m by Strahler order, one value being the one of order 1 and above."""
+        return self.by_order if self.by_order is not None else {1: float(self.value)}
+
+
 class ReachOptions(Options):
     """One explicit reach of `[model.streams.<name>.reaches]`."""
 
@@ -208,6 +239,7 @@ class ReachNetworkOptions(Options):
         needs("rectify_on_mesh", "connected_to_aquifer"),
         refuses("rectify_on_mesh", "reaches", why="which are not traced"),
         needs("diversions", "reaches", why="because a traced reach has no number to write"),
+        refuses("bed_incision", "reaches", why="whose top is the altitude of their bed"),
     )
 
     min_reach_length: Length = expert(
@@ -240,18 +272,19 @@ class ReachNetworkOptions(Options):
         unit="m/m",
         description="Least slope of the bed. A flatter reach of the DEM takes this one.",
     )
-    bed_incision: Length | None = user(
-        None,
-        ge=0.0,
-        unset="the bed keeps the altitude of the DEM along the stream",
-        examples=[0.5],
-        description="Least depth of the bed under the top of its cell.",
+    bed_incision: BedIncision = user(
+        default_factory=lambda: BedIncision(value=0.5),
+        examples=["0.5 m", {"by_order": {1: 0.3, 2: 0.5, 3: 1.0}}],
+        description="Least depth of the bed under the top of its cell, one for the network or one "
+        "per Strahler order. A bed the DEM already puts lower does not move. 0 keeps the altitude "
+        "of the DEM, as in version 2.",
+        fit="linear",
     )
     max_bed_sag: Length = expert(
         5.0,
         ge=0.0,
-        description="How much lower than bed_incision the bed may go to keep its slope downstream. "
-        "Read with bed_incision.",
+        description="How much lower than the altitude the DEM and bed_incision give the bed may go "
+        "to keep its slope downstream. Read where bed_incision is above 0.",
     )
     bed_clearance: Length = expert(
         0.1,

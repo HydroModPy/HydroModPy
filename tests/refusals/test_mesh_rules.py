@@ -112,18 +112,24 @@ def test_a_mesh_that_does_not_follow_the_rivers_passes(mesh):
 
 
 @pytest.mark.parametrize(
-    ("order", "mesh", "width", "named"),
+    ("order", "mesh", "stream", "named"),
     [
-        (False, {"by_order": {1: 10.0}}, "2 m", "mesh.rivers.by_order"),
-        (False, {"cell_size": 10.0}, {"by_order": {1: 1.0}}, "model.streams.brook.width.by_order"),
-        (False, {"cell_size": 10.0}, "2 m", None),
-        (True, {"by_order": {1: 10.0}}, {"by_order": {1: 1.0}}, None),
+        (False, {"by_order": {1: 10.0}}, {}, "mesh.rivers.by_order"),
+        (False, 10.0, {"width": {"by_order": {1: 1.0}}}, "model.streams.brook.width.by_order"),
+        (
+            False,
+            10.0,
+            {"bed_incision": {"by_order": {1: 0.3}}},
+            "model.streams.brook.bed_incision.by_order",
+        ),
+        (False, 10.0, {}, None),
+        (True, {"by_order": {1: 10.0}}, {"width": {"by_order": {1: 1.0}}}, None),
     ],
 )
-def test_a_size_by_order_needs_the_orders(order, mesh, width, named):
+def test_a_size_by_order_needs_the_orders(order, mesh, stream, named):
     found = refuse_a_size_by_order_without_orders(
         SiteOptions.model_construct(streams=Streams(threshold="1 km2", order=order)),
         MeshOptions.model_validate({"engine": "voronoi", "cell_size": 50.0, "rivers": mesh}),
-        model(streams={"brook": {"width": width}}),
+        model(streams={"brook": stream}),
     )
     assert found is None if named is None else found.startswith(named)

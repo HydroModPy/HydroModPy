@@ -42,6 +42,7 @@ K_ZONES = (
     'K = { zones = "rocks", unit = "m/day", values = { granite = 0.1, schist = 0.4 } }\n'
     '[model.zones.rocks]\nnames = ["granite", "schist"]\nx = ["50 %"]\n'
 )
+BROOK = "\n[model.streams.brook]\n"
 SOIL = '[model.soil]\ncapacity = "150 mm"\n'
 SOIL_MAP = '[model.soil]\ncapacity = { map = "ru" }\n'
 WELL = "[model.wells.f1]\nat = [500.0, 500.0]\n"
@@ -71,6 +72,7 @@ def project(tmp_path, model: str, *parameters: str):
         (K + SOIL, "capacity", "model.soil.capacity", "linear", "150 mm"),
         (K + SOIL, "transit_time", "model.soil.transit_time", "linear", "0 days"),
         (K + lake("a"), "bed_leakance", "model.lakes.a.bed_leakance", "log", "1.15741e-07 1/s"),
+        (K + BROOK, "bed_incision", "model.streams.brook.bed_incision", "linear", "0.5 m"),
     ],
 )
 def test_a_name_finds_its_quantity(tmp_path, model, name, key, scale, now):

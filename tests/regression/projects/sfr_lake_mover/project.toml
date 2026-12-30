@@ -75,6 +75,7 @@ manning = 0.035
 outlet_keepout = "100.0 m"
 runoff = 0.002
 bank_drain = false  # version 2 has no drain in the cells of a reach
+bed_incision = 0.0  # and its bed keeps the altitude of the DEM
 
 [solver]
 name = "modflow6"

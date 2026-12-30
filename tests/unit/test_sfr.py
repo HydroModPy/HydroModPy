@@ -20,6 +20,7 @@ from hydromodpy.grid import Chain, Grid, amend
 from hydromodpy.model.column import Column
 from hydromodpy.model.streams import (
     TRAITS,
+    apply_bed_profile,
     bed_profile,
     chain_pieces,
     crossing_pieces,
@@ -247,7 +248,7 @@ def test_bed_profile_keeps_the_targets_inside_their_cells():
         net,
         column,
         min_slope=1e-4,
-        bed_incision=None,
+        bed_incision=0.0,
         max_bed_sag=5.0,
         bed_clearance=0.1,
         location="t",
@@ -265,6 +266,65 @@ def test_bed_profile_keeps_the_targets_inside_their_cells():
     assert solved == pytest.approx([99.5, 98.5, 97.5])
 
 
+def _incised(network, **written) -> np.ndarray:
+    """The beds of a network on 20 m of aquifer whose cells go down by 0.2 m each."""
+    top = 100.0 - 0.2 * np.arange(network.n)
+    column = _column(top, [top - 20.0])
+    options = ReachNetworkOptions.model_validate(written)
+    at_ground = replace(network, rtp=top.copy())
+    return top - apply_bed_profile(at_ground, column, options, location="t").rtp
+
+
+@pytest.mark.parametrize(
+    ("written", "orders", "depths"),
+    [
+        ({}, (1, 1, 2), (0.5, 0.5, 0.5)),
+        ({"bed_incision": "80 cm"}, (1, 1, 2), (0.8, 0.8, 0.8)),
+        ({"bed_incision": 0}, (1, 1, 2), (0.0, 0.0, 0.0)),
+        ({"bed_incision": {"by_order": {1: 0.3, 2: "1 m"}}}, (1, 2, 3), (0.3, 1.0, 1.0)),
+        ({"bed_incision": {"by_order": {2: 0.4}}}, (1, 1, 2), (0.4, 0.4, 0.4)),
+    ],
+    ids=["default", "one_depth", "at_the_dem", "by_order", "order_not_written"],
+)
+def test_the_bed_lies_under_the_ground_by_its_depth(written, orders, depths):
+    network = replace(_network_3(), strahler=np.array(orders))
+    assert _incised(network, **written) == pytest.approx(depths)
+
+
+def test_a_shallow_order_below_a_deep_one_still_goes_downhill():
+    network = replace(_network_3(), strahler=np.array([1, 2, 2]))
+    found = _incised(network, bed_incision={"by_order": {1: 1.0, 2: 0.2}}, min_slope=1e-4)
+    assert found[0] == pytest.approx(1.0)
+    fall = 1e-4 * network.rlen[0]  # the least fall between two reaches of one length
+    assert found[1:] == pytest.approx([0.8 + fall, 0.6 + 2 * fall])
+
+
+@pytest.mark.parametrize("under", [2.0, 7.5])  # 7.5 m is deeper than max_bed_sag
+def test_a_bed_the_dem_puts_lower_does_not_move(under):
+    column = _column([100.0, 99.0, 98.0], [[80.0, 79.0, 78.0]])
+    low = replace(_network_3(), rtp=np.array([100.0, 99.0, 98.0]) - under)
+    found = apply_bed_profile(low, column, ReachNetworkOptions(), location="t")
+    assert found.rtp == pytest.approx(low.rtp)
+
+
+def test_a_bed_sinks_by_max_bed_sag_at_most_to_go_downhill():
+    column = _column(
+        [100.0, 90.0, 98.0], [[70.0, 60.0, 68.0]]
+    )  # the ground climbs after the middle
+    given = replace(_network_3(), rtp=np.array([100.0, 90.0, 98.0]))
+    with pytest.warns(UserWarning, match="climbs downstream at 1 of 3 reaches"):
+        found = apply_bed_profile(given, column, ReachNetworkOptions(), location="t")
+    assert found.rtp == pytest.approx([99.5, 89.5, 92.5])  # 98 - 0.5 - 5
+
+
+def test_a_written_reach_keeps_the_altitude_of_its_bed():
+    column = _column([100.0, 99.0, 98.0], [[80.0, 79.0, 78.0]])
+    reach = {"length": 10.0, "width": 1.0, "slope": 0.01, "top": 100.0}
+    given = replace(_network_3(), rtp=np.array([100.0, 99.0, 98.0]))
+    options = ReachNetworkOptions(reaches=[reach])
+    assert apply_bed_profile(given, column, options, location="t").rtp == pytest.approx(given.rtp)
+
+
 def test_the_bed_keeps_its_clearance_above_the_bottom_of_the_cell():
     column = _column([100.0, 99.0, 98.0], [[99.0, 98.0, 97.0]])
     low = [98.0, 97.0, 96.0]  # targets under the cells, so the clearance decides
@@ -274,7 +334,7 @@ def test_the_bed_keeps_its_clearance_above_the_bottom_of_the_cell():
             net,
             column,
             min_slope=1e-4,
-            bed_incision=None,
+            bed_incision=0.0,
             max_bed_sag=5.0,
             bed_clearance=clearance,
             location="t",
@@ -290,7 +350,7 @@ def test_bed_profile_caps_a_bed_above_its_own_ground():
         net,
         column,
         min_slope=1e-4,
-        bed_incision=None,
+        bed_incision=0.0,
         max_bed_sag=5.0,
         bed_clearance=0.1,
         location="t",
@@ -405,7 +465,7 @@ def test_a_bed_that_climbs_where_the_ground_does_is_said():
             _network_3(),
             column,
             min_slope=1e-4,
-            bed_incision=None,
+            bed_incision=0.0,
             max_bed_sag=5.0,
             bed_clearance=0.1,
             location="t",

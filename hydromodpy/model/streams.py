@@ -934,7 +934,7 @@ def bed_profile(
     column: Column,
     *,
     min_slope: float,
-    bed_incision: float | None,
+    bed_incision: np.ndarray | float,
     max_bed_sag: float,
     bed_clearance: float,
     location: str,
@@ -943,7 +943,7 @@ def bed_profile(
 
     The cell is the hard constraint (a bed never sits above the top of its own cell, an empty
     band is refused); the downhill order is held wherever the boxes allow it, the box wins
-    where they disagree. `bed_incision` None only drops the sag floor.
+    where they disagree. A reach of `bed_incision` 0 has no sag floor.
     The underside of the bed stays `bed_clearance` (m) above the bottom of the cell.
 
     Parameters
@@ -954,11 +954,12 @@ def bed_profile(
         Layers of the mesh, with cell tops and bottoms in m. Set in `model.model.build`.
     min_slope : float
         Least slope of the bed, in m/m. From `ReachNetworkOptions.min_slope`.
-    bed_incision : float | None
-        Least depth of the bed under the top of its cell in m, None for no sag floor. From
-        `ReachNetworkOptions.bed_incision`.
+    bed_incision : np.ndarray | float
+        Least depth of the bed under the top of its cell in m, one or (n,). 0 drops the sag floor.
+        From `model.streams.bed_depths`.
     max_bed_sag : float
-        Largest drop below `bed_incision` in m. From `ReachNetworkOptions.max_bed_sag`.
+        Largest drop in m below the altitude the DEM and `bed_incision` give. From
+        `ReachNetworkOptions.max_bed_sag`.
     bed_clearance : float
         Least height between the streambed bottom and the cell bottom, in m. From
         `ReachNetworkOptions.bed_clearance`.
@@ -981,6 +982,7 @@ def bed_profile(
     slope = float(min_slope)
     order = _downstream_order(network, location=location)
     target = np.asarray(network.rtp, dtype=float)
+    depth = np.broadcast_to(np.asarray(bed_incision, dtype=float), network.n)
 
     def drop(up: int, down: int) -> float:
         """Compute the least fall between two connected reaches.
@@ -1007,18 +1009,18 @@ def bed_profile(
         layer, cell = int(network.layer[i]), int(network.cell[i])
         low = float(botm[layer, cell]) + rbth + float(bed_clearance)
         cell_top = float(top[cell]) if layer <= 0 else float(botm[layer - 1, cell])
-        if bed_incision is None:
-            high = cell_top
-        else:
-            high = cell_top - float(bed_incision)
-            low = max(low, high - float(max_bed_sag))
+        high = cell_top - float(depth[i])
         if low > high:
             raise SolverError(
-                f"{location} reach {i} has no room for a streambed in its cell: the aquifer is "
-                f"thinner there than bed_incision + bed_thickness; lower bed_incision, "
-                f"thin bed_thickness, or deepen the layer.",
+                f"{location} reach {i} has no room for a streambed in its cell: the layer is "
+                f"{cell_top - float(botm[layer, cell]):.2f} m thick there, and the bed asks for "
+                f"{depth[i] + rbth + float(bed_clearance):.2f} m (bed_incision {depth[i]:g} + "
+                f"bed_thickness {rbth:g} + bed_clearance {float(bed_clearance):g}): lower "
+                "bed_incision, thin bed_thickness, or deepen the layer.",
                 code="E405",
             )
+        if depth[i] > 0.0:
+            low = max(low, min(high, float(target[i])) - float(max_bed_sag))
         lo[i], hi[i] = low, high
     for ifno in reversed(order):
         for down in network.downstream_of(ifno):
@@ -1048,6 +1050,29 @@ def bed_profile(
     return solved
 
 
+def bed_depths(network: ReachNetwork, options: ReachNetworkOptions) -> np.ndarray:
+    """The least depth of the bed of each reach under the top of its cell, by its Strahler order.
+
+    A reach written in `reaches` gives the altitude of its bed, so its depth is 0.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network with the order of each reach. Set in `model.streams.resolve_network`.
+    options : ReachNetworkOptions
+        Table of the network, with `bed_incision`.
+
+    Returns
+    -------
+    np.ndarray
+        Depth of each reach in m, (n,).
+    """
+    if options.reaches is not None:
+        return np.zeros(network.n)
+    depths = options.bed_incision.depths
+    return np.array([of_order(depths, int(order)) for order in network.strahler], dtype=float)
+
+
 def apply_bed_profile(
     network: ReachNetwork, column: Column, options: ReachNetworkOptions, *, location: str
 ) -> ReachNetwork:
@@ -1074,7 +1099,7 @@ def apply_bed_profile(
         network,
         column,
         min_slope=options.min_slope,
-        bed_incision=options.bed_incision,
+        bed_incision=bed_depths(network, options),
         max_bed_sag=options.max_bed_sag,
         bed_clearance=options.bed_clearance,
         location=location,
@@ -1599,7 +1624,7 @@ def refuse_a_river_mesh_without_a_threshold(geographic, mesh, model) -> str | No
 
 
 def refuse_a_size_by_order_without_orders(geographic, mesh, model) -> str | None:
-    """A cell size or a width by Strahler order needs the orders of `[site.streams]`.
+    """A cell size, a width or a depth by Strahler order needs the orders of `[site.streams]`.
 
     Parameters
     ----------
@@ -1618,9 +1643,10 @@ def refuse_a_size_by_order_without_orders(geographic, mesh, model) -> str | None
     if geographic.streams is None or geographic.streams.order:
         return None
     named = [
-        f"model.streams.{name}.width.by_order"
+        f"model.streams.{name}.{key}.by_order"
         for name, net in model.streams.items()
-        if net.width.by_order is not None and net.reaches is None
+        for key in ("width", "bed_incision")
+        if getattr(net, key).by_order is not None and net.reaches is None
     ]
     if mesh.rivers is not None and mesh.rivers.by_order is not None:
         named.insert(0, "mesh.rivers.by_order")
@@ -1694,10 +1720,19 @@ def exits_said(model) -> dict[str, str]:
             f"ground beside the channel, whose water {goes}. This is bank_drain, on by default: "
             "false leaves the bed only, as in version 2"
         )
-        if not net.bed_incision:
+        if net.reaches is not None:
+            continue
+        depths = sorted(net.bed_incision.depths.values())
+        if depths[0] > 0.0:
+            deep = " to ".join(f"{one:g}" for one in dict.fromkeys((depths[0], depths[-1])))
             said[name] += (
-                ". The bed lies at the ground, so the drain also takes water the bed has just lost: "
-                "read the two terms together, or write bed_incision = 0.5 to put the bed lower"
+                f". The bed lies {deep} m under the ground at least (bed_incision), so the water of "
+                "the channel does not come back through this drain"
+            )
+        else:
+            said[name] += (
+                ". With bed_incision = 0 the bed lies at the ground, so the drain also takes water "
+                "the bed has just lost: read the two terms together, or give the bed a depth"
             )
     return said
 
