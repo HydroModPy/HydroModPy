@@ -75,8 +75,9 @@ HydroModPy fills it as follows.
 - With {toml}`connected_to_aquifer|model.streams.<name>.connected_to_aquifer`
   off, the network is pure routing and has no exchange with the aquifer.
 - The inflow of the headwater reaches is split by drainage area. The catchment
-  runoff of the period ({doc}`../forcing`) is distributed over all the reaches by
-  length. Rain and evaporation are rates, the same on every reach, applied by
+  runoff of the period ({doc}`../forcing`) is distributed by length over the reaches
+  of the catchment, because the ones the network has in the margin of the mesh are below the outlet
+  or in another valley. A {toml}`runoff|model.streams.<name>.runoff` you write goes to every reach. Rain and evaporation are rates, the same on every reach, applied by
   MODFLOW 6 to the reach area.
 - A cell that hosts a connected reach has two exits. The bed exchanges water both ways under the
   channel. The drain lets the water table out at the ground of the valley floor beside it, and
@@ -104,6 +105,27 @@ HydroModPy fills it as follows.
   one size per Strahler order) bring the drain of the next cell closer to the channel. They reduce the
   rise without removing it, because the cell stays wider than a small channel. With `bank_drain` the
   water table no longer depends much on the size of these cells.
+
+(streams-discharge)=
+## The discharge of the catchment
+
+The mesh can take a margin around the catchment ({toml}`site.buffer`), and the network goes on in it
+to the edge of the model. The discharge of the station `catchment` is therefore the flow of the last
+reach of the catchment, the one a gauge at the outlet sees. The catchment is the basin of $D$, the
+one of the table `budgets`. A last reach has no reach of the catchment anywhere below it.
+
+- Several last reaches add up, whether they belong to one network or to several. A river of the next
+  valley that only crosses a cell of the catchment does not count.
+- When no reach is in the cell of the outlet, the last one above it is read, and the water that the
+  mover hands from the drains below it to a reach of the margin is added.
+- When the outlet is at a lake, the discharge is what the lake sends out of the model or, by the
+  mover, to a reach under the dam.
+- When no reach is in the catchment, the discharge is the one of the drains plus the runoff, and the
+  run warns.
+- Without a delineated catchment, it is all the water the network sends out of the model.
+
+A wider margin still moves this discharge a little, because the groundwater can then cross the
+divide.
 
 (streams-storage)=
 ## The water a channel holds

@@ -11,6 +11,8 @@ of a balance, ``100 * (in - out) / mean(in, out)``, in percent, zero when it clo
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 
 NO_FLUX_BELOW = -9000.0
@@ -301,7 +303,7 @@ def budget_rows(terms: dict[str, np.ndarray], catchment: np.ndarray | None = Non
 
 SURFACE_TERMS = ("budget_drain", "budget_surface_excess")
 """Terms whose outflow reaches the surface by itself. What a drain hands to the mover comes back in
-the external outflow of the streams and the lakes."""
+the flow of the streams and the lakes."""
 
 
 def catchment_rows(budgets):
@@ -321,13 +323,47 @@ def catchment_rows(budgets):
     return budgets[budgets["zone_id"] == ("catchment" if "catchment" in zones else "domain")]
 
 
-def catchment_series(budgets, series, runoff: np.ndarray | None = None) -> dict[str, np.ndarray]:
+@dataclass(frozen=True)
+class Exits:
+    """Where the water of the streams and the lakes leaves the catchment, by station.
+
+    Parameters
+    ----------
+    at_outlet : tuple[str, ...], optional
+        Last reaches of the catchment that feed a reach below it. Their `discharge` leaves.
+    in_catchment : tuple[str, ...], optional
+        Reaches and lakes of the catchment. Their `external_outflow` leaves.
+    givers : tuple[str, ...], optional
+        Stations whose `to_mover` enters the mover from the catchment, empty when the mover hands no
+        water of the catchment to a feature outside it.
+    takers : tuple[str, ...], optional
+        Stations of the catchment whose `from_mover` comes back to it, empty as `givers`.
+    mover_crosses : bool, optional
+        True when the mover hands water of the catchment to a feature outside it.
+    whole_domain : bool, optional
+        True when the model has no delineated catchment, so the domain stands for it.
+    """
+
+    at_outlet: tuple[str, ...] = ()
+    in_catchment: tuple[str, ...] = ()
+    givers: tuple[str, ...] = ()
+    takers: tuple[str, ...] = ()
+    mover_crosses: bool = False
+    whole_domain: bool = False
+
+
+def catchment_series(
+    budgets, series, runoff: np.ndarray | None = None, exits: Exits | None = None
+) -> dict[str, np.ndarray]:
     """What leaves the catchment, from the tables `budgets` and `timeseries` of a run, in m3/s.
 
-    With streams or lakes the discharge is what they send out of the model, plus the drains when no
-    stream takes their water. Without them it is the outflow of the drains and of the seepage face,
-    plus the `runoff` of the land. The wells are counted with the sign of the budget, negative when
-    they pump. The catchment is the one of the table, else the whole domain.
+    With streams or lakes the discharge is the flow of the last reach of the catchment, not the one
+    at the edge of the model, which also holds the water of the margin. To it are added what the
+    reaches and the lakes of the catchment send out of the model, what the mover takes out of the
+    catchment, and the drains whose water no stream takes. Without them it is the outflow of the
+    drains and of the seepage face. The `runoff` of the land is added when no stream or lake holds
+    it. The wells are counted with the sign of the budget, negative when they pump. The catchment is
+    the one of the table, else the whole domain.
 
     Parameters
     ----------
@@ -338,7 +374,11 @@ def catchment_series(budgets, series, runoff: np.ndarray | None = None) -> dict[
         Table `timeseries` of the run, None when it has none. Set in
         `pipeline.record.catchment_rows`.
     runoff : np.ndarray | None, optional
-        Runoff of the land, (time,), in m3/s. Set in `pipeline.record.catchment_rows`.
+        Runoff of the land that no stream or lake receives, (time,), in m3/s. Set in
+        `pipeline.record.catchment_rows`.
+    exits : Exits | None, optional
+        Where the streams and the lakes leave the catchment, None without any. From
+        `model.outlet.catchment_exits`.
 
     Returns
     -------
@@ -366,14 +406,38 @@ def catchment_series(budgets, series, runoff: np.ndarray | None = None) -> dict[
         """
         return frame.groupby("timestep")[column].sum(min_count=1).reindex(steps).to_numpy(float)
 
+    def of_stations(variable: str, stations: tuple[str, ...]) -> np.ndarray:
+        """Sum a series over some stations.
+
+        Parameters
+        ----------
+        variable : str
+            Name of the series. Set in `budget.catchment_series`.
+        stations : tuple[str, ...]
+            Stations to sum. From `Exits`.
+
+        Returns
+        -------
+        np.ndarray
+            One value per time step, 0 without a row.
+        """
+        kept = series[(series["variable"] == variable) & series["station_id"].isin(stations)]
+        return per_step(kept, "value") if len(kept) else np.zeros(steps.size)
+
     out = {}
     surface = rows[rows["term"].isin(SURFACE_TERMS)]
     drained = per_step(surface, "flux_out") if len(surface) else None
-    routed = series[series["variable"] == "external_outflow"] if series is not None else ()
-    if len(routed):
-        out["discharge"] = per_step(routed, "value")
-        if drained is not None and "budget_drain_to_mover" not in set(rows["term"]):
-            out["discharge"] += drained
+    moved = rows[rows["term"] == "budget_drain_to_mover"]
+    if exits is not None and series is not None:
+        total = of_stations("discharge", exits.at_outlet)
+        total += of_stations("external_outflow", exits.in_catchment)
+        if exits.mover_crosses:
+            total += of_stations("to_mover", exits.givers) - of_stations("from_mover", exits.takers)
+            if len(moved):
+                total += per_step(moved, "flux_out")
+        if drained is not None and not (exits.whole_domain and len(moved)):
+            total += drained
+        out["discharge"] = total if runoff is None else total + runoff
     elif drained is not None:
         out["discharge"] = drained if runoff is None else drained + runoff
     wells = rows[rows["term"] == "budget_well"]

@@ -131,6 +131,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- The discharge of a catchment with a stream network is the flow of its last reach, the one a gauge at the outlet sees. It was the flow at the edge of the model, with the water of the margin `site.buffer` takes. The runoff of the catchment goes to the reaches of the catchment only. It was shared with those of the margin. A calibration, a figure and a record read the same series.
 - A model with two lakes reads the bathymetry of each one. Only the raster of the first source was read, so the second lake stopped the run on E101. `cutoff_wall_flow` is stored only for a lake that has a cutoff wall: the dry shore of the others gave a small flow under that name.
 - `hmp explain` of one entry of a table by name, such as `calibration.targets.streams` or `model.lakes.pond`, no longer stops on a `KeyError`.
 - MODFLOW 6 converges with a small Sy under many drains. The backtracking of its `complex` preset kept 1 % of each Newton step once the water table reached the ground, so the run ended with E401 after 500 iterations. It is off with Newton, and `relaxation_theta` 0.7 and `relaxation_kappa` 0.1 damp the solve. The solve is 5 to 9 times shorter in outer iterations on the Nancon.
@@ -275,6 +276,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Numbers
 
+- The discharge of a catchment with streams moves when the mesh has a margin around it, and so do the parameters fitted on it. On the Nançon (steady, `K = 4e-5`), with the bed alone, it goes from 0.851, 0.838 and 0.851 m3/s for a buffer of 5, 25 and 50 % to 0.788, 0.782 and 0.780. The 1 % left is groundwater that crosses the divide, for a recharge plus runoff of 0.792. A run already recorded keeps its series until it is played again. A model cut at its catchment, such as the Chèze reservoir, does not change.
 - A cell a stream crosses keeps its drain (`bank_drain`). With a low `bed_K` the water table stood metres above the valley floor there. On the Chèze reservoir (cells of 90 m, `bed_K = 1e-6`) its highest point goes from 12.0 to 0.6 m above the ground, and the lake level keeps the same error (0.303 m). `bank_drain = false` gives the numbers of version 2 back.
 - A MODFLOW 6 run with Newton and the `complex` preset stops at another point inside its closure, because its iterations are damped in another way. The heads move by 0.03 mm at most on six runs of the Nancon, and the mean head by 0.1 mm on the Naizin of the tests, whose mean storage flow moves by 0.35 % and comes nearer to the value of a tight closure.
 - A calibration parameter without a `scale` takes the one of its quantity: log for a conductivity, Sy, Ss, a thickness or a leakance, as in HydroModPy 2. It was linear, so a search of these without `scale` tries other values. Write `scale = "linear"` to keep the ones of before.

@@ -1186,13 +1186,132 @@ def reach_forcings(
     return out
 
 
-def route_catchment_runoff(
-    networks: Sequence[ReachNetwork], discharge: np.ndarray
-) -> tuple[ReachNetwork, ...]:
-    """Put the catchment runoff `discharge` (nper,) in m3/s into the reaches, by length.
+def reaches_in_basin(network: ReachNetwork, basin: np.ndarray | None) -> np.ndarray:
+    """The reaches of a network whose cell is in the catchment.
 
-    The networks that declare no runoff share it over their total reach length, so the
-    basin water enters once. A declared runoff stays as written.
+    A reach without a cell follows the reaches above it, else the ones below. A network without any
+    cell cannot be placed, so all of it counts, as it does without a catchment.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network to read.
+    basin : np.ndarray | None
+        True on the cells of the catchment, (ncell,), from `model.descent.catchment_cells`, None
+        without a delineated catchment.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n,).
+    """
+    placed = network.cell >= 0
+    if basin is None or not placed.any():
+        return np.ones(network.n, dtype=bool)
+    inside = np.zeros(network.n, dtype=bool)
+    inside[placed] = basin[network.cell[placed]]
+    placed = placed.copy()
+    for beside in (network.upstream_of, network.downstream_of):
+        moving = True
+        while moving:
+            moving = False
+            for reach in np.flatnonzero(~placed):
+                near = beside(reach)
+                near = near[placed[near]]
+                if near.size:
+                    inside[reach], placed[reach], moving = inside[near].any(), True, True
+    return inside
+
+
+def _above(network: ReachNetwork, reaches: np.ndarray) -> np.ndarray:
+    """The reaches whose water comes to one of `reaches`, themselves left out unless they do.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network that is followed upstream.
+    reaches : np.ndarray
+        Numbers of the reaches to start from. Set in `model.streams.last_reaches`.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n,).
+    """
+    above = np.zeros(network.n, dtype=bool)
+    ahead = [int(reach) for reach in reaches]
+    while ahead:
+        for reach in network.upstream_of(ahead.pop()):
+            if not above[reach]:
+                above[reach] = True
+                ahead.append(int(reach))
+    return above
+
+
+def last_reaches(network: ReachNetwork, basin: np.ndarray | None) -> np.ndarray:
+    """The reaches where the water of the network leaves the catchment.
+
+    A last reach has no reach of the catchment anywhere below it, so a channel that goes out and
+    comes back on the edge of a coarse mesh counts once. A river of the next valley can cross one
+    cell of the catchment. It is not a last reach, because most of the length that feeds it is
+    outside, and a stream of the catchment that joins it there is read just above.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network to read. From `Model.rivers`.
+    basin : np.ndarray | None
+        True on the cells of the catchment, (ncell,), from `model.descent.catchment_cells`, None
+        without a delineated catchment.
+
+    Returns
+    -------
+    np.ndarray
+        Numbers of these reaches, empty when the network drains nothing of the catchment.
+    """
+    inside = reaches_in_basin(network, basin)
+    left = inside.copy()
+    while True:
+        last = np.flatnonzero(left & ~_above(network, np.flatnonzero(left)))
+        foreign = []
+        for reach in last:
+            feeds = _above(network, np.array([reach]))
+            feeds[reach] = True
+            if network.rlen[feeds & inside].sum() < 0.5 * network.rlen[feeds].sum():
+                foreign.append(reach)
+        if not foreign:
+            return last
+        left[foreign] = False
+
+
+def catchment_reaches(network: ReachNetwork, basin: np.ndarray | None) -> np.ndarray:
+    """The reaches of the catchment, whose water passes by one of its last reaches.
+
+    Parameters
+    ----------
+    network : ReachNetwork
+        Network to read.
+    basin : np.ndarray | None
+        True on the cells of the catchment, (ncell,), None without a delineated catchment.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask (n,), True everywhere without a catchment.
+    """
+    last = last_reaches(network, basin)
+    counted = _above(network, last)
+    counted[last] = True
+    return counted & reaches_in_basin(network, basin)
+
+
+def route_catchment_runoff(
+    networks: Sequence[ReachNetwork], discharge: np.ndarray, basin: np.ndarray | None = None
+) -> tuple[ReachNetwork, ...]:
+    """Put the catchment runoff `discharge` (nper,) in m3/s into the reaches of the catchment.
+
+    The networks that declare no runoff share it over the length of their reaches in the basin, so
+    the basin water enters once and passes at the outlet. A declared runoff stays as written.
 
     Parameters
     ----------
@@ -1200,20 +1319,28 @@ def route_catchment_runoff(
         Stream networks of the model. Set in `model.model.build`.
     discharge : np.ndarray
         Catchment runoff of each period in m3/s, (nper,). Set in `model.model.build`.
+    basin : np.ndarray | None, optional
+        True on the cells of the catchment, None to share it over every reach. From
+        `model.descent.catchment_cells`.
 
     Returns
     -------
     tuple[ReachNetwork, ...]
         Networks, those without a declared runoff sharing `discharge` by reach length.
     """
-    length = sum(float(net.rlen.sum()) for net in networks if net.runoff is None)
-    if length <= 0.0:
+    lengths = [net.rlen * catchment_reaches(net, basin) for net in networks]
+    total = sum(
+        float(length.sum())
+        for net, length in zip(networks, lengths, strict=True)
+        if net.runoff is None
+    )
+    if total <= 0.0:
         return tuple(networks)
     return tuple(
         net
         if net.runoff is not None
-        else replace(net, runoff=discharge[:, None] * (net.rlen / length)[None, :])
-        for net in networks
+        else replace(net, runoff=discharge[:, None] * (length / total)[None, :])
+        for net, length in zip(networks, lengths, strict=True)
     )
 
 

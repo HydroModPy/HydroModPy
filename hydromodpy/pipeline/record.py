@@ -23,6 +23,7 @@ from hydromodpy.errors import ConfigError
 from hydromodpy.fields import FIELDS, SERIES
 from hydromodpy.mesh.layout import cell_family_rows, face_family_rows
 from hydromodpy.model import Model, ModelOptions
+from hydromodpy.model.outlet import catchment_exits
 from hydromodpy.model.properties import CATCHMENT, KINDS, properties_of
 from hydromodpy.pipeline.fields import write_fields
 from hydromodpy.pipeline.inputs import CATCHMENT_STATION, write_inputs
@@ -342,7 +343,7 @@ def catchment_rows(tables: dict, stamps: np.ndarray, model: Model) -> list[pd.Da
     if runoff is not None and stamps.size != runoff.size:
         # several saved steps in a period: each one carries the runoff of its period
         runoff = runoff[np.searchsorted(ends_epoch_s(model.time), stamps, side="left")]
-    found = catchment_series(tables["budgets"], series, runoff)
+    found = catchment_series(tables["budgets"], series, runoff, catchment_exits(model))
     return [
         series_rows(CATCHMENT_STATION, variable, stamps, values)
         for variable, values in found.items()

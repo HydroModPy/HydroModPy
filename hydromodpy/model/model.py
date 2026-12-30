@@ -41,6 +41,7 @@ import numpy as np
 from hydromodpy.data.lakes import lake_abacus, lake_bathymetry, lake_polygons
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, geometry, neighbours
 from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.barriers import Barrier, barrier_line, barrier_rows
@@ -56,7 +57,7 @@ from hydromodpy.model.climate import (
     uniform_grid,
 )
 from hydromodpy.model.column import Column, top_active_layer, warn_of_cells_cut_off
-from hydromodpy.model.descent import Descent, closed_depressions, descent_of
+from hydromodpy.model.descent import Descent, catchment_cells, closed_depressions, descent_of
 from hydromodpy.model.initial import PriorState, initial_of
 from hydromodpy.model.lake_bed import LakeBed, carve_lake_bed
 from hydromodpy.model.lake_cells import (
@@ -101,6 +102,7 @@ from hydromodpy.model.recharge_options import EtpOptions, RechargeOptions
 from hydromodpy.model.soil import SoilProduct, soil_of
 from hydromodpy.model.streams import (
     ReachNetwork,
+    catchment_reaches,
     diversion_records,
     drain_cells_of,
     reach_forcings,
@@ -173,7 +175,7 @@ class Model:
     etp : np.ndarray | None, optional
         Potential evapotranspiration in m/s, (nper, n).
     runoff : np.ndarray | None, optional
-        Land runoff in m3/s, (nper,), None with a lake or a stream.
+        Land runoff in m3/s, (nper,), None when a lake or a stream of the catchment takes it.
     catchment_runoff : np.ndarray | None, optional
         Land runoff in m3/s, (nper,), whatever routes it.
     initial : object, optional
@@ -219,7 +221,7 @@ class Model:
     evaporation: Evaporation | None = None
     recharge_native: Native | None = None  # the recharge on the dates of its record
     etp: np.ndarray | None = None  # (nper, n) m/s
-    runoff: np.ndarray | None = None  # (nper,) m3/s, land runoff, None with a lake or a stream
+    runoff: np.ndarray | None = None  # (nper,) m3/s, land runoff that no lake or stream takes
     catchment_runoff: np.ndarray | None = None  # (nper,) m3/s, the same, whatever routes it
     # the start and the features
     initial: object = None  # one of the start states of `model/initial.py`
@@ -407,14 +409,22 @@ def build(
     # 6. The climate on the aquifer: recharge, evaporation, and the runoff it leaves on the land.
     climate = climate_on_the_aquifer(given, column, on_mesh, boundaries, soil)
 
-    # 7. The runoff of the land goes to the streams, else to the lakes, else out of the model.
+    # 7. The runoff of the land goes to the streams of the catchment, else to the lakes, else out of
+    #    the model.
+    basin = catchment_cells(descent)
+    routed = any(catchment_reaches(net, basin).any() for net in rivers)
     land_area, runoff = 0.0, None
     if climate.runoff_rate is not None:
         land_area = land_area_of(site, float(geometry(grid).areas[on_mesh.on_lake].sum()))
         runoff = climate.runoff_rate * land_area
-        if rivers:
-            rivers = route_catchment_runoff(rivers, runoff)
-    lake_series = water_of_the_lakes(given, on_mesh, climate, land_area, routed=bool(rivers))
+        if routed:
+            rivers = route_catchment_runoff(rivers, runoff, basin)
+        elif rivers:
+            warn(
+                "no reach of [model.streams] is in the catchment, so its runoff does not go through "
+                "the streams. Lower the threshold of site.streams, or check the outlet"
+            )
+    lake_series = water_of_the_lakes(given, on_mesh, climate, land_area, routed=routed)
 
     # 8. The lakes themselves, and the walls that hold their water or cut the aquifer.
     lakes, barriers = lakes_and_walls(given, column, on_mesh, lake_series, held, climate)
@@ -449,7 +459,7 @@ def build(
             evaporation=climate.evaporation,
             recharge_native=climate.native,
             etp=climate.etp,
-            runoff=runoff if not options.lakes and not rivers else None,
+            runoff=runoff if not options.lakes and not routed else None,
             catchment_runoff=runoff,
             initial=initial_of(options.initial, prior),
             boundaries=boundaries,
@@ -1194,7 +1204,7 @@ def water_of_the_lakes(
     land_area : float
         Land area that gives runoff in m2, from `model.model.land_area_of`.
     routed : bool
-        True when a stream network takes the catchment runoff. Set in `model.model.build`.
+        True when a stream network of the catchment takes its runoff. Set in `model.model.build`.
 
     Returns
     -------
