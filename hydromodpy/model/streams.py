@@ -1298,7 +1298,7 @@ def diversion_records(
 
 
 def drain_cells_of(network: ReachNetwork) -> np.ndarray:
-    """The cells hosting a connected reach; their drain rows go, unless `bank_drain` keeps them.
+    """The cells hosting a connected reach; their drain rows go when `bank_drain` is false.
 
     Parameters
     ----------
@@ -1535,10 +1535,50 @@ def refuse_unknown_lake_names(model) -> str | None:
     return None
 
 
+def exits_said(model) -> dict[str, str]:
+    """Say where the water table leaves in the cells each stream crosses, for `hmp check` and the run.
+
+    Parameters
+    ----------
+    model : ModelOptions | None
+        The `[model]` table, None for a project that stops before it.
+
+    Returns
+    -------
+    dict[str, str]
+        Name of each network that exchanges with the aquifer -> one sentence. Empty without a drain.
+    """
+    said: dict[str, str] = {}
+    if model is None or model.drain is None:
+        return said
+    for name, net in model.streams.items():
+        if not net.connected_to_aquifer:
+            continue
+        if not net.bank_drain:
+            said[name] = (
+                "in the cells it crosses the water table leaves by the bed only (bank_drain = false)"
+            )
+            continue
+        goes = (
+            "feeds the reach" if net.route_drainage else "leaves the model (route_drainage = false)"
+        )
+        said[name] = (
+            "in the cells it crosses the water table leaves by the bed, and by the drain of the "
+            f"ground beside the channel, whose water {goes}. This is bank_drain, on by default: "
+            "false leaves the bed only, as in version 2"
+        )
+        if not net.bed_incision:
+            said[name] += (
+                ". The bed lies at the ground, so the drain also takes water the bed has just lost: "
+                "read the two terms together, or write bed_incision = 0.5 to put the bed lower"
+            )
+    return said
+
+
 def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
     """Warn (never refuse) when a streambed lets out far less water than the drain it replaces.
 
-    The cell of a reach has no drain without `bank_drain`, so the bed is its only exit. For a cell of
+    With `bank_drain = false` the cell of a reach has no drain, so the bed is its only exit. For a cell of
     side d the drain is K d^2 / b, the bed bed_K w d / bed_thickness. The ratio is known here for a
     written cell size, a K written as a value or by zone (the largest is read) and a traced network.
     With sizes or widths by Strahler order, the order with the highest ratio is read.
@@ -1579,7 +1619,7 @@ def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
         warn(
             f"[model.streams.{name}] the bed lets out {times} the drain it replaces in the cells "
             f"of about {across:.0f} m the stream crosses, so the water table can stand metres above the "
-            "ground there. Write bank_drain = true to keep the drain beside the channel, or raise "
+            "ground there. Remove bank_drain = false to keep the drain beside the channel, or raise "
             "bed_K."
         )
 

@@ -49,8 +49,8 @@ the evapotranspiration is drawn by an exit package, so both are on
 
    One cross-section, five columns, each with the exit the build gives it. A fixed
    head holds every layer of its column. A drain sits at the top of its cell, or
-   half a band lower. A reach replaces the drain of its cell and keeps its bed
-   inside the cell. A lake makes its top layer inactive and exchanges with the
+   half a band lower. A reach keeps its bed inside the cell, beside the drain
+   of the ground. A lake makes its top layer inactive and exchanges with the
    cells below and beside it.
 ```
 
@@ -67,8 +67,8 @@ The order matters, because each exit masks the others.
    aquifer without them.
 2. The descent $D$ is built from the model top, the fixed-head cells and the lakes.
 3. The fixed heads are placed: sea, named heads, sides.
-4. The drains are written on every cell, minus the sea, the named heads, the reaches and the
-   lakes.
+4. The drains are written on every cell, minus the sea, the named heads and the lakes, and minus the
+   reaches of a network with `bank_drain = false`.
 5. The recharge and the evapotranspiration are written, with no recharge on a lake cell.
 6. The lake, then the stream network, then the water mover, which names the packages above.
 

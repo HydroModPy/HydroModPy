@@ -21,7 +21,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Added
 
 - `[mesh.rivers] by_order = { 1 = "10 m", 2 = "20 m" }` sizes the cells along the rivers by the Strahler order of the network traced from the DEM.
-- `[model.streams.<name>] bank_drain = true` keeps the drain of the ground in the cells a stream crosses. Without it the bed is their only exit, and a low `bed_K` lets the water table stand metres above the valley floor.
+- `[model.streams.<name>] bank_drain`, on by default, keeps the drain of the ground in the cells a stream crosses and sends its water to the reach, with the same packages as the MODFLOW 6 example `ex-gwf-drn-p01` (DRN, MVR, SFR). `hmp check`, `hmp run` and the log of a run say which exits these cells have. `false` leaves the bed as their only exit, as in version 2. Write `bed_incision` too, 0.5 m for instance: with a bed at the ground, the drain takes back the water the bed loses, and the two terms of the balance swell.
 - `hmp check` and `hmp run` warn when the bed of a stream lets out more than 5 times less water than the drain it replaces (`widest_drain_ratio`).
 - `hmp check` and `hmp run` say again what version 2 warned about, where the solver converges on a model you may not have meant: a basin of the mesh that is not the catchment, cells cut off or far too thick, a well on a fixed head or that gets dry, an assumed `Sy` or `Ss`, a bed that climbs, a lake whose abacus and mesh do not meet, a wall that stops short. The page "Follow a run" has the list, and each limit is a key.
 - A calibration says when a discharge is compared without runoff or without a catchment, when two stations are in one cell, when a station is loaded twice, and when mapped streams are left out.
@@ -275,6 +275,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Numbers
 
+- A cell a stream crosses keeps its drain (`bank_drain`). With a low `bed_K` the water table stood metres above the valley floor there. On the Chèze reservoir (cells of 90 m, `bed_K = 1e-6`) its highest point goes from 12.0 to 0.6 m above the ground, and the lake level keeps the same error (0.303 m). `bank_drain = false` gives the numbers of version 2 back.
 - A MODFLOW 6 run with Newton and the `complex` preset stops at another point inside its closure, because its iterations are damped in another way. The heads move by 0.03 mm at most on six runs of the Nancon, and the mean head by 0.1 mm on the Naizin of the tests, whose mean storage flow moves by 0.35 % and comes nearer to the value of a tight closure.
 - A calibration parameter without a `scale` takes the one of its quantity: log for a conductivity, Sy, Ss, a thickness or a leakance, as in HydroModPy 2. It was linear, so a search of these without `scale` tries other values. Write `scale = "linear"` to keep the ones of before.
 - A soil capacity map is read inside the catchment only. It was read over the whole weather cells, so the capacity of a small catchment took in the soils around it: 140 mm in place of 80 mm on a test catchment. A single capacity gives the same numbers as before.

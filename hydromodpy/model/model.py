@@ -711,7 +711,7 @@ def boundaries_of(
 ) -> tuple:
     """The fixed heads of `heads`, then the drains of `drain` where no lake nor reach is.
 
-    A network with `bank_drain` keeps the drains of its cells.
+    A network with `bank_drain = false` loses the drains of its cells.
 
     Parameters
     ----------
@@ -726,7 +726,7 @@ def boundaries_of(
     lakes : LakesOnMesh
         Where the lakes stand, from `model.model.dig_the_lakes`.
     rivers : Iterable[ReachNetwork], optional
-        Stream networks, whose cells get no drain without `bank_drain`. Set in `model.model.build`.
+        Stream networks, whose cells get no drain when `bank_drain` is false. Set in `model.model.build`.
     drain : DrainOptions | None, optional
         Table of the drain of `[model]`, None for no drain. From `ModelOptions.drain`.
 

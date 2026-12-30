@@ -89,6 +89,7 @@ Most results match HydroModPy 2. These differ, because the computation was wrong
 | MODFLOW 6 with several layers | The vertical flow follows the real thickness of the top layer. Heads move by up to 2 cm on the test case of a dam, where this thickness varies |
 | Boussinesq | The flux of a cell held at a moving head leaves out its storage, so the budget closes |
 | Lakes and streams | The runoff excludes the area of the lakes |
+| Cells a stream crosses | They keep the drain of the ground, sent to the reach. The bed was their only exit, so the water table could stand metres above the valley floor. {toml}`model.streams.<name>.bank_drain` `= false` gives version 2 back |
 | Steady periods | Every one is solved, not only the first |
 | Daily accumulations of ERA5 | The first hour of a day is kept, so no rain is lost |
 | Threshold of the simulated network | It reads the mean recharge the solver receives |

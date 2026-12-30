@@ -74,6 +74,7 @@ width = "2.0 m"
 manning = 0.035
 outlet_keepout = "100.0 m"
 runoff = 0.002
+bank_drain = false  # version 2 has no drain in the cells of a reach
 
 [solver]
 name = "modflow6"

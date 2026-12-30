@@ -161,7 +161,7 @@ def test_a_layering_by_surfaces_reads_its_layer_bases_by_name(scratch):
 
 def test_a_stream_network_runs_without_a_drain(scratch: Path):
     """No drain is declared: there is no water to route, and the two reaches hold."""
-    text = (PROJECTS / "island_transient.toml").read_text()
+    text = (PROJECTS / "island_transient.toml").read_text().replace("drain = {}", "drain = false")
     text += (
         "\n[model.streams.main]\n"
         "reaches = [\n"

@@ -23,6 +23,7 @@ from hydromodpy.model.descent import descent_of
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.lakes import LakeOptions, lake_records
 from hydromodpy.model.model import lake_series_of
+from hydromodpy.model.streams import exits_said
 from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.time import TimeAxis, undated
 from tests.unit.test_lake_cells import column_of, quads
@@ -137,7 +138,7 @@ def test_build_assembles_consistent_frozen_model():
 
 @pytest.mark.parametrize(("bank_drain", "drained"), [(False, [0, 1]), (True, [0, 1, 2])])
 def test_bank_drain_keeps_the_drain_beside_the_stream(bank_drain, drained):
-    """The cell of a reach loses its drain by default, and `bank_drain` keeps it, routed there."""
+    """The cell of a reach keeps its drain, routed there, unless `bank_drain` is false."""
     site = Site(
         dem=np.array([[12.0, 11.0, 10.0]]),
         xmin=0.0,
@@ -166,9 +167,38 @@ def test_bank_drain_keeps_the_drain_beside_the_stream(bank_drain, drained):
     assert (2 in [t.from_id for t in fed]) == bank_drain
 
 
+@pytest.mark.parametrize(
+    ("model", "stream", "said"),
+    [
+        ({}, {}, "feeds the reach. This is bank_drain, on by default"),
+        ({}, {}, "write bed_incision = 0.5"),
+        ({}, {"bed_incision": 0.5}, "false leaves the bed only, as in version 2"),
+        ({}, {"route_drainage": False}, "leaves the model"),
+        ({}, {"bank_drain": False}, "by the bed only"),
+        ({}, {"connected_to_aquifer": False}, None),
+        ({"drain": False}, {}, None),
+    ],
+    ids=[
+        "default",
+        "bed_at_the_ground",
+        "bed_lower",
+        "not_routed",
+        "bed_only",
+        "no_exchange",
+        "no_drain",
+    ],
+)
+def test_a_project_says_where_the_water_table_leaves_along_a_stream(model, stream, said):
+    options = ModelOptions(**({"K": 1e-5, "drain": True, "streams": {"brook": stream}} | model))
+    found = exits_said(options)
+    assert found == {} if said is None else said in found["brook"]
+    if stream.get("bed_incision"):
+        assert found["brook"].endswith(said)
+
+
 def _tight_bed(K="1e-5 m/s", mesh=None, drain=True, **stream) -> None:
     """Play the rule on a stream 2 m wide with a bed of 1e-6 m/s over 0.5 m."""
-    network = {"width": "2 m", "bed_K": 1e-6, "bed_thickness": 0.5} | stream
+    network = {"width": "2 m", "bed_K": 1e-6, "bed_thickness": 0.5, "bank_drain": False} | stream
     model = ModelOptions(K=K, drain=drain, streams={"brook": network})
     mesh = MeshOptions(**(mesh or {"cell_size": 100.0}))
     RULES["warn_a_bed_that_holds_the_water_table_up"][1](mesh, model)

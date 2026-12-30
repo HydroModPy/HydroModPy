@@ -58,7 +58,9 @@ bed_top, bed_thick = 4.6 - 0.5, 0.4
 bed = Rectangle((2.3, bed_top - bed_thick), 0.4, bed_thick, facecolor=YELLOW, edgecolor="0.3")
 ax.add_patch(bed)
 ax.add_patch(Rectangle((2.3, bed_top), 0.4, 0.3, facecolor=BLUE, alpha=0.45, edgecolor="none"))
-ax.text(2.5, 6.3, "SFR reach\n(no drain row)", ha="center", va="bottom", fontsize=8, color="0.2")
+for left, right in ((2.05, 2.27), (2.73, 2.95)):  # its drain, on the ground beside the channel
+    ax.plot([left, right], [4.6 - 0.5 * BAND] * 2, color=ORANGE, lw=3.0)
+ax.text(2.5, 6.3, "SFR reach\nand the drain", ha="center", va="bottom", fontsize=8, color="0.2")
 
 # Columns 3 and 4: a lake over an inactive top layer, two kinds of connection.
 ax.add_patch(Rectangle((4.0, 0.0), 1.0, 3.6, facecolor=BLUE, alpha=0.35, edgecolor="none"))

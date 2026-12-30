@@ -378,9 +378,11 @@ def check(
     dict[str, Any]
         Keys `project`, `run`, `mode` and `valid`. `phases` says what each phase of a calibration
         looks for, `targets` what each target compares and `recharge` where the recharge comes
-        from, `cases` names the runs of `[sites]`, and `inputs` adds `faces` and `periods`,
+        from, `streams` says where the water table leaves in the cells of each network,
+        `cases` names the runs of `[sites]`, and `inputs` adds `faces` and `periods`,
         to each case when there are several. `not_played` names a section the mode leaves out.
     """
+    from hydromodpy.model.streams import exits_said
     from hydromodpy.pipeline.site import check_dem_file, refuse_no_dem
     from hydromodpy.runs.export import check_destinations, targets_of
 
@@ -399,6 +401,8 @@ def check(
         from hydromodpy.pipeline.spinup import changes_of
 
         changes_of(loaded)
+    if exits := exits_said(loaded.model):
+        said["streams"] = exits
     if sites is not None and sites.hubeau is not None and not inputs:
         if not (loaded.root / sites.table).exists():
             said["cases"] = f"`hmp run` asks Hub'Eau for them and writes {sites.table}"

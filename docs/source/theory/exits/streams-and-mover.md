@@ -78,16 +78,24 @@ HydroModPy fills it as follows.
   runoff of the period ({doc}`../forcing`) is distributed over all the reaches by
   length. Rain and evaporation are rates, the same on every reach, applied by
   MODFLOW 6 to the reach area.
-- A cell that hosts a connected reach loses its drain row: its baseflow goes into
-  the stream through the bed, not out of the model through a drain. The drain rows
-  of the cells around stay, and {toml}`model.streams.<name>.route_drainage`, on by default, sends their
-  outflow to the stream (below).
-- The bed is then the only exit of the cell. The drain had the conductance $K A / b$ over the whole
-  cell, the bed has $K_b L w / b_b$ over the channel, often a hundred times less. With a low
-  {toml}`bed_K|model.streams.<name>.bed_K` the water table stands above the ground of the valley
-  floor. {toml}`bank_drain|model.streams.<name>.bank_drain` keeps the drain of these cells, and its
-  water goes to the reach of the cell with `route_drainage`. `hmp check` warns when the drain is more
-  than 5 times the bed.
+- A cell that hosts a connected reach has two exits. The bed exchanges water both ways under the
+  channel. The drain lets the water table out at the ground of the valley floor beside it, and
+  {toml}`model.streams.<name>.route_drainage`, on by default, sends its water to the reach of the cell
+  (below). {toml}`bank_drain|model.streams.<name>.bank_drain`, on by default, keeps this drain. The
+  example [ex-gwf-drn-p01](https://github.com/MODFLOW-ORG/modflow6-examples/blob/develop/scripts/ex-gwf-drn-p01.py)
+  of MODFLOW 6 uses the same packages: a drain in every active cell, moved to the reaches of SFR by
+  MVR. `hmp check` and the log of a run say which exits each network has.
+- That example puts its beds 1.5 m under the ground in median. Here the bed keeps the altitude of the
+  DEM unless {toml}`bed_incision|model.streams.<name>.bed_incision` is written. The water of the channel
+  then stands above the drain of its own cell: the bed loses water that the drain takes at once and
+  gives back to the reach. The balance closes and the water table is right, but this loop swells
+  `budget_stream` and `budget_drain_to_mover`, so read their sum. It grows with `bed_K` and can stop
+  the solver. A `bed_incision` of 0.5 m removes most of it.
+- With `bank_drain = false`, as in version 2, the bed is the only exit of the cell. The drain had the
+  conductance $K A / b$ over the whole cell, the bed has $K_b L w / b_b$ over the channel, often a
+  hundred times less. With a low {toml}`bed_K|model.streams.<name>.bed_K` the water table then stands
+  above the ground of the valley floor, and `hmp check` warns when the drain would let out more than
+  5 times the bed. This choice suits a channel as wide as its cell.
 - In a cell much wider than the channel, most of the water leaves by the valley floor. A high
   `bed_K` in place of `bank_drain` also lowers the water table, but sends all the water through the
   bed. Measured beds are mostly between 1e-7 and 1e-3 m/s (Calver, 2001,

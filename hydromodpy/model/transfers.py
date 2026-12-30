@@ -328,6 +328,9 @@ def drainage_transfers(
 ) -> list[Transfer]:
     """Route every basin drain cell to the first reach or lake cell its descent meets.
 
+    Outside the basin only the drain of a cell that holds a reach is routed, to that reach. Left out,
+    it would take from the model the water the bed of the reach gives back.
+
     `drn_cells` are the cells of the period-0 drain rows, in row order: the source id is
     the row index, so the drain rows must be static. A chain that leaves the model first
     keeps a plain drain. On a quad mesh the descent steps diagonally, so when both cells
@@ -365,7 +368,8 @@ def drainage_transfers(
     lake_of_cell = {int(k): int(v) for k, v in lake_of_cell.items()}
     if not reach_of_cell and not lake_of_cell:
         return []
-    keep = np.flatnonzero(np.asarray(basin, dtype=bool)[drn_cells])
+    on_reach = np.isin(drn_cells, list(reach_of_cell))
+    keep = np.flatnonzero(np.asarray(basin, dtype=bool)[drn_cells] | on_reach)
     top = np.asarray(mesh_top, dtype=float).reshape(-1)
 
     def crossed_reach(cell: int, nxt: int) -> int | None:

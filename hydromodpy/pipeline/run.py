@@ -41,6 +41,7 @@ from hydromodpy.events import count, detail, doing, logged, note, warn
 from hydromodpy.io import atomic_write_text, sha256_file
 from hydromodpy.model import Model, changed
 from hydromodpy.model.periods import window_of, windows
+from hydromodpy.model.streams import exits_said
 from hydromodpy.pipeline.data import area_of
 from hydromodpy.pipeline.estimates import recharge_reports
 from hydromodpy.pipeline.figures import draw_run, draw_site
@@ -584,6 +585,8 @@ def _fill(
             note(
                 f"keys away from their default: {', '.join(f'{k} = {v}' for k, v in moved.items())}"
             )
+        for network, words in exits_said(project.model).items():
+            note(f"stream {network}: {words}")
         until = project.run.last_step
         prepared = prepared or prepare_inputs(project, call, until or "data")
         prepared = dataclasses.replace(prepared, call=call)

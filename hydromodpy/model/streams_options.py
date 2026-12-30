@@ -282,10 +282,11 @@ class ReachNetworkOptions(Options):
         True, description="Send the water the drains take at the ground into the network."
     )
     bank_drain: bool = user(
-        False,
+        True,
         description="Keep the drain of the ground in the cells the stream crosses, for the valley "
-        "floor beside the channel. false leaves the bed as the only exit of these cells, and the "
-        "water table may then stand above the ground when bed_K is low.",
+        "floor beside the channel. route_drainage sends its water to the reach. false leaves the bed "
+        "as the only exit of these cells, as in version 2, and the water table may then stand above "
+        "the ground when bed_K is low.",
     )
     storage: bool = user(
         False,

@@ -65,6 +65,24 @@ def test_drainage_cells_follow_the_descent_to_the_first_reach():
     ]
 
 
+def test_outside_the_basin_only_the_drain_beside_a_reach_is_routed():
+    """The bed of a reach outside the basin would lose its water to a drain that leaves the model."""
+    rows = drainage_transfers(
+        np.array([4, 5, 6]),
+        RECEIVER,
+        CONSTANT_HEAD,
+        np.zeros_like(BASIN),
+        FACE_ADJACENCY,
+        TOP,
+        {5: 0, 6: 1},
+        {},
+    )
+    assert _rows(rows) == [
+        ("drain", 1, "reach", 0, "FACTOR", 1.0),
+        ("drain", 2, "reach", 1, "FACTOR", 1.0),
+    ]
+
+
 def test_a_diagonal_descent_step_ends_on_the_lower_flanking_reach():
     # Cell 0 steps diagonally to cell 5 (not a reach); cells 1 and 4 flank the step and both
     # are reaches, the lower one on the mesh top (cell 1, top 90) wins.
