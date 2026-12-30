@@ -204,3 +204,26 @@ def test_regrade_keeps_the_bed_at_the_cap_and_the_min_thickness(bed):
     tops = np.concatenate(([5.0], botm[:-1]))
     thicknesses = tops - botm
     assert np.all(thicknesses >= 0.5 - 1e-12)
+
+
+def test_two_lakes_that_share_a_cell_are_said():
+    lakes = {"lacA": box(0.0, 0.0, 25.0, 40.0), "lacB": box(15.0, 20.0, 35.0, 60.0)}
+    with pytest.warns(UserWarning, match=r"lacA, lacB share 2 cell"):
+        lake_cells_of_lakes(quads(), column_of(quads()), lakes)
+
+
+@pytest.mark.parametrize(("bathymetry", "said"), [(2.0, 0), (-9.9, 1)])
+def test_a_bed_moved_by_the_least_thickness_is_said(bathymetry, said, recwarn):
+    grid = quads()
+    bed = {"reconcile_to_abacus": False}
+    lake = LakeOptions.model_validate({"bed_leakance": 1e-6, "initial_stage": 10.0, "bed": bed})
+    carve_lake_bed(
+        column_of(grid),
+        grid,
+        {"lac": [1]},
+        {"lac": {1: 200.0}},
+        {"lac": lake},
+        bathymetry={"lac": _flat_raster(bathymetry)},
+        abacus={},
+    )
+    assert len([w for w in recwarn if "the bed is moved" in str(w.message)]) == said

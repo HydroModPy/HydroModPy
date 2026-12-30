@@ -39,6 +39,13 @@ class DescentNumbers(Numbers):
         description="Rings of neighbour cells the outlet may move across to reach the most "
         "drained cell. 2 is a window of 5 by 5 cells on a regular grid.",
     )
+    basin_mismatch: float = dev(
+        0.05,
+        gt=0.0,
+        unit="-",
+        description="A warning says when the catchment on the mesh and the one of the DEM differ "
+        "by more than this share of the area of the latter.",
+    )
 
 
 def _bad_input(message: str) -> TerrainError:

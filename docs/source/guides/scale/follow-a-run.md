@@ -36,6 +36,24 @@ These lines go to the standard error and the result to the standard output, so
 notebook there is no terminal to draw on, and each event is one plain line. Set `NO_COLOR=1` to
 draw without colours.
 
+## What a run warns about
+
+A solver can converge and close its balance on a model that is not the one you meant. A warning
+names the key to change, and it is said once, even when every trial of a calibration meets it.
+
+| Where | A warning says when |
+|---|---|
+| Site | a DEM declared conditioned still has pits, a breach goes deeper than `max_depth`, the basin of the mesh is not the catchment of the site |
+| Aquifer | some cells are far thicker than the others, groups of cells touch no other, `Kv` is above `K` or `K_over_Kv` is unusual, a transient run takes the assumed `Sy`, or `Ss` on several layers |
+| Boundaries | a well is on a fixed head or gets less water than it asks for, one drain conductance serves cells of unequal area, a wall holds nothing back or stops just before the edge |
+| Recharge | a negative recharge leaves by an extinction depth that nobody wrote |
+| Streams | a bed climbs downstream, a stream ends just before a lake or in a lake with no name |
+| Lakes | two lakes share cells, the abacus and the mesh do not have the same bottom, `min_thickness` moves the bed, a steady first period replaces `initial_stage`, outlets send the water round |
+| Calibration | the discharge has no runoff or no catchment, two stations are in one cell, a station is loaded twice, mapped streams are left out of the comparison |
+
+Each limit is a key of the table it belongs to, such as `[site.descent] basin_mismatch` or
+`[solver] pumped_share`, with its default in {doc}`../../reference/index`.
+
 ## The log of a run
 
 Every run writes `logs/run.log` in its folder, from a terminal or from a script. It holds the

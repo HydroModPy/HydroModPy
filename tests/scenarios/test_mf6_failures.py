@@ -93,3 +93,11 @@ def test_the_process_of_modflow_is_killed(scratch, runner):
         over.set()
         watcher.join()
     assert killed and error.code == "E403"
+
+
+@pytest.mark.parametrize(("xt3d", "said"), [("true", True), ("false", False)])
+def test_no_convergence_on_triangles_names_the_full_gradient(scratch, runner, xt3d, said):
+    mesh = ('mesh.engine="triangle"', "mesh.cell_size=100", f"solver.xt3d={xt3d}")
+    error = refused(scratch, runner, "solver.outer_maximum=1", *mesh)
+    assert error.code == "E401"
+    assert ('engine = "voronoi"' in str(error)) is said

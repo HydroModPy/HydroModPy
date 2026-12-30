@@ -18,10 +18,10 @@ import pytest
 import xarray as xr
 
 from hydromodpy.errors import NotFoundError, TerrainError
+from hydromodpy.mesh.cells import line_crossing_cell_mask
 from hydromodpy.runs.network import (
     ground_of_run,
     network_criterion,
-    observed_cells,
     prepare_network,
     score_network,
     score_release,
@@ -41,7 +41,7 @@ def run(scratch: Path) -> Run:
 def test_the_mapped_line_draws_column_3(run: Run):
     grid = run.grid()
     frame = run.table(table_name("reference"))
-    mask = observed_cells(grid, list(frame.geometry), geometry_crs=grid.crs)
+    mask = line_crossing_cell_mask(grid, list(frame.geometry), geometry_crs=grid.crs).mask
     assert set(np.flatnonzero(mask)) == set(AXIS)
 
 

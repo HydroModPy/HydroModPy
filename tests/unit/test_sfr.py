@@ -395,3 +395,18 @@ def test_the_sfr_trait():
     fn = TRAITS["sfr"][1]
     assert fn({"a": ReachNetworkOptions()}) is True
     assert fn({}) is False
+
+
+def test_a_bed_that_climbs_where_the_ground_does_is_said():
+    # the bottom of the second cell is 1 m above the bed that comes in
+    column = _column([100.0, 105.0, 98.0], [[90.0, 100.4, 88.0]])
+    with pytest.warns(UserWarning, match="climbs downstream at 1 of 3 reaches.*at reach 2"):
+        bed_profile(
+            _network_3(),
+            column,
+            min_slope=1e-4,
+            bed_incision=None,
+            max_bed_sag=5.0,
+            bed_clearance=0.1,
+            location="t",
+        )

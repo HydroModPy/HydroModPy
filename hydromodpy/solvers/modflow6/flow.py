@@ -29,7 +29,7 @@ from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.modflow6 import run_modflow
 from hydromodpy.solvers.modflow6.initial_state import set_start_state
 from hydromodpy.solvers.modflow6.options import Options
-from hydromodpy.solvers.modflow6.packages import BOUNDARY_PACKAGES, assemble, write
+from hydromodpy.solvers.modflow6.packages import BOUNDARY_PACKAGES, assemble, may_cycle, write
 from hydromodpy.store import mask_sentinels
 from hydromodpy.time import lengths
 
@@ -189,6 +189,15 @@ def run(sim: Sim, on_step=None, keep: frozenset[str] | None = None, forcing=None
         out.read_heads(sim)
         if options.profile:
             run_modflow.add_profile(sim.call.clock, run_modflow.profile_tree(folder / "mfsim.lst"))
+    except SolverError as error:
+        if error.code != "E401" or not may_cycle(sim.model, options):
+            raise
+        raise SolverError(
+            f"{error.message}. The full gradient (XT3D) with Newton may turn without end on "
+            'triangles: write [mesh] engine = "voronoi", which does not need it, or [solver] '
+            "xt3d = false, which is less exact",
+            code="E401",
+        ) from error
     finally:
         if session is not None:
             session.close()

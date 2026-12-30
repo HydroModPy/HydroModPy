@@ -8,6 +8,7 @@ positive injects).
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -16,6 +17,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, locate
 from hydromodpy.model.boundaries import check_series
 from hydromodpy.model.column import Column, top_active_layer
@@ -200,6 +202,25 @@ def build_wells(
         for well_id, options in wells.items()
         for layer, cell in (well_cell(grid, column, well_id, options),)
     )
+
+
+def warn_of_wells_on_a_fixed_head(wells: Iterable[Well], held: Collection[tuple[int, int]]) -> None:
+    """Warn when a well is in a cell whose head is held, where its rate moves no water table.
+
+    Parameters
+    ----------
+    wells : Iterable[Well]
+        Wells of the model, from `model.wells.build_wells`.
+    held : Collection[tuple[int, int]]
+        (layer, cell) pairs with a fixed head, from `model.model.held_cells`.
+    """
+    names = [well.name for well in wells if (int(well.layer), int(well.cell)) in held]
+    if names:
+        warn(
+            f"[model.wells] {', '.join(names)}: the head of the cell is held by [model.boundaries], "
+            "which gives back all the well takes, so the well changes nothing around it. Move the "
+            "well or the boundary"
+        )
 
 
 # -- options and rules -------------------------------------------------------------------

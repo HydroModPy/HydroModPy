@@ -19,6 +19,7 @@ from hydromodpy.mesh.options import MeshOptions
 from hydromodpy.model import RULES, ModelOptions, build
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import Column, layered_column
+from hydromodpy.model.descent import descent_of
 from hydromodpy.model.initial import HeadRule
 from hydromodpy.model.lakes import LakeOptions, lake_records
 from hydromodpy.model.model import lake_series_of
@@ -412,3 +413,43 @@ def test_a_mover_to_a_reach_is_refused_without_a_stream_network():
     options = ModelOptions(K="1e-4 m/s", lakes={"lac": lake})
     with pytest.raises(ConfigError, match="names no reach"):
         build(options, undated(), grid, site, lambda *_: column_of(grid), loaded=_reservoir(grid))
+
+
+def _strip_with_a_gauge(fixed: tuple[int, ...] = (), outlet=(95.0, 10.0), hill=False) -> None:
+    """The descent of a row of ten cells that slope to the east, the catchment being the whole row."""
+    grid = quads(1, 10)
+    top = np.linspace(20.0, 11.0, 10)
+    if fixed:
+        top[list(fixed)] -= 5.0
+    if hill:
+        top = 20.0 - np.abs(np.arange(10) - 3.0)
+    column = Column(
+        ground=top, top=top, botm=np.zeros((1, 10)), idomain=np.ones((1, 10), dtype=np.int32)
+    )
+    site = Site(
+        dem=top[None, :],
+        xmin=0.0,
+        ymax=20.0,
+        dx=10.0,
+        dy=20.0,
+        crs=grid.crs,
+        nodata=-9999.0,
+        outline=box(0, 0, 100, 20),
+        outlet=outlet,
+        polygons={"watershed": box(0, 0, 100, 20)},
+    )
+    held = np.isin(np.arange(10), fixed)
+    descent_of(grid, column, constant_head=held, site=site, extent="box")
+
+
+def test_a_basin_cut_by_a_fixed_head_is_said(recwarn):
+    _strip_with_a_gauge()
+    assert not recwarn.list
+    with pytest.warns(UserWarning, match=r"misses 60 %.*60 % of it end in fixed heads"):
+        _strip_with_a_gauge(fixed=(4,))
+
+
+def test_a_site_without_outlet_that_keeps_one_exit_of_two_is_said():
+    # the crest is at the fourth cell: three cells or so go west, the others go east
+    with pytest.warns(UserWarning, match=r"misses [34]0 %.*no outlet.*largest one is kept"):
+        _strip_with_a_gauge(outlet=None, hill=True)

@@ -29,6 +29,7 @@ import numpy as np
 
 from hydromodpy.budget import outflow_per_cell, percent_error, water_table_altitude
 from hydromodpy.errors import SolverError
+from hydromodpy.events import warn
 from hydromodpy.fields import FIELDS
 from hydromodpy.grid import cell_polygons
 from hydromodpy.grid import locate as cell_at
@@ -570,16 +571,48 @@ def _run_metrics(sim: Sim, listing: Path) -> dict[str, float]:
     if found := listing_discrepancies(listing):
         metrics["water_budget_percent_discrepancy"] = found[-1]
         metrics["water_budget_worst_percent_discrepancy"] = max(found, key=abs)
+    warn_of_dry_wells(sim)
     pumped = wells_pumped_percent(sim)
     if pumped is not None:
         metrics["wells_pumped_percent"] = pumped
     return metrics
 
 
+def pumping_of_wells(sim: Sim) -> dict[str, tuple[float, float]]:
+    """The volume each well asked for and the one it got, m3, by name.
+
+    MODFLOW 6 reduces a pumping rate when the cell gets dry. Its budget is per cell, so the wells of
+    one cell are one row, under their names.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+
+    Returns
+    -------
+    dict[str, tuple[float, float]]
+        Volume asked and volume got, positive, without the wells that ask for nothing. Empty when the
+        run did not keep the flow of the wells.
+    """
+    wells, means = sim.model.wells, sim.native["means"]
+    if not wells or "budget_well" not in means.shapes:
+        return {}
+    in_cell: dict[tuple[int, int], list] = {}
+    for well in wells:
+        in_cell.setdefault((int(well.layer), int(well.cell)), []).append(well)
+    flow = mean_of(sim, "budget_well")
+    found = {}
+    for (layer, cell), here in in_cell.items():
+        asked = abs(sum(float(well.rate[means.kper] @ means.seconds) for well in here))
+        if asked > 0.0:
+            got = abs(float(flow[:, layer, cell] @ means.seconds))
+            found[" + ".join(well.name for well in here)] = (asked, got)
+    return found
+
+
 def wells_pumped_percent(sim: Sim) -> float | None:
     """Volume the wells exchanged over the volume they asked for, %.
-
-    MODFLOW 6 reduces a pumping rate when the cell gets dry. None without a well.
 
     Parameters
     ----------
@@ -591,19 +624,30 @@ def wells_pumped_percent(sim: Sim) -> float | None:
     float | None
         Volume exchanged over volume asked, in %, None without a well or without a pumping.
     """
-    wells, means = sim.model.wells, sim.native["means"]
-    if not wells or "budget_well" not in means.shapes:
+    volumes = pumping_of_wells(sim).values()
+    if not volumes:
         return None
-    asked: dict[tuple[int, int], float] = {}
-    for well in wells:
-        cell = (int(well.layer), int(well.cell))
-        asked[cell] = asked.get(cell, 0.0) + float(well.rate[means.kper] @ means.seconds)
-    total = sum(abs(volume) for volume in asked.values())
-    if total == 0.0:
-        return None
-    flow = mean_of(sim, "budget_well")
-    given = sum(abs(float(flow[:, layer, cell] @ means.seconds)) for layer, cell in asked)
-    return 100.0 * given / total
+    return 100.0 * sum(got for _, got in volumes) / sum(asked for asked, _ in volumes)
+
+
+def warn_of_dry_wells(sim: Sim) -> None:
+    """Warn of the wells that got less water than they asked for.
+
+    The share itself is in the metric `wells_pumped_percent`: a calibration would say one more
+    sentence per trial with it.
+
+    Parameters
+    ----------
+    sim : Sim
+        Solved run.
+    """
+    least = sim.options.pumped_share
+    short = [name for name, (asked, got) in pumping_of_wells(sim).items() if got < least * asked]
+    if short:
+        warn(
+            f"[model.wells] {', '.join(short)} got less than {100 * least:g} % of the water asked for, "
+            "because the cell gets dry. Lower the rate, or put the well in a deeper layer"
+        )
 
 
 # --- the listing ----------------------------------------------------------------------------

@@ -15,6 +15,7 @@ from hydromodpy.model.layers import (
     assert_bottom_below_top,
     check_interfaces,
     layer_stack,
+    warn_of_a_thickness_far_from_the_others,
 )
 
 TOP = np.array([100.0, 100.0, 50.0, 80.0, -9999.0, 60.0])
@@ -163,3 +164,14 @@ def test_active_cell_requires_positive_thickness():
     with pytest.raises(SolverError) as exc:
         check_interfaces(np.array([10.0]), np.array([[5.0], [5.0]]), np.array([[1], [1]]))
     assert exc.value.code == "E405"
+
+
+@pytest.mark.parametrize(
+    ("deep", "said"), [(9000.0, True), (450.0, False)], ids=["missing_value", "deep_place"]
+)
+def test_a_thickness_far_from_the_others_is_said(deep, said, recwarn):
+    thickness = np.array([30.0, 30.0, 40.0, deep, np.nan])
+    centres = np.column_stack([np.arange(5) * 100.0, np.zeros(5)])
+    warn_of_a_thickness_far_from_the_others(thickness, centres, 10.0, 500.0)
+    assert [str(w.message).split(" are")[0] for w in recwarn] == ["1 of 4 cells"] * said
+    assert not said or "(300, 0)" in str(recwarn[0].message)

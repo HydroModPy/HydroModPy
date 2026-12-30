@@ -216,3 +216,13 @@ def test_the_steps_are_averaged_up_to_each_saved_time():
     with pytest.raises(SolverError) as refusal:
         mf6_read.on_saved_times(ends, values, np.array([3.0, 9.0]))
     assert refusal.value.code == "E406"
+
+
+def test_a_well_that_gets_dry_is_named_and_a_gentle_one_is_not(scratch, recwarn):
+    dry, gentle = Well("dry", 0, 2, np.full(2, -5e-3)), Well("gentle", 0, 2, np.full(2, -1e-6))
+    model = small_model(time=time_axis((5.0, 5.0), nstp=5), wells=(gentle,))
+    mf6_read.warn_of_dry_wells(mf6.run(built(model, scratch / "gentle")))
+    assert not [w for w in recwarn if "model.wells" in str(w.message)]
+    model = dataclasses.replace(model, wells=(dry,))
+    with pytest.warns(UserWarning, match="dry got less than 90 %"):
+        mf6_read.warn_of_dry_wells(mf6.run(built(model, scratch / "dry")))

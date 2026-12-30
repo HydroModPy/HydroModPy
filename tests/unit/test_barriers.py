@@ -10,6 +10,7 @@ times L_trace / sum(face lengths).
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -255,3 +256,17 @@ def test_flow_barriers_trait():
     fn = TRAITS["flow_barriers"][1]
     assert fn({"a": options()}) is True
     assert fn({}) is False
+
+
+def test_a_wall_between_closed_cells_is_said():
+    with pytest.warns(UserWarning, match="none of its 2 faces parts two active cells"):
+        rows_of(unit_grid(2), column_of(2, None, np.ones((2, 4), dtype=bool)), options())
+
+
+@pytest.mark.parametrize(("end", "said"), [(1.95, True), (2.5, False), (1.2, False)])
+def test_a_wall_that_stops_just_before_the_edge_is_said(end, said):
+    # the model ends at y = 2: 0.05 m is under a tenth of the trace, 0.8 m is a choice
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        rows_of(unit_grid(2), column_of(2), options(), LineString([(1.01, -0.5), (1.01, end)]))
+    assert bool([w for w in seen if "goes round" in str(w.message)]) is said

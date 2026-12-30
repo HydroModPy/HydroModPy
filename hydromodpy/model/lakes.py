@@ -54,7 +54,7 @@ MANAGED_FORCINGS = ("inflow", "withdrawal")
 
 
 class LakeTolerances(Numbers):
-    """[model.lakes.<name>.tolerances] heights under which two altitudes are the same."""
+    """[model.lakes.<name>.tolerances] differences that are too small to matter."""
 
     thinnest_bank: Length = dev(
         1e-3,
@@ -66,6 +66,15 @@ class LakeTolerances(Numbers):
         ge=0.0,
         description="Two weirs that spill into each other are refused when their crests are "
         "closer than this.",
+    )
+    dead_volume: float = dev(
+        0.05,
+        gt=0.0,
+        lt=1.0,
+        unit="-",
+        description="A warning says when this share of the volume of the abacus is under the "
+        "lowest point of the lake on the mesh, where it cannot leave, or when the mesh goes "
+        "deeper than the abacus by this share of its height.",
     )
 
 
@@ -791,6 +800,7 @@ def lake_outlets(lakes: Mapping[str, LakeOptions]) -> tuple[Outlet, ...]:
     _refuse_reciprocal_weirs(
         out, list(lakes), [lake.tolerances.same_crest for lake in lakes.values()]
     )
+    _warn_of_lakes_in_a_loop(out, list(lakes))
     return tuple(out)
 
 
@@ -894,6 +904,88 @@ def _refuse_reciprocal_weirs(
                     "keep one outlet or give them different crests.",
                     code="E101",
                 )
+
+
+def _warn_of_lakes_in_a_loop(outlets: Sequence[Outlet], lake_ids: Sequence[str]) -> None:
+    """Warn when the outlets of some lakes send the water back to where it comes from.
+
+    An outlet with a specified discharge is a transfer the user chose, and is left out.
+
+    Parameters
+    ----------
+    outlets : Sequence[Outlet]
+        Every outlet of the model. Set in `model.lakes.lake_outlets`.
+    lake_ids : Sequence[str]
+        Name of each lake, by index. Set in `model.lakes.lake_outlets`.
+    """
+    below: dict[int, set[int]] = {}
+    for outlet in outlets:
+        receiver = outlet.mover_id if outlet.mover_receiver == "lake" else outlet.receiver
+        if outlet.kind != "SPECIFIED" and receiver >= 0:
+            below.setdefault(outlet.lake, set()).add(receiver)
+    looped = []
+    for lake in below:
+        seen, ahead = set(), set(below[lake])
+        while ahead:
+            here = ahead.pop()
+            seen.add(here)
+            ahead |= below.get(here, set()) - seen
+        if lake in seen:
+            looped.append(lake_ids[lake])
+    if looped:
+        warn(
+            f"[model.lakes] the outlets of {', '.join(looped)} send the water round in a loop. The "
+            "balance closes, but their outflow and their stage hold water that only turns: send "
+            "one of them to the stream or out of the model"
+        )
+
+
+def _warn_of_an_abacus_off_the_mesh(
+    lake_id: str,
+    conn: LakeConnections,
+    column: Column,
+    stage: np.ndarray,
+    volume: np.ndarray,
+    limit: float,
+) -> None:
+    """Warn when the lowest point of the lake on the mesh is far from the bottom of its abacus.
+
+    The solver never lowers the stage under the lowest connection of the lake.
+
+    Parameters
+    ----------
+    lake_id : str
+        Name of the lake. Set in `model.lakes.lake_records`.
+    conn : LakeConnections
+        Connections of the lake, from `model.lakes.lake_connections`.
+    column : Column
+        Column of the model, after the bed carving. Set in `model.model.build`.
+    stage : np.ndarray
+        Stages of the abacus in m, from `model.lakes.lake_table`.
+    volume : np.ndarray
+        Volume at each stage in m3, from `model.lakes.lake_table`.
+    limit : float
+        Share above which the difference is said, `dead_volume` of the tolerances.
+    """
+    layer, cell = conn.conn_layer, conn.conn_cell
+    if not layer.size:
+        return
+    top = np.where(layer == 0, column.top[cell], column.botm[np.maximum(layer - 1, 0), cell])
+    band = np.where(conn.conn_belev == conn.conn_telev, column.botm[layer, cell], conn.conn_belev)
+    floor = float(np.where(conn.conn_kind == "VERTICAL", top, band).min())
+    dead = (np.interp(floor, stage, volume) - volume[0]) / (volume[-1] - volume[0])
+    where = f"[model.lakes.{lake_id}] the lake goes down to {floor:.2f} m on the mesh"
+    if dead > limit:
+        warn(
+            f"{where} and to {stage[0]:.2f} m in its abacus: {100 * dead:.0f} % of its volume is "
+            "under the mesh and never leaves. Carve the bathymetry with bed = true, or raise "
+            "occupied_layers"
+        )
+    elif stage[0] - floor > limit * (stage[-1] - stage[0]):
+        warn(
+            f"{where}, under the bottom of its abacus, {stage[0]:.2f} m: the volume there is "
+            "extrapolated. Add the lower stages to [data.lake_abacus], or lower occupied_layers"
+        )
 
 
 def lake_forcings(
@@ -1304,7 +1396,17 @@ def lake_records(
         if chd_cells:
             _refuse_chd_connections(lake_id, conn.conn_layer, conn.conn_cell, chd_cells)
         stage, volume, sarea = lake_table(lake_id, abacus.get(lake_id))
+        _warn_of_an_abacus_off_the_mesh(
+            lake_id, conn, column, stage, volume, options.tolerances.dead_volume
+        )
         start_stage = float(options.initial_stage)
+        free_start = bool(time.steady[0]) and not np.all(time.steady)
+        if free_start and "steady_stage_hold" not in options.model_fields_set:
+            warn(
+                f"[model.lakes.{lake_id}] the first period is steady and computes its own stage, so "
+                "the transient does not start from initial_stage. Write steady_stage_hold = true "
+                "to hold it, or false to keep the computed one"
+            )
         band = bool(bed is not None and bed.moving_shore and bed_cfg.exposed_band_runoff)
         if band and runoff_rate is None:
             raise ConfigError(
@@ -1506,6 +1608,11 @@ class LakeBedOptions(Options):
         gt=0.0,
         description="Least thickness a layer keeps when the bed is carved. A bed that is too deep "
         "for it is raised.",
+    )
+    bed_shift: Length = dev(
+        0.01,
+        ge=0.0,
+        description="A warning says when min_thickness moves the bed by more than this.",
     )
     min_pixels: int = dev(
         1,

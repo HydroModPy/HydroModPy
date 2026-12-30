@@ -470,3 +470,12 @@ def test_the_score_of_a_run_says_the_steps_it_leaves_out(tmp_path):
     file.write_text(file.read_text().split("[calibration]")[0].replace("1e-4 m/s", "1e-3 m/s"))
     with pytest.warns(UserWarning, match="gives no head on 8 of the 12 observed steps"):
         run(project(root)).score("head", metric="rmse", station="W1")
+
+
+def test_a_warning_whose_numbers_move_with_the_trials_is_told_once(made, recwarn):
+    # each trial takes another K_over_Kv under 1, which a rule of [model] names with its value
+    ratio = CAL.replace("[calibration.parameters.K]", "[calibration.parameters.K_over_Kv]")
+    root = made(ratio.replace('"1e-6 m/s","1e-3 m/s"', "0.1,0.9"))
+    calibrate(project(root))
+    said = [w for w in recwarn if "K_over_Kv = 0." in str(w.message)]
+    assert len([w for w in said if "search.py" in w.filename]) == 1

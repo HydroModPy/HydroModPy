@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, geometry
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.terrain.dem import Site
@@ -28,8 +29,10 @@ from hydromodpy.terrain.descent import (
     read_channel_tree,
     stopping_receiver,
 )
+from hydromodpy.terrain.network import catchment_mismatch
 from hydromodpy.terrain.routing import (
     DescentNumbers,
+    accumulate_on_downhill_graph,
     cell_adjacency_from_face_connectivity,
     domain_edge_cells,
     resolve_outlet,
@@ -320,6 +323,9 @@ def descent_of(
         seeded_at_outlet=seeded,
         rings=numbers.snap_rings,
     )
+    if within is not None and basin.is_catchment:
+        limit = numbers.basin_mismatch
+        _warn_of_another_basin(kernel, basin.mask, within, grid.area, limit, near is not None)
     fraction = None
     if basin.is_catchment and site is not None:
         polygon = site.polygons.get("watershed")
@@ -352,6 +358,53 @@ def descent_of(
         catchment_fraction=fraction,
         stopping_receiver=stopping_receiver(kernel),
         lake_of=lakes,
+    )
+
+
+def _warn_of_another_basin(
+    kernel: Kernel,
+    basin: np.ndarray,
+    within: np.ndarray,
+    area: np.ndarray,
+    limit: float,
+    outlet_known: bool,
+) -> None:
+    """Warn when the basin on the mesh is not the catchment read on the DEM.
+
+    Parameters
+    ----------
+    kernel : Kernel
+        Filled descent of the ground. Set in `model.descent.descent_of`.
+    basin : np.ndarray
+        True on the cells that drain to the outlet on the mesh, (n,). From `DescentBasin.mask`.
+    within : np.ndarray
+        True on the cells of the catchment of the DEM, (n,). From `model.descent._watershed_mask`.
+    area : np.ndarray
+        Area of each cell in m2, from `Grid.area`.
+    limit : float
+        Share of the area above which the difference is said, `[site.descent] basin_mismatch`.
+    outlet_known : bool
+        True when the site has an outlet. Without one, the basin is the one of the largest exit.
+    """
+    mismatch = catchment_mismatch(within, basin, area)
+    if not mismatch > limit:
+        return
+    whole = float(area[within].sum())
+    extra, missing = (float(area[cells].sum()) for cells in (basin & ~within, within & ~basin))
+    held = kernel.constant_head & (kernel.receiver < 0) & within & ~basin
+    inside = np.where(within, area, 0.0)
+    lost = float(np.nansum(accumulate_on_downhill_graph(kernel.metric.graph, inside)[held]))
+    if lost > missing - lost:
+        why = f"{100 * lost / whole:.0f} % of it end in fixed heads that have no lower cell beside them"
+    elif not outlet_known and missing > extra:
+        why = "the site has no outlet and its water leaves by several places, so only the basin of "
+        why += "the largest one is kept"
+    else:
+        why = "the outlet may be on another branch, or the cells too wide for the valleys"
+    warn(
+        f"the basin of the mesh misses {100 * missing / whole:.0f} % of the area that [site] draws "
+        f"and takes {100 * extra / whole:.0f} % more outside it, so the discharge and the balance of "
+        f"the catchment are the ones of another area: {why}"
     )
 
 

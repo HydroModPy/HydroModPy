@@ -28,6 +28,7 @@ import numpy as np
 from pydantic import BeforeValidator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid
 from hydromodpy.mesh.cells import label_cells, side_cells
 from hydromodpy.mesh.inputs import LUMPED
@@ -570,6 +571,13 @@ def drain_rows(
         closed = np.asarray(sink, dtype=bool)
     drained_sink = closed[cell_ids]
     series = np.asarray(series, dtype=float)
+    if (series > 0.0).any() and cell_ids.size and areas.max() > drain.area_ratio * areas.min():
+        warn(
+            "[model.drain] conductance is the one of a cell, and the drained cells go from "
+            f"{areas.min():.3g} to {areas.max():.3g} m2: a small cell drains up to "
+            f"{areas.max() / areas.min():.0f} times more per m2 than a large one, so the result "
+            "follows the mesh. Remove conductance to read it from K and the area of each cell"
+        )
     elevation = tops - 0.5 * drain.band_depth if drain.band_depth > 0.0 else tops
     periods, conds, previous = [], [], None
     for kper in range(series.size):
@@ -953,6 +961,13 @@ class DrainOptions(Options):
         unit="m2/s",
         description="Least conductance of a drain. It keeps every open cell drained where K is "
         "nearly 0.",
+    )
+    area_ratio: float = dev(
+        2.0,
+        gt=1.0,
+        unit="-",
+        description="A warning says when `conductance` is written and the largest drained cell is "
+        "this many times larger than the smallest.",
     )
     band_depth: Length = expert(
         0.0,

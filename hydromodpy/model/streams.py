@@ -1025,6 +1025,7 @@ def bed_profile(
             d = int(down)
             lo[ifno] = max(lo[ifno], min(lo[d] + drop(ifno, d), hi[ifno]))
     solved = np.empty(network.n)
+    climbs: dict[int, float] = {}
     for ifno in order:
         upper = hi[ifno]
         for up in network.upstream_of(ifno):
@@ -1032,8 +1033,18 @@ def bed_profile(
             upper = min(upper, solved[u] - drop(u, ifno))
         if upper < lo[ifno]:
             solved[ifno] = lo[ifno]
+            if not np.isclose(upper, lo[ifno]):
+                climbs[ifno] = float(lo[ifno] - upper)
         else:
             solved[ifno] = min(max(target[ifno], lo[ifno]), upper)
+    if climbs:
+        worst = max(climbs, key=climbs.__getitem__)
+        warn(
+            f"{location}: the bed climbs downstream at {len(climbs)} of {network.n} reaches, by up "
+            f"to {climbs[worst]:.2f} m at reach {worst + 1}, because the ground of their cells is "
+            "higher than the bed that comes in. The trace or the mesh leaves the valley there: "
+            "refine the mesh along the stream, or set rectify_on_mesh = true"
+        )
     return solved
 
 

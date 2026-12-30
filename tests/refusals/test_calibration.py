@@ -799,3 +799,66 @@ def test_a_check_says_the_method_chosen_when_none_is_written(scratch):
     )
     rows = plan(loaded(scratch, text), prepare=False)
     assert [row["method"] for row in rows] == ["bisection", "scipy_nelder_mead", "grid"]
+
+
+SERIES = '[calibration.targets.t]\nobserved="data.discharge"\nmetric="rmse"\n'
+
+
+@pytest.mark.parametrize(
+    ("period", "beside", "refused"),
+    [
+        ("[2001-01-01, 2001-06-30]", "[2001-06-30, 2001-12-31]", True),
+        ("[2001-01-01, 2001-06-30]", "[2001-07-01, 2001-12-31]", False),
+        (None, "[2001-07-01, 2001-12-31]", True),
+    ],
+    ids=["one_day", "apart", "whole_record"],
+)
+def test_a_check_period_that_shares_a_day_with_the_fit_is_refused(scratch, period, beside, refused):
+    text = CAL_HEAD + SERIES + f"check_period={beside}\n"
+    if period:
+        text += f"period={period}\n"
+    project = with_records(scratch, text)
+    if not refused:
+        plan(project, prepare=False)
+        return
+    with pytest.raises(ConfigError, match="E101.*check_period of target t.*holds days"):
+        plan(project, prepare=False)
+
+
+def test_a_discharge_without_runoff_is_said(scratch):
+    with pytest.warns(UserWarning, match="target t: the model has no runoff"):
+        plan(with_records(scratch, CAL_HEAD + SERIES))
+
+
+def test_two_piezometers_in_one_cell_are_said(scratch):
+    level = pd.Series(20.0 + np.sin(np.arange(365) / 30), DAYS)
+    places = {"P1": (510.0, 510.0, level), "P2": (520.0, 520.0, level), "P3": (710.0, 510.0, level)}
+    write_record(scratch, "groundwater_level", "m", places)
+    text = '[data.groundwater_level]\nsources=[{ source = "file", path = "groundwater_level", unit = "m" }]\n'
+    target = '[calibration.targets.t]\nobserved="data.groundwater_level"\nmetric="rmse"\n'
+    with pytest.warns(UserWarning, match="target t: P1 and P2 are in one cell"):
+        plan(loaded(scratch, text + CAL_HEAD + target))
+
+
+def test_a_station_loaded_twice_is_said(scratch):
+    text = CAL_HEAD + SERIES
+    project = with_records(scratch, text)
+    source = '{ source = "file", path = "discharge", unit = "m3/s" }'
+    file = project.root / "project.toml"
+    file.write_text(file.read_text().replace(f"[{source}]", f"[{source}, {source}]"))
+    with pytest.warns(UserWarning, match="loads Q1 more than once"):
+        plan(load(file))
+
+
+def test_a_site_whose_own_period_holds_the_check_days_is_refused(scratch):
+    project = with_records(scratch, CAL_HEAD + SERIES + "check_period=[2001-07-01, 2001-12-31]\n")
+
+    def sites(last: str) -> dict[str, SiteProject]:
+        file = project.root / "project.toml"
+        ends = {"a": "2001-06-30", "b": last}
+        key = "calibration.period"
+        return {k: SiteProject(load(file, set={key: ["2001-01-01", v]})) for k, v in ends.items()}
+
+    plan(project, sites=sites("2001-06-30"), prepare=False)
+    with pytest.raises(ConfigError, match="E101.*2001-01-01 to 2001-08-31"):
+        plan(project, sites=sites("2001-08-31"), prepare=False)

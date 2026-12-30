@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,6 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from shapely.geometry import box
 
+from hydromodpy.calibration.options import CalibrationOptions
 from hydromodpy.grid import Grid
 from hydromodpy.model.column import Column
 from hydromodpy.model.options import ModelOptions
@@ -23,6 +25,8 @@ from hydromodpy.model.properties import (
     map_properties,
     properties_of,
     si_value,
+    warn_a_storage_nobody_wrote,
+    warn_an_unusual_anisotropy,
     zone_values,
 )
 from hydromodpy.model.raster import raster_cells
@@ -321,3 +325,50 @@ def test_the_table_of_a_zonal_property_is_an_input_of_the_run(tmp_path):
     (tmp_path / "zones.csv").write_text("zone,value\na,1e-5\n")
     model = ModelOptions(K={"zones": "geo", "path": "zones.csv"})
     assert files_named(model, tmp_path) == [tmp_path / "zones.csv"]
+
+
+@pytest.mark.parametrize(
+    ("ratio", "said"),
+    [(0.1, "larger than the horizontal"), (1e6, "above 10000"), (10.0, None), (1.0, None)],
+)
+def test_an_unusual_anisotropy_is_said(ratio, said, recwarn):
+    warn_an_unusual_anisotropy(ModelOptions(K="1e-5 m/s", K_over_Kv=ratio))
+    assert len(recwarn) == (said is not None)
+    assert said is None or said in str(recwarn[0].message)
+
+
+@pytest.mark.parametrize(("Kv", "said"), [(1e-3, 1), (1e-5, 0), (1e-6, 0)])
+def test_a_vertical_conductivity_above_the_horizontal_one_is_said(Kv, said, recwarn):
+    grid = quads()
+    given = {"K": PropertyValue(value=1e-5), "Kv": PropertyValue(value=Kv)}
+    map_properties(given, grid, column_of(grid))
+    assert len([w for w in recwarn if "Kv is above K" in str(w.message)]) == said
+
+
+@pytest.mark.parametrize(
+    ("model", "regime", "fitted", "said"),
+    [
+        ({"layers": {"n": 3}}, "transient", {}, "no Sy nor Ss"),
+        ({"Sy": 0.1, "layers": {"n": 3}}, "transient", {}, "no Ss"),
+        ({}, "transient", {}, "no Sy:"),
+        ({"Sy": 0.1}, "transient", {}, None),
+        (
+            {"Sy": 0.1, "layers": {"n": 3}},
+            "transient",
+            {"Ss": {"bounds": ["1e-6 1/m", "1e-4 1/m"]}},
+            None,
+        ),
+        ({"Sy": 0.1, "assumed_Ss": 1e-5, "layers": {"n": 3}}, "transient", {}, None),
+        ({}, "steady", {}, None),
+    ],
+    ids=["none", "Ss", "one_layer", "one_layer_with_Sy", "calibrated", "accepted", "steady"],
+)
+def test_a_storage_nobody_wrote_is_said(model, regime, fitted, said, recwarn):
+    calibration = None
+    if fitted:
+        target = {"b": {"metric": "mean_gap"}}
+        calibration = CalibrationOptions(parameters=fitted, targets=target)
+    model = ModelOptions(K="1e-5 m/s", **model)
+    warn_a_storage_nobody_wrote(model, SimpleNamespace(regime=regime), calibration)
+    assert len(recwarn) == (said is not None)
+    assert said is None or said in str(recwarn[0].message)

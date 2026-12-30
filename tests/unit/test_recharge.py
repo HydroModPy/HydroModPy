@@ -226,3 +226,13 @@ def test_native_rates_and_pieces_conserve_volume():
         source="f",
     )
     assert native_rates(later, t) is None
+
+
+@pytest.mark.parametrize(
+    ("table", "deficit", "said"),
+    [(None, 1e-8, 1), ({"extinction_depth": 1.0}, 1e-8, 0), (None, 0.0, 0)],
+)
+def test_a_deficit_under_a_depth_nobody_wrote_is_said(table, deficit, said, recwarn):
+    options = None if table is None else EtpOptions.model_validate(table)
+    etp_evaporation(None, np.full((1, 2), deficit), COLUMN, options, np.zeros(2, bool))
+    assert len([w for w in recwarn if "extinction_depth" in str(w.message)]) == said

@@ -93,7 +93,7 @@ def test_a_drain_chain_that_leaves_the_model_keeps_a_plain_drain():
     assert rows == []
 
 
-def _stream_to_lake(outlet_xy, keepout, snap=1.5):
+def _stream_to_lake(outlet_xy, keepout, snap=1.5, near_miss=1.0):
     return stream_to_lake_transfers(
         reach_cell=np.array([5, 6, 12], dtype=np.int64),
         terminal=np.array([True, False, False]),
@@ -107,6 +107,7 @@ def _stream_to_lake(outlet_xy, keepout, snap=1.5):
         value=1.0,
         feeder_snap_m=snap,
         keepout_m=keepout,
+        near_miss=near_miss,
         location="flow.sinks_sources.sfr.net0",
     )
 
@@ -143,6 +144,7 @@ def test_a_standalone_network_without_lake_emits_nothing():
         value=1.0,
         feeder_snap_m=300.0,
         keepout_m=1000.0,
+        near_miss=1.0,
         location="flow.sinks_sources.sfr.net0",
     )
     assert rows == []
@@ -180,6 +182,7 @@ def test_several_bare_outlets_without_a_terminal_flag_are_refused():
             value=1.0,
             feeder_snap_m=300.0,
             keepout_m=1000.0,
+            near_miss=1.0,
             location="flow.sinks_sources.sfr.net0",
         )
 
@@ -218,3 +221,30 @@ def test_the_spillway_water_goes_to_the_reach_on_the_dam_foot():
 def test_a_dam_foot_without_a_reach_is_refused(foot):
     with pytest.raises(ConfigError, match="finds no reach on the dam foot"):
         dam_foot_reach("dam", 0, foot, [chain_of_reaches([5, 6, 7], terminal_lake=-1)])
+
+
+def test_a_dead_end_a_little_short_of_the_lake_is_said():
+    # reach 2 ends 2.0 m from the shore, reach 1 at 1.0 m
+    with pytest.warns(UserWarning, match=r"1 reach\(es\) end a little before a lake.*2 m"):
+        _stream_to_lake((0.5, -1000.0), keepout=10.0, near_miss=2.0)
+
+
+def test_a_terminal_reach_whose_lake_has_no_name_is_said():
+    with pytest.warns(UserWarning, match=r"1 reach\(es\) end in a lake that is not named"):
+        rows = stream_to_lake_transfers(
+            reach_cell=np.array([5], dtype=np.int64),
+            terminal=np.array([True]),
+            terminal_lake=np.array([-1], dtype=np.int64),
+            has_downstream=np.array([False]),
+            centroids=CENTRES,
+            lake_cells=[[10]],
+            outlet_xy=None,
+            outflow_to_lake=None,
+            rule="FACTOR",
+            value=1.0,
+            feeder_snap_m=1.0,
+            keepout_m=1.0,
+            near_miss=1.0,
+            location="net",
+        )
+    assert rows == []

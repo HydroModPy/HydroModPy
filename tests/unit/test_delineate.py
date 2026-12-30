@@ -627,3 +627,31 @@ def test_site_crs_is_kept_for_a_dem_without_crs(scratch):
     site = build_site(options, untagged, TERRAIN_ENGINES["numpy_d8"], scratch)
     assert site.crs == "EPSG:2154"
     assert site.metadata["epsg"] == "2154"
+
+
+@pytest.mark.parametrize(("state", "said"), [("conditioned", 1), ("raw", 0)])
+def test_a_dem_declared_conditioned_with_a_pit_is_said(scratch, state, said, recwarn):
+    options = SiteOptions(terrain_engine="numpy_d8")
+    build_site(options, valley_dem(), TERRAIN_ENGINES["numpy_d8"], scratch, state)
+    assert len([w for w in recwarn if "declared conditioned" in str(w.message)]) == said
+
+
+CROSSED_BREACHES = [
+    [4.8, 5.2, 6.3, 3.4, 5.4, 1.1, 7.4],
+    [1.5, 4.4, 3.1, 1.6, 3.2, 0.0, 7.1],
+    [7.3, 6.5, 6.3, 4.7, 6.6, 2.4, 1.3],
+    [7.7, 6.3, 2.4, 3.9, 0.5, 6.2, 5.6],
+    [5.1, 6.3, 0.2, 7.1, 0.4, 4.0, 4.5],
+    [7.3, 7.2, 5.4, 3.5, 6.4, 6.2, 3.2],
+    [6.8, 6.6, 4.8, 0.1, 5.1, 0.0, 7.4],
+]
+"""Two breach paths cross in one cell of this ground, which goes down by 3 m under max_depth = 2 m."""
+
+
+@pytest.mark.parametrize(("max_depth", "said"), [(2.0, 1), (4.0, 0)])
+def test_breaches_that_add_up_in_one_cell_are_said(scratch, max_depth, said, recwarn):
+    dem = Raster(np.array(CROSSED_BREACHES), (25.0, 0.0, 0.0, 0.0, -25.0, 175.0), CRS, -9999.0)
+    limits = {"max_depth": max_depth, "max_distance": 300.0}
+    options = SiteOptions(terrain_engine="numpy_d8", conditioning="capped_breach", breach=limits)
+    build_site(options, dem, TERRAIN_ENGINES["numpy_d8"], scratch)
+    assert len([w for w in recwarn if "the breach lowers" in str(w.message)]) == said

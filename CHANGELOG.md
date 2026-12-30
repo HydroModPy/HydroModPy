@@ -23,6 +23,9 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `[mesh.rivers] by_order = { 1 = "10 m", 2 = "20 m" }` sizes the cells along the rivers by the Strahler order of the network traced from the DEM.
 - `[model.streams.<name>] bank_drain = true` keeps the drain of the ground in the cells a stream crosses. Without it the bed is their only exit, and a low `bed_K` lets the water table stand metres above the valley floor.
 - `hmp check` and `hmp run` warn when the bed of a stream lets out more than 5 times less water than the drain it replaces (`widest_drain_ratio`).
+- `hmp check` and `hmp run` say again what version 2 warned about, where the solver converges on a model you may not have meant: a basin of the mesh that is not the catchment, cells cut off or far too thick, a well on a fixed head or that gets dry, an assumed `Sy` or `Ss`, a bed that climbs, a lake whose abacus and mesh do not meet, a wall that stops short. The page "Follow a run" has the list, and each limit is a key.
+- A calibration says when a discharge is compared without runoff or without a catchment, when two stations are in one cell, when a station is loaded twice, and when mapped streams are left out.
+- When MODFLOW 6 does not converge on triangles with XT3D and Newton, the refusal says to use the `voronoi` engine.
 - `[model.boundaries.<place>] conductance` makes the head the one of a far water body: each cell exchanges `conductance * (head - head of the cell)` with it, the GHB package of MODFLOW 6, stored as `budget_general_head`. MODFLOW-NWT and Boussinesq refuse it when the project is read.
 - A calibration parameter needs no `key` when it is named like a quantity of the project, anywhere in it: `[calibration.parameters.capacity]` fits `model.soil.capacity`. A name the project has twice, such as the `bed_leakance` of two lakes, is refused with the keys to write. `hmp explain calibration.parameters --project <file>` lists the quantities of a project with their value, `hmp check` says the key of each parameter, and `hmp explain RU` finds a key by its other names.
 - `hmp check` says the method each phase uses when none is written, `bisection` or `scipy_nelder_mead`. It showed `None`.
@@ -77,6 +80,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Changed
 
+- A warning that every trial of a calibration meets is told once, even when its numbers move from one trial to the next.
+- A `check_period` that shares a day with the period a phase fits is refused (`E101`), because its score would not be a test. Without a `period`, the whole record is fitted.
 - A width by Strahler order (`[model.streams.<name>] width = { by_order = ... }`) is refused when `site.streams.order` is false. Every reach silently took the width of order 1.
 - Two calibration parameters that write the same key are refused, and so is a key that names a zone, a lake or a well the project does not have (E101).
 - Every function and dataclass of the package has a NumPy docstring: what each argument is, its unit, the meaning of None and where its value comes from. The Python API page shows them.

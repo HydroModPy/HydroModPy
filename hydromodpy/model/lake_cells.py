@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, cell_polygons, geometry, polygon_rings
 from hydromodpy.mesh.cells import face_rows, family_regions
 from hydromodpy.mesh.quality import DECLARATIONS
@@ -304,6 +305,12 @@ def _resolve_shared_lake_cells(
             "the sill.",
             code="E101",
         )
+    names = sorted({lake for lakes in shared.values() for lake in lakes})
+    warn(
+        f"[model.lakes] {', '.join(names)} share {len(shared)} cell(s), each given to the lake that "
+        "covers more of it, so the others are smaller than their polygon. Refine the mesh between "
+        "them if the area matters"
+    )
 
 
 def _fill_lake_enclosed_cells(

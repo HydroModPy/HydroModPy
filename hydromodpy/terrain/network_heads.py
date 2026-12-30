@@ -126,6 +126,8 @@ class HeadCandidates:
         Indices of model cells traced directly as heads, such as dam feet, None for none.
     n_cut_ends : int, optional
         Number of free ends dropped because they lie on the cut outline.
+    n_untraced : int, optional
+        Number of reaches no kept free end draws, because the only one lies on the cut outline.
     """
 
     head_xy: np.ndarray
@@ -133,6 +135,7 @@ class HeadCandidates:
     map_points_xy: np.ndarray
     forced_cells: np.ndarray | None = None
     n_cut_ends: int = 0
+    n_untraced: int = 0
 
     def __post_init__(self) -> None:
         """Check the point arrays and sort the forced cells without duplicates.
@@ -233,6 +236,8 @@ class HeadTrace:
         Landing rule used for the trace.
     n_cut_ends : int, optional
         Number of free ends dropped on the cut outline.
+    n_untraced : int, optional
+        Number of reaches that no head draws, from `HeadCandidates.n_untraced`.
     """
 
     traced: np.ndarray
@@ -244,6 +249,7 @@ class HeadTrace:
     near_map_share: float
     settings: HeadsSettings
     n_cut_ends: int = 0
+    n_untraced: int = 0
 
     @property
     def n_lost(self) -> int:
@@ -462,6 +468,7 @@ def trace_from_heads(
         near_map_share=near_share,
         settings=settings,
         n_cut_ends=candidates.n_cut_ends,
+        n_untraced=candidates.n_untraced,
     )
 
 
@@ -603,6 +610,63 @@ def _cut_tolerance(cut_crs, tolerance_m: float) -> float:
     return tolerance_m / float(cut.axis_info[0].unit_conversion_factor)
 
 
+def _untraced_reaches(
+    ends: np.ndarray,
+    others: np.ndarray,
+    kept: np.ndarray,
+    map_lines: MapLineNumbers,
+    outlet_xy: tuple[float, float] | None,
+) -> int:
+    """The number of reaches whose only free ends are on the cut outline, but for the outlet.
+
+    The stream comes from outside the catchment, so no head draws the reach. The cut end nearest to
+    the outlet is where the catchment ends, and the heads above draw its reach.
+
+    Parameters
+    ----------
+    ends : np.ndarray
+        Free ends (x, y) of the map. Set in `terrain.network_heads.network_head_candidates`.
+    others : np.ndarray
+        Other end of the reach of each free end. Set in
+        `terrain.network_heads.network_head_candidates`.
+    kept : np.ndarray
+        True on the free ends off the outline. Set in
+        `terrain.network_heads.network_head_candidates`.
+    map_lines : MapLineNumbers
+        Rounding under which two points are one.
+    outlet_xy : tuple[float, float] | None
+        Outlet (x, y) of the catchment, None when unknown.
+
+    Returns
+    -------
+    int
+        Number of these reaches.
+    """
+    cut = np.flatnonzero(~kept)
+    if cut.size and outlet_xy is not None:
+        cut = np.delete(cut, np.argmin(np.hypot(*(ends[cut] - np.asarray(outlet_xy)).T)))
+
+    def key(point: np.ndarray) -> tuple:
+        """Round a point.
+
+        Parameters
+        ----------
+        point : np.ndarray
+            Point (x, y).
+
+        Returns
+        -------
+        tuple
+            Rounded coordinates.
+        """
+        return tuple(np.round(point, map_lines.junction_decimals))
+
+    drawn = {key(point) for point in ends[kept]}
+    return len(
+        {frozenset((key(ends[i]), key(others[i]))) for i in cut if key(others[i]) not in drawn}
+    )
+
+
 def network_head_candidates(
     lines: Sequence,
     *,
@@ -612,6 +676,7 @@ def network_head_candidates(
     cut_outline=None,
     cut_crs=None,
     forced_cells: np.ndarray | None = None,
+    outlet_xy: tuple[float, float] | None = None,
 ) -> HeadCandidates:
     """Extract free ends and reach ends from mapped stream lines in the mesh CRS.
 
@@ -638,6 +703,9 @@ def network_head_candidates(
         CRS of `cut_outline`, the mesh CRS when None. From `NetworkGround.grid`.
     forced_cells : np.ndarray | None, optional
         Indices of model cells to trace as heads, None for none. From `NetworkGround.dam_foot`.
+    outlet_xy : tuple[float, float] | None, optional
+        Outlet (x, y) of the catchment in `mesh_crs`, None when unknown. Set in
+        `runs.network.prepare_network`.
 
     Returns
     -------
@@ -692,12 +760,13 @@ def network_head_candidates(
 
     heads = np.asarray(head_xy, dtype=float).reshape(-1, 2)
     reach_ends = np.asarray(reach_end_xy, dtype=float).reshape(-1, 2)
-    n_cut_ends = 0
+    n_cut_ends = n_untraced = 0
     if cut_outline is not None and heads.shape[0]:
         outline_crs = mesh_crs if cut_crs is None else cut_crs
         gap = _distance_to_outline(heads, cut_outline, mesh_crs, outline_crs)
         kept = gap > _cut_tolerance(outline_crs, map_lines.cut_tolerance)
         n_cut_ends = int(np.count_nonzero(~kept))
+        n_untraced = _untraced_reaches(heads, reach_ends, kept, map_lines, outlet_xy)
         heads, reach_ends = heads[kept], reach_ends[kept]
 
     samples: list[np.ndarray] = []
@@ -711,4 +780,5 @@ def network_head_candidates(
         map_points_xy=np.concatenate(samples).reshape(-1, 2),
         forced_cells=forced_cells,
         n_cut_ends=n_cut_ends,
+        n_untraced=n_untraced,
     )

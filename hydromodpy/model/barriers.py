@@ -23,10 +23,11 @@ import numpy as np
 from pydantic import BeforeValidator, field_validator
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, cell_polygons
 from hydromodpy.mesh.cells import BarrierFace
 from hydromodpy.model.column import Column
-from hydromodpy.options import Options, needs, needs_one, user
+from hydromodpy.options import Options, dev, needs, needs_one, user
 from hydromodpy.units import Length, read_si
 
 if TYPE_CHECKING:
@@ -380,6 +381,11 @@ def barrier_of_faces(
             cell_b.append(int(face.cell_b))
             layer.append(lay)
             hydchr.append(face_hydchr)
+    if not layer:
+        warn(
+            f"barrier '{name}': none of its {len(faces)} faces parts two active cells, so it holds "
+            "nothing back. Check its line and the extent of the aquifer"
+        )
     return Barrier(
         name=name,
         cell_a=np.asarray(cell_a, dtype=np.int64),
@@ -437,6 +443,7 @@ def barrier_rows(
                 "check its CRS and that it lies inside the model extent.",
                 code="E101",
             )
+        _warn_of_an_end_near_the_edge(name, line, footprint, options.near_edge)
         out.append(
             barrier_of_faces(
                 name,
@@ -448,6 +455,33 @@ def barrier_rows(
             )
         )
     return tuple(out)
+
+
+def _warn_of_an_end_near_the_edge(name: str, line, footprint, near: float) -> None:
+    """Warn when a wall ends a little before the edge of the model, where the water goes round.
+
+    A wall that ends far inside is taken as wanted.
+
+    Parameters
+    ----------
+    name : str
+        Name of the barrier. Set in `model.barriers.barrier_rows`.
+    line : LineString
+        Trace of the wall, from `model.barriers.barrier_line`.
+    footprint : BaseGeometry
+        Union of the cells. Set in `model.barriers.barrier_rows`.
+    near : float
+        Distance to the edge under which an end is said, as a share of the length of the trace.
+    """
+    ends = [end for end in line.boundary.geoms if footprint.contains(end)]
+    gaps = [
+        gap for end in ends if 0.0 < (gap := footprint.boundary.distance(end)) < near * line.length
+    ]
+    if gaps:
+        warn(
+            f"[model.barriers.{name}] the wall stops {max(gaps):.1f} m before the edge of the "
+            "model, and the water goes round by this gap. Extend its line past the edge to close it"
+        )
 
 
 def _read_trace(path: Path, *, where: str, crs: str | None) -> object:
@@ -656,6 +690,13 @@ class BarrierOptions(WallOptions):
         examples=["fault.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
         description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
         "CRS of the project.",
+    )
+    near_edge: float = dev(
+        0.1,
+        ge=0.0,
+        unit="-",
+        description="A warning says when the wall ends inside the model, closer to its edge than "
+        "this share of the length of the trace. One that ends further inside is taken as wanted.",
     )
 
 

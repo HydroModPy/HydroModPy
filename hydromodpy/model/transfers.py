@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from hydromodpy.errors import ConfigError
+from hydromodpy.events import warn
 from hydromodpy.model.streams import feeding_reaches
 
 KINDS = ("lake", "reach", "drain")
@@ -192,6 +193,7 @@ def stream_to_lake_transfers(
     value: float,
     feeder_snap_m: float,
     keepout_m: float,
+    near_miss: float,
     location: str,
 ) -> list[Transfer]:
     """The stream-to-lake transfers of one network, from plain reach arrays.
@@ -230,6 +232,9 @@ def stream_to_lake_transfers(
         `[model.streams]`.
     keepout_m : float
         Distance to the outlet in m under which a reach is left out, from `[model.streams]`.
+    near_miss : float
+        Multiple of `feeder_snap_m` within which a dead end that feeds no lake is said, from
+        `[model.streams]`.
     location : str
         Name of the section of the network. Set in `model.model.streams_to_lakes`.
 
@@ -271,6 +276,7 @@ def stream_to_lake_transfers(
         return float(np.hypot(here[0] - outlet_xy[0], here[1] - outlet_xy[1])) < keepout_m
 
     records: list[Transfer] = []
+    short: list[float] = []
     if terminal.any() and lake_xy is not None:
         for i in range(n):
             if has_downstream[i] or terminal[i] or reach_cell[i] < 0:
@@ -278,19 +284,35 @@ def stream_to_lake_transfers(
             here = centroids[reach_cell[i]]
             d2 = ((lake_xy - here) ** 2).sum(axis=1)
             nearest = int(np.argmin(d2))
-            if float(d2[nearest]) ** 0.5 > feeder_snap_m:
-                continue
             if near_outlet(reach_cell[i]):
                 continue
+            distance = float(d2[nearest]) ** 0.5
+            if distance > feeder_snap_m:
+                if distance <= near_miss * feeder_snap_m:
+                    short.append(distance)
+                continue
             records.append(Transfer("reach", i, "lake", lake_points[nearest][1], mvrtype, value))
+    if short:
+        warn(
+            f"{location}: {len(short)} reach(es) end a little before a lake, the nearest at "
+            f"{min(short):.0f} m, further than lake_feeder_snap = {feeder_snap_m:g} m, so their "
+            "water leaves the model. Raise lake_feeder_snap if they feed the lake"
+        )
+    lost = 0
     for i in terminals:
         if near_outlet(reach_cell[i]):
             continue
         tagged = int(terminal_lake[i])
         receiver = tagged if tagged >= 0 else outflow_to_lake
         if receiver is None:
+            lost += 1
             continue
         records.append(Transfer("reach", i, "lake", receiver, mvrtype, value))
+    if lost:
+        warn(
+            f"{location}: {lost} reach(es) end in a lake that is not named, so their water leaves "
+            "the model. Write outflow_to_lake"
+        )
     return [_checked(record, location=location) for record in records]
 
 

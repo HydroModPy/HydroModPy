@@ -505,3 +505,56 @@ def test_the_catchment_rate_is_the_period_mean_in_m_s():
         rate = catchment_rate(time, source, "runoff", "refuse")
         np.testing.assert_allclose(rate, want, rtol=1e-12)
     assert catchment_rate(time, None, "runoff", "refuse") is None
+
+
+@pytest.mark.parametrize(
+    ("outlets", "said"),
+    [
+        ({"a": _weir(to="b"), "b": _weir(crest="9 m", to="c"), "c": _weir(to="a")}, "a, b, c"),
+        ({"a": _weir(to="b"), "b": _weir(mover={"lake": "a"})}, "a, b"),
+        ({"a": _weir(to="b"), "b": {"type": "specified", "rate": -0.1, "to": "a"}}, None),
+        ({"a": _weir(to="b"), "b": _weir(to="c"), "c": _weir()}, None),
+    ],
+    ids=["three", "by_a_mover", "chosen_transfer", "chain"],
+)
+def test_outlets_that_send_the_water_round_are_said(outlets, said, recwarn):
+    lake_outlets({name: _lake_options(outlets=[outlet]) for name, outlet in outlets.items()})
+    assert len(recwarn) == (said is not None)
+    assert said is None or f"outlets of {said} send" in str(recwarn[0].message)
+
+
+def _said_of_the_record(recwarn, stage, steady=(False, False, False), **lake) -> str:
+    """What the record of the lake of the row says, its cell being 5 m deep under 10 m."""
+    grid = row_grid()
+    abacus = {"r": {"stage": stage, "volume": [0.0, 100.0], "sarea": [50.0, 100.0]}}
+    lakes = {"r": _lake_options(**lake)}
+    time = three_period_time(steady)
+    lake_records(lakes, grid, row_column(grid), {"r": [1]}, abacus, time=time, folder=Path("."))
+    return " ".join(str(w.message) for w in recwarn)
+
+
+@pytest.mark.parametrize(
+    ("stage", "said"),
+    [
+        ([0.0, 10.0], "50 % of its volume is under the mesh"),
+        ([8.0, 12.0], "under the bottom of its abacus"),
+        ([5.0, 12.0], ""),
+    ],
+)
+def test_an_abacus_that_does_not_reach_the_bed_is_said(stage, said, recwarn):
+    text = _said_of_the_record(recwarn, stage)
+    assert said in text if said else not text
+
+
+@pytest.mark.parametrize(
+    ("steady", "lake", "said"),
+    [
+        ((True, False, False), {}, True),
+        ((True, False, False), {"steady_stage_hold": True}, False),
+        ((True, False, False), {"steady_stage_hold": False}, False),
+        ((False, False, False), {}, False),
+        ((True, True, True), {}, False),
+    ],
+)
+def test_an_initial_stage_the_first_period_replaces_is_said(steady, lake, said, recwarn):
+    assert ("initial_stage" in _said_of_the_record(recwarn, [5.0, 12.0], steady, **lake)) is said

@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field, model_validator
 from hydromodpy.budget import RELEASE_TERMS
 from hydromodpy.data.source import Loaded
 from hydromodpy.errors import CalibrationError
+from hydromodpy.events import warn
 from hydromodpy.model import Model
 from hydromodpy.model.boundaries import Drain, DrainOptions, FixedHead
 from hydromodpy.model.dated import Series
@@ -407,6 +408,9 @@ def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySerie
         observed = [observed_on(*steps, variable, one, scene.period) for one in series]
         if scene.check_period is not None:
             checked = [observed_on(*steps, variable, one, scene.check_period) for one in series]
+        _warn_of_stations_in_one_cell(name, places)
+    if variable == "discharge" and options.boundary is None and options.lake is None:
+        _warn_of_another_water(name, scene)
     refuse_metric(options.metric, variable, observed[0].step_days)
     known = np.concatenate([one.values for one in observed])
     _refuse_too_few(name, options, places, observed)
@@ -436,6 +440,52 @@ def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySerie
         None if written else scene.period,
         None if written else scene.check_period,
     )
+
+
+def _warn_of_stations_in_one_cell(name: str, places: list[Place]) -> None:
+    """Warn when several stations read one cell, so one simulated series answers for all of them.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    places : list[Place]
+        Places read on the mesh. Set in `calibration.targets.prepare_series`.
+    """
+    in_cell: dict[tuple[int, int], list[str]] = {}
+    for place in places:
+        if place.cell is not None:
+            in_cell.setdefault(place.cell, []).append(place.name)
+    shared = [" and ".join(names) for names in in_cell.values() if len(names) > 1]
+    if shared:
+        warn(
+            f"target {name}: {', '.join(shared)} are in one cell, so one simulated series is "
+            "compared with each of them and their difference stays in the cost. Refine the mesh "
+            "there, or keep one with stations"
+        )
+
+
+def _warn_of_another_water(name: str, scene: Scene) -> None:
+    """Warn when the simulated discharge is not the water the gauge sees.
+
+    Parameters
+    ----------
+    name : str
+        Name of the target.
+    scene : Scene
+        Model, site, records and days of the phase.
+    """
+    if scene.model.catchment_runoff is None:
+        warn(
+            f"target {name}: the model has no runoff, so its discharge is the water of the aquifer "
+            "alone, compared with the whole flow of the gauge. Write [data.runoff] or "
+            "[model.soil], unless the recharge holds the runoff already"
+        )
+    if catchment_cells(scene.model.descent) is None and not scene.site.synthetic:
+        warn(
+            f"target {name}: the site has no catchment, so the discharge is the one of the whole "
+            "model. Write the outlet of [site] to keep what the gauge drains"
+        )
 
 
 def _refuse_too_few(
@@ -575,8 +625,15 @@ def _records(name: str, options: SeriesTarget, variable: str, scene: Scene) -> l
             f"target {name}: no record of {kind} was loaded, write [data.{kind}]", code="E601"
         )
     by_id: dict[str, Any] = {}
+    twice = set()
     for record in records:
-        by_id.setdefault(str(record.station_id), record)
+        if by_id.setdefault(str(record.station_id), record) is not record:
+            twice.add(str(record.station_id))
+    if twice:
+        warn(
+            f"target {name}: [data.{kind}] loads {', '.join(sorted(twice))} more than once, and only "
+            "the first record is compared. Remove the station from one of the sources"
+        )
     if options.stations is not None:
         lost = [station for station in options.stations if station not in by_id]
         if lost:
@@ -1336,6 +1393,7 @@ def prepare_balance(name: str, options: BalanceTarget, scene: Scene) -> ReadyBal
         raise CalibrationError(
             f"target {name}: a balance takes one gauge, name it with stations", code="E601"
         )
+    _warn_of_another_water(name, scene)
     begins, ends = _steps(scene.model)
     if ends is None or np.all(scene.model.time.steady):
         raise CalibrationError(

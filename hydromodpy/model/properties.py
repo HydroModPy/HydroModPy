@@ -567,6 +567,16 @@ def map_properties(
     }
     active = np.asarray(column.idomain) > 0
     require_positive(mapped["K"], active, "K", properties["K"])
+    if "Kv" in mapped:
+        over = (
+            active & (mapped["Kv"] > mapped["K"]) & ~np.isclose(mapped["Kv"], mapped["K"], atol=0)
+        )
+        if over.any():
+            warn(
+                f"[model] Kv is above K in {'every cell' if over[active].all() else 'some cells'}. "
+                "Layered ground lets less water through vertically: check the unit of Kv, or that "
+                "the two are not swapped"
+            )
     for pid in ("Kv", "K22"):
         if pid in mapped:
             require_positive(mapped[pid], active, pid, properties[pid])
@@ -743,6 +753,13 @@ class PropertyOptions(Options):
         description="Specific storage, the water a full rock gives when its head falls.",
         words="storage STO",
         fit="log",
+    )
+    largest_anisotropy: float = dev(
+        1.0e4,
+        gt=1.0,
+        unit="-",
+        description="A warning says when K_over_Kv is above this. Kv written by mistake as a "
+        "ratio gives such a value.",
     )
     assumed_Sy: float = expert(
         0.05,
@@ -936,6 +953,62 @@ def warn_a_k_profile_on_few_layers(model) -> None:
     )
 
 
+def warn_an_unusual_anisotropy(model) -> None:
+    """Warn (never refuse) when K_over_Kv is under 1 or very large.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    """
+    ratio = model.K_over_Kv
+    if ratio is None or 1.0 <= ratio <= model.largest_anisotropy:
+        return
+    if ratio < 1.0:
+        said = "makes the vertical conductivity larger than the horizontal one. It is K / Kv"
+    else:
+        said = f"is above {model.largest_anisotropy:g}, so the layers hardly exchange water"
+    warn(f"[model] K_over_Kv = {ratio:g} {said}: check that it is not a conductivity")
+
+
+def warn_a_storage_nobody_wrote(model, run, calibration) -> None:
+    """Warn (never refuse) when a transient run takes the assumed Sy or Ss.
+
+    Writing `assumed_Sy` or `assumed_Ss` accepts the value. A calibrated storage is written by its
+    trials. On one layer the water table is in every cell, where Sy stores nearly all the water, so
+    Ss is named on several layers only.
+
+    Parameters
+    ----------
+    model : ModelOptions
+        The `[model]` table.
+    run : RunOptions
+        The `[run]` table.
+    calibration : CalibrationOptions | None
+        The `[calibration]` table, None without one.
+    """
+    if run.regime == "steady" or not properties_of(model, transient=False):
+        return
+    fitted = set()
+    if calibration is not None:
+        fitted = {one.key or f"model.{name}" for name, one in calibration.parameters.items()}
+    assumed = [
+        (pid, getattr(model, f"assumed_{pid}"), unit)
+        for pid, unit in (("Sy", ""), ("Ss", " 1/m"))
+        if getattr(model, pid) is None
+        and (pid == "Sy" or model.layers.count > 1)
+        and f"assumed_{pid}" not in model.model_fields_set
+        and not any(key.startswith(f"model.{pid}") for key in fitted)
+    ]
+    if assumed:
+        values = " and ".join(f"{pid} = {value:g}{unit}" for pid, value, unit in assumed)
+        names = " and ".join(pid for pid, _, _ in assumed)
+        warn(
+            f"the run is transient and [model] writes no {names.replace('and', 'nor')}: it takes "
+            f"{values}, the order of a weathered bedrock. Write {names} in [model]"
+        )
+
+
 TRAITS = {
     "k_tensor": ("model", lambda model: any(getattr(model, pid) for pid in K_TENSOR_IDS)),
     "properties": (
@@ -952,4 +1025,6 @@ RULES = {
     "refuse_a_map_the_data_do_not_hold": (("model", "data"), maps_exist),
     "refuse_a_map_unit_written_twice": (("model", "data"), refuse_a_map_unit_written_twice),
     "warn_a_k_profile_on_few_layers": (("model",), warn_a_k_profile_on_few_layers),
+    "warn_an_unusual_anisotropy": (("model",), warn_an_unusual_anisotropy),
+    "warn_a_storage_nobody_wrote": (("model", "run", "calibration"), warn_a_storage_nobody_wrote),
 }

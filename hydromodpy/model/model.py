@@ -55,7 +55,7 @@ from hydromodpy.model.climate import (
     stations_on_cells,
     uniform_grid,
 )
-from hydromodpy.model.column import Column, top_active_layer
+from hydromodpy.model.column import Column, top_active_layer, warn_of_cells_cut_off
 from hydromodpy.model.descent import Descent, closed_depressions, descent_of
 from hydromodpy.model.initial import PriorState, initial_of
 from hydromodpy.model.lake_bed import LakeBed, carve_lake_bed
@@ -79,6 +79,7 @@ from hydromodpy.model.lakes import (
     lake_runoff_areas,
     spillway_seeds,
 )
+from hydromodpy.model.layers import warn_of_a_thickness_far_from_the_others
 from hydromodpy.model.options import ModelOptions
 from hydromodpy.model.properties import (
     declared_values,
@@ -115,7 +116,7 @@ from hydromodpy.model.transfers import (
     outlet_transfers,
     stream_to_lake_transfers,
 )
-from hydromodpy.model.wells import Well, build_wells
+from hydromodpy.model.wells import Well, build_wells, warn_of_wells_on_a_fixed_head
 from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.reaches import ReachRule, reach_traces
 from hydromodpy.terrain.routing import DescentNumbers
@@ -363,11 +364,18 @@ def build(
 
     # 1. The layers, on the ground as the DEM gives it, and what they are made of.
     column = column_rule(grid, site, options, surfaces)
+    warn_of_a_thickness_far_from_the_others(
+        np.nansum(np.where(column.idomain > 0, column.thickness, 0.0), axis=0),
+        grid.centres,
+        options.outlier_ratio,
+        options.outlier_thickness,
+    )
     declared, properties = hydraulic_properties(given, column)
     K = properties.get("K", np.zeros(column.idomain.shape))
 
     # 2. The lakes, dug into the layers.
     column, on_mesh = dig_the_lakes(given, column)
+    warn_of_cells_cut_off(grid, column.idomain, on_mesh.cells.values())
 
     # 3. The heads that are held. The drains are not there yet: they need the streams.
     held = held_cells(boundaries_of(given, heads, column, K, on_mesh))
@@ -394,6 +402,7 @@ def build(
     rivers = streams_on_the_mesh(given, column, on_mesh, descent, spillways, traces)
     boundaries = boundaries_of(given, heads, column, K, on_mesh, rivers=rivers, drain=options.drain)
     wells = build_wells(options.wells, grid, column, time, given.folder, coverage_policy)
+    warn_of_wells_on_a_fixed_head(wells, held)
 
     # 6. The climate on the aquifer: recharge, evaporation, and the runoff it leaves on the land.
     climate = climate_on_the_aquifer(given, column, on_mesh, boundaries, soil)
@@ -1529,6 +1538,7 @@ def streams_to_lakes(
             value=options.outflow_value,
             feeder_snap_m=float(options.lake_feeder_snap),
             keepout_m=float(options.outlet_keepout),
+            near_miss=options.lake_feeder_near_miss,
             location=f"model.streams.{network.name}",
         )
     return transfers

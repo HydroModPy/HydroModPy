@@ -134,3 +134,12 @@ def _mask(cells) -> np.ndarray:
     mask = np.zeros(5, dtype=bool)
     mask[list(cells)] = True
     return mask
+
+
+def test_a_mapped_line_off_the_mesh_is_in_the_verdict():
+    """The catchment goes 20 m past the last cell, and one line is drawn there."""
+    wide = _ground_with_catchment(box(0.0, 0.0, 70.0, 10.0))
+    options = NetworkOptions(max_catchment_mismatch=False)
+    both = _lines([(36.0, 5.0), (44.0, 5.0)], [(62.0, 5.0), (66.0, 5.0)])
+    assert any("1 line(s) of the map" in s for s in prepare_network(wide, both, options).verdict)
+    assert not any("line(s) of the map" in s for s in prepare_network(wide, EAST, options).verdict)

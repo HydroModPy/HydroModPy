@@ -22,6 +22,7 @@ import numpy as np
 from pydantic import field_validator, model_validator
 
 from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.events import warn
 from hydromodpy.options import Options, dev, user
 from hydromodpy.units import Length
 
@@ -239,6 +240,41 @@ def assert_bottom_below_top(top: np.ndarray, bottom: np.ndarray) -> None:
             f"(max bottom - top = {worst:.6g} m); check [model] thickness or bottom.",
             code="E101",
         )
+
+
+def warn_of_a_thickness_far_from_the_others(
+    thickness: np.ndarray, centres: np.ndarray, ratio: float, least: float
+) -> None:
+    """Warn when some cells are far thicker than the median.
+
+    A missing value of a raster that is read as an altitude makes a column kilometres deep, and
+    the run still converges and closes its balance.
+
+    Parameters
+    ----------
+    thickness : np.ndarray
+        Thickness of the aquifer in each cell in m, (n,), NaN or 0 off the aquifer. Set in
+        `model.model.build`.
+    centres : np.ndarray
+        Centre (x, y) of each cell in m, from `Grid.centres`.
+    ratio : float
+        Thickness over the median above which a cell is reported, `[model] outlier_ratio`.
+    least : float
+        Thickness in m under which no cell is reported, `[model] outlier_thickness`.
+    """
+    active = np.flatnonzero(np.isfinite(thickness) & (thickness > 0.0))
+    if not active.size:
+        return
+    limit = max(ratio * float(np.median(thickness[active])), least)
+    outliers = active[thickness[active] > limit]
+    if not outliers.size:
+        return
+    x, y = centres[outliers[np.argmax(thickness[outliers])]]
+    warn(
+        f"{outliers.size} of {active.size} cells are more than {ratio:g} times thicker than the "
+        f"median and thicker than {least:g} m, the thickest one at ({x:.0f}, {y:.0f}). A missing "
+        "value read as an altitude does this: check the maps of [model] thickness and bottom"
+    )
 
 
 def check_interfaces(top: np.ndarray, botm: np.ndarray, idomain: np.ndarray) -> None:

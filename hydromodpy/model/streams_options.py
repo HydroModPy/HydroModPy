@@ -356,6 +356,13 @@ class ReachNetworkOptions(Options):
         description="A stream that ends without a reach below it flows into a lake whose shore is "
         "closer than this.",
     )
+    lake_feeder_near_miss: float = dev(
+        3.0,
+        ge=1.0,
+        unit="-",
+        description="A warning says when a stream ends short of a lake, by up to this many times "
+        "lake_feeder_snap. One that ends further away is taken to flow elsewhere.",
+    )
     outlet_keepout: Length = expert(
         1000.0,
         ge=0.0,

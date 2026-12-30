@@ -478,3 +478,24 @@ def test_a_drain_trait_is_a_key_that_differs_from_its_default(key):
     assert TRAITS[name][1](DrainOptions()) is False
     assert TRAITS[name][1](DrainOptions(**{key: values[key]})) is True
     assert TRAITS[name][1](None) is False
+
+
+@pytest.mark.parametrize(
+    ("widths", "written", "said"), [([10, 100], 1.0, 1), ([10, 15], 1.0, 0), ([10, 100], 0.0, 0)]
+)
+def test_one_conductance_on_unequal_cells_is_said(widths, written, said, recwarn):
+    x = np.concatenate([[0.0], np.cumsum(widths)])
+    vertices = np.array([(a, y) for y in (10.0, 0.0) for a in x])
+    grid = Grid(
+        vertices=vertices,
+        cells=np.array([[0, 1, 4, 3], [1, 2, 5, 4]]),
+        centres=np.column_stack([(x[:-1] + x[1:]) / 2, [5.0, 5.0]]),
+        engine="regular",
+        shape=(1, 2),
+        crs=CRS,
+    )
+    ground, none = np.full(2, 10.0), np.zeros(2, bool)
+    col = Column(ground=ground, top=ground, botm=np.zeros((1, 2)), idomain=np.ones((1, 2), int))
+    k, series = np.full((1, 2), 1e-4), np.array([written])
+    drain_rows(grid, col, k, series, DrainOptions(), none, none, none, None)
+    assert len([w for w in recwarn if "10 times more per m2" in str(w.message)]) == said

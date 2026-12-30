@@ -256,41 +256,6 @@ class PreparedNetwork:
     verdict: tuple[str, ...]
 
 
-def observed_cells(grid, lines, *, geometry_crs, rule: str = "crossing") -> np.ndarray:
-    """Draw the mapped lines as a boolean cell mask on the mesh.
-
-    With `rule="crossing"` the mask keeps the cells a line crosses between two edge-sharing cell
-    centres, one cell wide, as the raster of the paper. With `rule="touch"` it keeps every cell a
-    line intersects.
-
-    Parameters
-    ----------
-    grid : Grid
-        Mesh the lines are drawn on. From `NetworkGround.grid`.
-    lines : list
-        Line geometries of the mapped network. Set in `runs.network.prepare_network`.
-    geometry_crs : object
-        CRS of the lines. Set in `runs.network.prepare_network`.
-    rule : str, optional
-        Rasterization rule, "crossing" or "touch". Set in `runs.network.prepare_network`.
-
-    Returns
-    -------
-    np.ndarray
-        One boolean per cell.
-
-    Raises
-    ------
-    NotFoundError
-        When the rule is unknown.
-    """
-    if rule == "crossing":
-        return line_crossing_cell_mask(grid, lines, geometry_crs=geometry_crs).mask
-    if rule == "touch":
-        return vector_cell_mask(grid, lines, geometry_crs=geometry_crs, rule="touch")
-    raise NotFoundError(f"rasterization rule {rule!r}, use 'crossing' or 'touch'", code="E002")
-
-
 def prepare_network(
     ground: NetworkGround,
     observed,
@@ -376,6 +341,7 @@ def prepare_network(
         observed_position_accuracy_m=options.position_accuracy,
         descent=options.descent,
     )
+    undrawn = 0
     if options.drawn_by == "heads":
         if frame is None:
             raise TerrainError(
@@ -392,6 +358,7 @@ def prepare_network(
             cut_crs=grid.crs,
             forced_cells=ground.dam_foot,
             map_lines=options.map_lines,
+            outlet_xy=outlet_xy,
         )
         settings = HeadsSettings(
             snap_radius_m=options.heads_radius, min_drained_area_m2=options.heads_min_area
@@ -400,9 +367,13 @@ def prepare_network(
     else:
         if frame is not None:
             crs = frame.crs if frame.crs is not None else grid.crs
-            mask = observed_cells(
-                grid, list(frame.geometry), geometry_crs=crs, rule=options.drawn_by
-            )
+            lines = list(frame.geometry)
+            crossed = line_crossing_cell_mask(grid, lines, geometry_crs=crs)
+            mask = crossed.mask
+            if options.drawn_by == "touch":
+                mask = vector_cell_mask(grid, lines, geometry_crs=crs, rule="touch")
+            if polygon is not None and options.clip_to_catchment:
+                undrawn = crossed.n_outside_parts
         else:
             mask = np.asarray(observed, dtype=bool).reshape(-1)
         geometry = build_network_geometry(observed=mask, **common)
@@ -424,7 +395,7 @@ def prepare_network(
         validity=validity,
         accuracy_m=validity.length_m,
         catchment_polygon=polygon,
-        verdict=_geometry_verdict(geometry, options.map_warnings),
+        verdict=_geometry_verdict(geometry, options.map_warnings, undrawn),
     )
 
 
@@ -456,7 +427,9 @@ def under_recharge(prepared: PreparedNetwork, model: Model) -> PreparedNetwork:
     return replace(prepared, geometry=moved)
 
 
-def _geometry_verdict(geometry: NetworkGeometry, warnings: MapWarnings) -> tuple[str, ...]:
+def _geometry_verdict(
+    geometry: NetworkGeometry, warnings: MapWarnings, undrawn: int = 0
+) -> tuple[str, ...]:
     """The warnings of the drawn map, in words: its closure and how much of it was clipped.
 
     Parameters
@@ -465,6 +438,8 @@ def _geometry_verdict(geometry: NetworkGeometry, warnings: MapWarnings) -> tuple
         Drawn geometry of the comparison. Set in `runs.network.prepare_network`.
     warnings : MapWarnings
         Limits of the map warnings, from `NetworkOptions.map_warnings`.
+    undrawn : int, optional
+        Mapped lines that touch no cell, from `LineCrossingMask.n_outside_parts`.
 
     Returns
     -------
@@ -492,7 +467,18 @@ def _geometry_verdict(geometry: NetworkGeometry, warnings: MapWarnings) -> tuple
             f"move the closure ratio by {gap:.3f} ({alpha:.3f} on the mesh against "
             f"{alpha_catchment:.3f} on the scored support); read the catchment one or clip the map"
         )
+    if undrawn:
+        verdict.append(
+            f"{undrawn} line(s) of the map are inside the catchment and touch no cell, so the "
+            "comparison leaves them out: the mesh stops short of the outline there"
+        )
     trace = geometry.heads
+    if trace is not None and trace.n_untraced:
+        verdict.append(
+            f"{trace.n_untraced} reach(es) of the map come in from outside the catchment, so no head "
+            "draws them and the comparison leaves them out; check the outline, or set drawn_by = "
+            "'crossing'"
+        )
     if trace is not None and trace.n_lost:
         verdict.append(
             f"{trace.n_lost} of {trace.head_cell.size} head(s) of the map landed on no cell "

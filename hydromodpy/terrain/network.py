@@ -485,7 +485,7 @@ def observed_cell_size_m(
     return neighbour_spacing_m(cell_centroids, face_node_connectivity, touching=touching)
 
 
-def _catchment_mismatch(
+def catchment_mismatch(
     reference: np.ndarray | None, catchment: np.ndarray, areas_m2: np.ndarray
 ) -> float:
     """Area ratio ``area(reference XOR catchment) / area(reference)``, NaN without a reference.
@@ -877,9 +877,9 @@ def build_network_geometry(
     polygon, outlet, outlet_mask, catchment = _outlet_and_catchment(
         metric, delineated_catchment, delineated_outlet_xy, adjacency, areas, descent.snap_rings
     )
-    basin_gap = _catchment_mismatch(polygon, catchment, areas)
+    basin_gap = catchment_mismatch(polygon, catchment, areas)
     outline = polygon if catchment_outline is None else _on_active(catchment_outline, active)
-    gap = _catchment_mismatch(outline, catchment, areas)
+    gap = catchment_mismatch(outline, catchment, areas)
     excluded_mask = None if excluded is None else _on_active(excluded, active)
     h_obs = observed_cell_size_m(
         metric.centroids, face_node_connectivity, observed=observed_mask, catchment=catchment

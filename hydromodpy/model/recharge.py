@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from hydromodpy.errors import ConfigError, DataError
+from hydromodpy.events import warn
 from hydromodpy.model import climate
 from hydromodpy.model.climate import WeatherLimits
 from hydromodpy.model.column import Column, top_active_layer
@@ -424,6 +425,14 @@ def etp_evaporation(
     """
     options = options or EtpOptions()
     skip = np.asarray(skip, dtype=bool)
+    if deficit is not None and options.extinction_depth is None and (deficit[:, ~skip] > 0.0).any():
+        offset, depth = options.extraction("deficit" if etp is None else "rate")
+        warn(
+            "the recharge is negative in some periods, and the aquifer gives that water back only "
+            f"where the water table is less than {offset + depth:g} m under the ground, so the "
+            "balance takes less than the record says. Write extinction_depth in "
+            "[model.evapotranspiration] to choose this depth"
+        )
     if etp is None:
         if deficit is None:
             return None

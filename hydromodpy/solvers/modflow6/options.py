@@ -526,6 +526,13 @@ class Options(OptionsBase):
         "pumps, down to nothing in a dry cell. A larger one helps to converge and pumps less. "
         "It is read with Newton.",
     )
+    pumped_share: float = dev(
+        0.9,
+        ge=0,
+        le=1,
+        unit="-",
+        description="A warning names the wells that get less than this share of what they ask for.",
+    )
     well_reduction_length: Length | None = expert(
         None,
         gt=0,

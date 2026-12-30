@@ -1392,6 +1392,22 @@ def build_site(
         routed, options, engine, work, dem_state, store
     )
     undrained = undrained_cells(conditioned) if dem_state == "conditioned" else None
+    if undrained is not None and undrained[0]:
+        warn(
+            f"the DEM is declared conditioned and {undrained[0]} of its cells have no lower "
+            f"neighbour ({undrained[1]} pits): the water stops there, and the catchment may too. "
+            "Declare it raw to have it conditioned"
+        )
+    lowered = float(record.get("capped_breach_realised_max_lowering_m", 0.0))
+    if (
+        record
+        and lowered > options.breach_limits.max_depth + options.breach_limits.report_threshold
+    ):
+        warn(
+            f"the breach lowers the DEM by up to {lowered:.2f} m in one cell, more than "
+            f"[site.breach] max_depth = {options.breach_limits.max_depth:g} m. max_depth bounds one "
+            "path, and several paths may cross a cell: lower it if the cut is too deep"
+        )
     snapped, inflow, sill = None, {}, math.inf
     if options.outlet is None and options.polygon is None:
         footprint = _footprint(routed)

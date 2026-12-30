@@ -15,7 +15,7 @@ depth-averaged formulation).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -277,6 +277,81 @@ def _zonal_top(
         bottom=bottom,
         min_thickness_m=sampling.min_thickness,
     ).top
+
+
+def active_groups(
+    grid: Grid, idomain: np.ndarray, lakes: Iterable[Iterable[int]] = ()
+) -> np.ndarray:
+    """The size of each group of active cells the water can cross, largest first.
+
+    Two cells are joined by a face in one layer, or one above the other with only pass-through
+    cells between them. The level of a lake joins the active cells it touches.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model.
+    idomain : np.ndarray
+        Activity of each layer and cell, (nlay, n), 0 off the model and -1 for a pass-through.
+    lakes : Iterable[Iterable[int]], optional
+        Cells of each lake. From `LakesOnMesh.cells`.
+
+    Returns
+    -------
+    np.ndarray
+        Number of active cells of each group, empty without an active cell.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    idomain = np.atleast_2d(idomain)
+    nlay, n = idomain.shape
+    active, crossed = idomain > 0, idomain != 0
+    node = np.arange(nlay * n).reshape(nlay, n)
+    a, b = grid.face_cells.T
+    beside = active[:, a] & active[:, b]
+    above = crossed[:-1] & crossed[1:]
+    links = [(node[:, a][beside], node[:, b][beside]), (node[:-1][above], node[1:][above])]
+    size = nlay * n
+    for cells in lakes:
+        inside = np.zeros(n, dtype=bool)
+        inside[np.fromiter(cells, dtype=np.int64)] = True
+        touched = active & inside
+        for lake_side, bank in ((a, b), (b, a)):
+            shore = inside[lake_side] & ~inside[bank]
+            facing = (idomain[:, lake_side[shore]] == 0) & active[:, bank[shore]]
+            touched[:, bank[shore]] |= facing
+        links.append((np.full(int(touched.sum()), size), node[touched]))
+        size += 1
+    head, tail = (np.concatenate(ends) for ends in zip(*links, strict=True))
+    graph = coo_matrix((np.ones(head.size, dtype=np.int8), (head, tail)), shape=(size, size))
+    labels = connected_components(graph, directed=False)[1][: nlay * n]
+    sizes = np.bincount(labels[active.ravel()])
+    return np.sort(sizes[sizes > 0])[::-1]
+
+
+def warn_of_cells_cut_off(
+    grid: Grid, idomain: np.ndarray, lakes: Iterable[Iterable[int]] = ()
+) -> None:
+    """Warn when the active cells form several groups that no water joins.
+
+    Parameters
+    ----------
+    grid : Grid
+        Mesh of the model. From `Given.grid`.
+    idomain : np.ndarray
+        Activity of each layer and cell, (nlay, n), once the lakes are dug. From `Column.idomain`.
+    lakes : Iterable[Iterable[int]], optional
+        Cells of each lake. From `LakesOnMesh.cells`.
+    """
+    sizes = active_groups(grid, idomain, lakes)
+    if sizes.size > 1:
+        warn(
+            f"the active cells form {sizes.size} groups that no water joins, the largest of "
+            f"{sizes[0]} cells and the others of {sizes[1:].sum()} cells in all. A group cut off "
+            "takes its heads from its own boundaries only, and has none without one: check the "
+            "extent of the site and the maps of [model]"
+        )
 
 
 def regular_pixel_cells(frame: surface.Frame, nrow: int, ncol: int) -> np.ndarray:
@@ -768,6 +843,20 @@ class ColumnOptions(Options):
         unit="m",
         description="Thickness of the aquifer when neither thickness nor bottom is written. 50 m "
         "is the order of a weathered bedrock.",
+    )
+    outlier_ratio: float = dev(
+        10.0,
+        gt=1.0,
+        unit="-",
+        description="A warning says when a cell is this many times thicker than the median, and "
+        "thicker than `outlier_thickness`. A missing value read as an altitude does this.",
+    )
+    outlier_thickness: Length = dev(
+        500.0,
+        gt=0,
+        unit="m",
+        description="Thickness under which no cell is reported as an outlier. An aquifer may be "
+        "thin nearly everywhere and deeper in a few places.",
     )
     layers: Layers = user(
         default_factory=Layers,

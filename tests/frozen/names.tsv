@@ -227,6 +227,7 @@ key	calibration.targets.<name>.cell
 key	calibration.targets.<name>.check_period	
 key	calibration.targets.<name>.clip_to_catchment	
 key	calibration.targets.<name>.descent	
+key	calibration.targets.<name>.descent.basin_mismatch	
 key	calibration.targets.<name>.descent.fill_rise	
 key	calibration.targets.<name>.descent.snap_rings	
 key	calibration.targets.<name>.drawn_by	
@@ -1532,6 +1533,7 @@ key	model.barriers.<name>.crest
 key	model.barriers.<name>.depth	
 key	model.barriers.<name>.leakance	
 key	model.barriers.<name>.line	
+key	model.barriers.<name>.near_edge	
 key	model.barriers.<name>.thickness	
 key	model.bottom	
 key	model.bottom.map	
@@ -1567,6 +1569,7 @@ key	model.boundaries.<name>.value
 key	model.boundaries.<name>.value_column	
 key	model.boundaries.<name>.values	
 key	model.drain	
+key	model.drain.area_ratio	
 key	model.drain.band_depth	
 key	model.drain.bed_thickness	
 key	model.drain.cells	
@@ -1647,6 +1650,7 @@ key	model.lakes
 key	model.lakes.<name>.bed	
 key	model.lakes.<name>.bed.area_gap	
 key	model.lakes.<name>.bed.bank_seepage	
+key	model.lakes.<name>.bed.bed_shift	
 key	model.lakes.<name>.bed.dynamic_area	
 key	model.lakes.<name>.bed.exposed_band_runoff	
 key	model.lakes.<name>.bed.min_pixels	
@@ -1823,6 +1827,7 @@ key	model.lakes.<name>.runoff.values
 key	model.lakes.<name>.steady_stage_hold	
 key	model.lakes.<name>.surface_depression	
 key	model.lakes.<name>.tolerances	
+key	model.lakes.<name>.tolerances.dead_volume	
 key	model.lakes.<name>.tolerances.same_crest	
 key	model.lakes.<name>.tolerances.thinnest_bank	
 key	model.lakes.<name>.withdrawal	
@@ -1850,6 +1855,7 @@ key	model.lakes.<name>.withdrawal.unit
 key	model.lakes.<name>.withdrawal.value	
 key	model.lakes.<name>.withdrawal.value_column	
 key	model.lakes.<name>.withdrawal.values	
+key	model.largest_anisotropy	
 key	model.layers	
 key	model.layers.growth	
 key	model.layers.n	
@@ -1863,6 +1869,8 @@ key	model.layers.surfaces.map
 key	model.layers.surfaces.min_thickness	
 key	model.layers.surfaces.name	
 key	model.layers.surfaces.thickness	
+key	model.outlier_ratio	
+key	model.outlier_thickness	
 key	model.recharge	
 key	model.recharge.by_month	
 key	model.recharge.by_season	
@@ -2091,6 +2099,7 @@ key	model.streams.<name>.headwater_inflow.unit
 key	model.streams.<name>.headwater_inflow.value	
 key	model.streams.<name>.headwater_inflow.value_column	
 key	model.streams.<name>.headwater_inflow.values	
+key	model.streams.<name>.lake_feeder_near_miss	
 key	model.streams.<name>.lake_feeder_snap	
 key	model.streams.<name>.manning	
 key	model.streams.<name>.max_bed_sag	
@@ -2306,6 +2315,7 @@ key	site.dem_window
 key	site.dem_window.margin	
 key	site.dem_window.outlet_reach	
 key	site.descent	
+key	site.descent.basin_mismatch	
 key	site.descent.fill_rise	
 key	site.descent.snap_rings	
 key	site.extent	
@@ -2470,6 +2480,7 @@ key	solver.petsc.pivot_shift
 key	solver.preconditioner_drop_tolerance	
 key	solver.preconditioner_levels	
 key	solver.profile	
+key	solver.pumped_share	
 key	solver.recharge_layer	
 key	solver.relaxation	
 key	solver.relaxation.gamma	

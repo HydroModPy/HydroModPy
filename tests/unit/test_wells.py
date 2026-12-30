@@ -17,7 +17,14 @@ from hypothesis import strategies as st
 
 from hydromodpy.errors import ConfigError
 from hydromodpy.model.column import Column
-from hydromodpy.model.wells import TRAITS, WellOptions, build_wells, well_cell, well_rates
+from hydromodpy.model.wells import (
+    TRAITS,
+    WellOptions,
+    build_wells,
+    warn_of_wells_on_a_fixed_head,
+    well_cell,
+    well_rates,
+)
 from hydromodpy.time import axis
 from tests.unit.test_boundaries import column, quads, with_sides
 
@@ -125,3 +132,12 @@ def test_wells_trait():
     assert key == "model.wells"
     assert has({"W1": well()}) is True
     assert has({}) is False
+
+
+def test_a_well_on_a_fixed_head_is_said(recwarn):
+    wells = build_wells({"W1": well(cell=[0, 1])}, with_sides(quads()), column(), time_axis(), ".")
+    here = (int(wells[0].layer), int(wells[0].cell))
+    warn_of_wells_on_a_fixed_head(wells, {(here[0], here[1] + 1)})
+    assert not recwarn.list
+    with pytest.warns(UserWarning, match="W1: the head of the cell is held"):
+        warn_of_wells_on_a_fixed_head(wells, {here})

@@ -880,6 +880,13 @@ def carve_lake_bed(
                 clamp_shift = max(clamp_shift, abs(carved - bed_by_cell[cid]))
                 bed_by_cell[cid] = carved
         diag = {**diag, "bed_clamp_shift_max": float(clamp_shift)}
+        if clamp_shift > cfg.bed_shift:
+            warn(
+                f"[{where}.bed] the bed is moved by up to {clamp_shift:.2f} m from the bathymetry, "
+                f"because each layer keeps min_thickness = {min_thickness:g} m: the volume of the "
+                "lake on the mesh is not the one of the bathymetry. Lower min_thickness, or give "
+                "the aquifer more thickness there"
+            )
         beds[lake_id] = LakeBed(
             bed_by_cell=bed_by_cell,
             area_by_cell=area_by_cell,

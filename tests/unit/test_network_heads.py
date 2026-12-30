@@ -443,3 +443,19 @@ def test_heads_refusals(label, call, code):
     text = str(caught.value)
     assert text.startswith(f"HMPY.{code}: ")
     assert "\n" not in text
+
+
+@pytest.mark.parametrize(("outlet", "untraced"), [((100.0, 0.0), 1), ((0.0, 0.0), 0), (None, 1)])
+def test_a_reach_that_comes_in_through_the_outline_has_no_head(outlet, untraced):
+    # the stem goes from (0, 0) on the west side to the junction at x = 50 and out at (100, 0)
+    lines = [
+        LineString([(0.0, 0.0), (50.0, 0.0)]),
+        LineString([(50.0, 0.0), (100.0, 0.0)]),
+        LineString([(50.0, 50.0), (50.0, 0.0)]),
+    ]
+    if untraced == 0:
+        lines = lines[::2]  # without the east reach, the west one is the way out
+    cut = _candidates(
+        lines, cut_outline=box(0.0, -20.0, 100.0, 60.0), cut_crs=CRS, outlet_xy=outlet
+    )
+    assert cut.n_untraced == (untraced if outlet else 2)

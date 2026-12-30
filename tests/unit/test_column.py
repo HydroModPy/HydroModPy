@@ -12,15 +12,18 @@ from hydromodpy.grid import Chain, Grid
 from hydromodpy.model import ModelOptions, surface
 from hydromodpy.model.column import (
     ColumnOptions,
+    active_groups,
     bottom_of,
     bottom_under_lowered_top,
     centre_column,
     check_grid_matches_dem,
     layered_column,
     top_active_layer,
+    warn_of_cells_cut_off,
 )
 from hydromodpy.model.properties import RULES
 from hydromodpy.terrain.dem import Site
+from tests.unit.test_lake_cells import quads
 
 NODATA = -99999.0
 DEM = np.array(
@@ -203,3 +206,22 @@ def test_property_layered_column_thicknesses_sum_to_ground_minus_bottom(thicknes
         thick.sum(axis=0), col.ground[active_cols] - col.botm[-1, active_cols], rtol=1e-11
     )
     np.testing.assert_allclose(thick.sum(axis=0), thickness, rtol=1e-11)
+
+
+# a row of five cells on two layers, 1 where active, and the size of each group
+GROUPS = [
+    pytest.param([[1, 1, 1, 1, 1], [1, 1, 1, 1, 1]], [], [10], id="whole"),
+    pytest.param([[1, 1, 0, 1, 1], [1, 1, 0, 1, 1]], [], [4, 4], id="cut"),
+    pytest.param([[1, 1, 0, 1, 1], [1, 1, 1, 1, 1]], [], [9], id="joined_below"),
+    pytest.param([[1, 1, 0, 1, 1], [0, 0, 0, 0, 0]], [[2]], [4], id="joined_by_a_lake"),
+    pytest.param([[1, -1, 1, 0, 0], [0, 1, 0, 0, 0]], [], [1, 1, 1], id="pass_through"),
+    pytest.param([[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]], [], [], id="none"),
+]
+
+
+@pytest.mark.parametrize(("idomain", "lakes", "sizes"), GROUPS)
+def test_the_groups_of_cells_the_water_can_cross(idomain, lakes, sizes, recwarn):
+    grid = quads(1, 5)
+    assert active_groups(grid, np.array(idomain), lakes).tolist() == sizes
+    warn_of_cells_cut_off(grid, np.array(idomain), lakes)
+    assert len(recwarn) == (len(sizes) > 1)

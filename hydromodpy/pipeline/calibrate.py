@@ -233,6 +233,8 @@ def _check_every_phase(
         `pipeline.calibrate.plan`.
     """
     _check_the_check_periods(options, steps)
+    for case in cases.values():  # a table of sites may write the periods
+        _refuse_a_check_on_fitted_days(case.project.calibration, steps)
     for phase in steps:
         name, _ = method_of(phase.method or options.method)
         if name is not None:  # else it is chosen once the targets are read
@@ -298,6 +300,66 @@ def _check_the_check_periods(options: CalibrationOptions, steps: list[PhaseOptio
                 "remove it",
                 code="E101",
             )
+
+
+def _refuse_a_check_on_fitted_days(options: CalibrationOptions, steps: list[PhaseOptions]) -> None:
+    """Refuse a `check_period` that holds days its phase fits: its score would test nothing.
+
+    Parameters
+    ----------
+    options : CalibrationOptions
+        Calibration options of one site, from its `[calibration]`.
+    steps : list[PhaseOptions]
+        Phases to play, in order. From `pipeline.calibrate.asked_of`.
+
+    Raises
+    ------
+    ConfigError
+        When a `check_period` shares a day with the period of a series target.
+    """
+    for phase in steps:
+        for name in phase.targets:
+            target = options.targets[name]
+            if target.kind != "series" or not isinstance(target.observed, str):
+                continue
+            beside = phase.check_period or target.check_period or options.check_period
+            fitted = phase.period or target.period or options.period
+            if beside is not None and _overlap(fitted, beside):
+                days = "the whole record" if fitted is None else f"{fitted[0]} to {fitted[1]}"
+                raise ConfigError(
+                    f"the check_period of target {name}, {beside[0]} to {beside[1]}, holds days the "
+                    f"phase {phase.name} fits ({days}): write a period that ends before it or starts "
+                    "after it",
+                    code="E101",
+                )
+
+
+def _overlap(fitted: tuple | None, beside: tuple) -> bool:
+    """Tell whether two periods share a day; None on a side leaves it open.
+
+    Parameters
+    ----------
+    fitted : tuple | None
+        First and last day fitted, None for the whole record. Set in
+        `pipeline.calibrate._refuse_a_check_on_fitted_days`.
+    beside : tuple
+        First and last day scored beside. Set in
+        `pipeline.calibrate._refuse_a_check_on_fitted_days`.
+
+    Returns
+    -------
+    bool
+        True when a day is in both.
+    """
+    if fitted is None:
+        return True
+    (first, last), (start, end) = (
+        [None if day is None else np.datetime64(str(day), "D") for day in days]
+        for days in (fitted, beside)
+    )
+    return (last is None or start is None or start <= last) and (
+        first is None or end is None or first <= end
+    )
 
 
 def _search_parts(

@@ -637,6 +637,27 @@ def xt3d_enabled(model: Model, options: Options) -> bool:
     return too_skewed(model.grid, options.full_gradient)
 
 
+def may_cycle(model: Model, options: Options) -> bool:
+    """Whether the run takes the full gradient with Newton on triangles, which may not converge.
+
+    The cross terms of XT3D stay at equal heads, while Newton scales the face by its saturation, so
+    the equations of a nearly dry cell may have no solution.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+    options : Options
+        Options of the solver, from `[solver]`.
+
+    Returns
+    -------
+    bool
+        True for these three together.
+    """
+    return options.newton and model.grid.engine == "triangle" and xt3d_enabled(model, options)
+
+
 def too_skewed(grid: Grid, rule: FullGradient) -> bool:
     """Whether more faces than `skew_share` are crossed at more than `skew_angle` from their normal.
 

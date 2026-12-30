@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -140,6 +141,8 @@ class Stage:
         Function that receives a record of each ended trial, None to receive none.
     lock : threading.Lock, optional
         Lock shared by the threads of the searches.
+    said : set[str], optional
+        Warnings the trials have already told, without their numbers.
     """
 
     journal: Journal
@@ -150,6 +153,7 @@ class Stage:
     clock: Clock
     on_trial: Callable[[dict], None] | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    said: set[str] = field(default_factory=set)
 
     def each_of(
         self, items: list, function: Callable[[Any], Any], at_once: int | None = None
@@ -219,7 +223,13 @@ class Stage:
         )
         with self.lock:
             self.clock.merge(Clock(totals=played.clock))
-        for text in played.warnings:
+            # the same words with the numbers of another trial teach nothing more
+            shapes = {
+                re.sub(r"(?<![\w.])-?\d[\d.]*(e[-+]?\d+)?", "#", t): t for t in played.warnings
+            }
+            fresh = [text for shape, text in shapes.items() if shape not in self.said]
+            self.said |= shapes.keys()
+        for text in fresh:
             warn(text)
         return played.score
 
