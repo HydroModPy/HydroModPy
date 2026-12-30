@@ -23,6 +23,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 - `[model.boundaries.<place>] conductance` makes the head the one of a far water body: each cell exchanges `conductance * (head - head of the cell)` with it, the GHB package of MODFLOW 6, stored as `budget_general_head`. MODFLOW-NWT and Boussinesq refuse it when the project is read.
 - A calibration parameter needs no `key` when it is named like a quantity of the project, anywhere in it: `[calibration.parameters.capacity]` fits `model.soil.capacity`. A name the project has twice, such as the `bed_leakance` of two lakes, is refused with the keys to write. `hmp explain calibration.parameters --project <file>` lists the quantities of a project with their value, `hmp check` says the key of each parameter, and `hmp explain RU` finds a key by its other names.
 - `hmp check` says the method each phase uses when none is written, `bisection` or `scipy_nelder_mead`. It showed `None`.
+- `hmp check` says what each target of a calibration compares, with the source of its record, and where the recharge comes from: `computed by model.soil from data.precipitation (sim2) and data.pet (sim2)`. The page "Calibrate the soil capacity" fits the capacity on the mean discharge, then K and Sy.
 - `locations` of a file source gives the place of one or several stations in the project, so a series needs no location file. A station `F4` reads `F4.csv`, or the name in its `file`, which is also a column a location file may have.
 - A series is read from a Parquet file, and one table may hold several stations with `station_column`.
 - A CSV with semicolons or tabs, a decimal comma, dates such as `13/02/2016` or accents saved on Windows is read as it is. `date_format`, `decimal` and `nodata` say the rest.
@@ -122,6 +123,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 ### Fixed
 
 - A model with two lakes reads the bathymetry of each one. Only the raster of the first source was read, so the second lake stopped the run on E101. `cutoff_wall_flow` is stored only for a lake that has a cutoff wall: the dry shore of the others gave a small flow under that name.
+- `hmp explain` of one entry of a table by name, such as `calibration.targets.streams` or `model.lakes.pond`, no longer stops on a `KeyError`.
 - MODFLOW 6 converges with a small Sy under many drains. The backtracking of its `complex` preset kept 1 % of each Newton step once the water table reached the ground, so the run ended with E401 after 500 iterations. It is off with Newton, and `relaxation_theta` 0.7 and `relaxation_kappa` 0.1 damp the solve. The solve is 5 to 9 times shorter in outer iterations on the Nancon.
 - `hmp check` refuses a bisection whose targets give no sign, such as `nse_log` (E602). Only the run said it.
 - `cma_es` plays its whole budget. The trials left after the last whole generation were not played.

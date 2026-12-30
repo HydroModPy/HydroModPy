@@ -531,7 +531,7 @@ hydrograph set. Only the calendar years the gauge covers on 90 % of their days c
 The run keeps the numbers in `provenance.json`, under `reports.soil_budget.ru_closing`
 (`ru_mm` and its `band_mm`). A first calibration phase whose target has `metric = "mean_gap"`
 does the same search and hands its value to the phases after it
-({doc}`../guides/calibrate/write-calibration-phases`). The parameter is `capacity`, with bounds such
+({doc}`../guides/calibrate/calibrate-the-soil-capacity`). The parameter is `capacity`, with bounds such
 as `["50 mm", "300 mm"]`.
 
 A soil with every key and a curve number. A run that declares it also reads the rain and the

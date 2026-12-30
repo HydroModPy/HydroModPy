@@ -309,6 +309,9 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
     out |= {"form": _forms_of(keys, tables) or out["form"]}
     out |= {"default": _defaults_of(keys, tables) or out["default"]}
     out |= {"rules": [rule.text for rule in _rules_on(keys, tables)]}
+    cls = class_of(found.annotation, document_at(document, keys) if document else None)
+    if cls is not None:  # the entry of a table by name has no description of its own
+        out["description"] = out["description"] or (cls.__doc__ or "").strip().partition("\n")[0]
     out = {name: said for name, said in out.items() if said not in ("", []) or name == "default"}
     if project is not None and key == "calibration.parameters":
         out["quantities"] = {
@@ -318,14 +321,12 @@ def explain(key: str, project: ProjectBase | None = None) -> dict[str, Any]:
     if document is not None:
         out["value"] = document_at(document, keys)
         out["origin"] = document.origins.get(keys, "default")
-    cls = class_of(found.annotation, document_at(document, keys) if document else None)
     if cls is not None:
         for level in LEVELS:
             name = "keys" if level == "user" else f"{level}_keys"
             fields = cls.model_fields.items()
             held = {n: description_of(f) for n, f in fields if word_of(f, "level") == level}
             out |= {name: held} if held else {}
-        out["description"] = out["description"] or (cls.__doc__ or "").strip().splitlines()[0]
     return out
 
 

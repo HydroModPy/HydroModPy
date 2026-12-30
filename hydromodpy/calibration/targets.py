@@ -1478,6 +1478,8 @@ class Kind:
         Given a metric, whether the cost is in the unit of the record.
     signed : Callable[[str], bool], optional
         Given a metric, whether the misfit is one signed number.
+    says : Callable[[Any, str], str], optional
+        Given the options and the words of the record, what is compared, for `hmp check`.
     """
 
     Options: type[TargetOptions]
@@ -1485,6 +1487,51 @@ class Kind:
     score: Callable[[Any, Model, Any], Misfit]  # what is ready, the Model and what it gave
     has_unit: Callable[[str], bool]  # of its metric, whether the cost is in the unit of the record
     signed: Callable[[str], bool] = lambda metric: False  # whether the misfit is one signed number
+    says: Callable[[Any, str], str] = lambda options, record: f"{options.metric} against {record}"
+
+
+def _series_says(options: SeriesTarget, record: str) -> str:
+    """What a series target compares, in words.
+
+    Parameters
+    ----------
+    options : SeriesTarget
+        Options of the target, from `[calibration.targets]`.
+    record : str
+        Words of the record. From `pipeline.compared.compared`.
+
+    Returns
+    -------
+    str
+        The metric, the variable and the record.
+    """
+    variable = options.variable
+    if variable is None and isinstance(options.observed, str):
+        variable = OBSERVED.get(options.observed[5:])
+    at = f", stations {', '.join(options.stations)}" if options.stations else ""
+    return f"{options.metric} of the simulated {variable or 'values'} against {record}{at}"
+
+
+def _balance_says(options: BalanceTarget, record: str) -> str:
+    """What a balance target compares, in words.
+
+    Parameters
+    ----------
+    options : BalanceTarget
+        Options of the target, from `[calibration.targets]`.
+    record : str
+        Words of the record. From `pipeline.compared.compared`.
+
+    Returns
+    -------
+    str
+        The two means, the record and the years kept.
+    """
+    at = f", stations {', '.join(options.stations)}" if options.stations else ""
+    return (
+        f"{options.metric} of the mean recharge and runoff against the mean of {record}{at}, over "
+        f"the calendar years gauged at {100 * options.gauged_share:g} %"
+    )
 
 
 KINDS = {
@@ -1493,6 +1540,7 @@ KINDS = {
         prepare_series,
         score_series,
         lambda metric: metric_row(metric) is not None and not METRICS[metric].dimensionless,
+        says=_series_says,
     ),
     "network": Kind(
         NetworkTarget,
@@ -1500,9 +1548,15 @@ KINDS = {
         score_network_target,
         lambda metric: True,
         lambda metric: metric == "distance_gap",
+        lambda options, record: f"{options.metric} of the simulated streams against {record}",
     ),
     "balance": Kind(
-        BalanceTarget, prepare_balance, score_balance, lambda metric: True, lambda metric: True
+        BalanceTarget,
+        prepare_balance,
+        score_balance,
+        lambda metric: True,
+        lambda metric: True,
+        _balance_says,
     ),
 }
 KINDS = with_plugins("calibration.evaluator", KINDS)

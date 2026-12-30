@@ -129,3 +129,8 @@ def small_tables() -> dict:
         "site": {"crs": "EPSG:2154", "synthetic": site},
         "model": {"thickness": 10.0, "K": 1e-5, "drain": True},
     }
+
+
+@pytest.mark.parametrize("key", ["calibration.targets.any", "model.lakes.pond"])
+def test_explain_describes_one_entry_of_a_table_by_name(key):
+    assert explain(key)["description"]

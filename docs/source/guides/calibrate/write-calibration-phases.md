@@ -99,7 +99,7 @@ runoff, with the mean discharge of a gauge. Both are taken on the delineated cat
 runoff counts also when streams or lakes route it. Only the calendar years the gauge covers on 90 %
 of their days count, and a steady first period is left out. The target reads the model and needs no
 solve, so a first phase on it can fit a parameter of {toml}`model.soil` before the phases that
-solve the flow.
+solve the flow. {doc}`calibrate-the-soil-capacity` gives a whole file and how to read its answer.
 
 ## Run and check
 
@@ -109,7 +109,8 @@ hmp check project.toml --overlay refine.toml --inputs
 hmp run project.toml --overlay refine.toml
 ```
 
-With {toml}`run.mode` = `"calibration"`, `hmp check` shows what each phase moves, compares and runs.
+With {toml}`run.mode` = `"calibration"`, `hmp check` shows what each phase moves, compares and runs,
+with the source of each record and of the recharge.
 `--inputs` also reads the data and builds the mesh, and solves nothing.
 {toml}`calibration.last_phase` ends after one phase, and the phases before it are read back from
 the session. The report of a phase in `sessions/<name>/report.md` gives the

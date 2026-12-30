@@ -377,7 +377,8 @@ def check(
     -------
     dict[str, Any]
         Keys `project`, `run`, `mode` and `valid`. `phases` says what each phase of a calibration
-        looks for, `cases` names the runs of `[sites]`, and `inputs` adds `faces` and `periods`,
+        looks for, `targets` what each target compares and `recharge` where the recharge comes
+        from, `cases` names the runs of `[sites]`, and `inputs` adds `faces` and `periods`,
         to each case when there are several. `not_played` names a section the mode leaves out.
     """
     from hydromodpy.pipeline.site import check_dem_file, refuse_no_dem
@@ -404,10 +405,14 @@ def check(
             return said | {"valid": True}
     if mode == "calibration":
         from hydromodpy.campaign.calibrate import site_projects
-        from hydromodpy.pipeline.calibrate import plan
+        from hydromodpy.pipeline.calibrate import asked_of, plan
+        from hydromodpy.pipeline.compared import compared
 
         cases = None if sites is None else site_projects(loaded, call)
         said["phases"] = plan(loaded, call, sites=cases, prepare=inputs)
+        options, steps = asked_of(loaded, None, {})
+        each = [loaded] if cases is None else [case.project for case in cases.values()]
+        said |= compared(options.targets, steps, each)
     elif sites is not None:
         from hydromodpy.campaign.case import project_of_job
         from hydromodpy.campaign.run import campaign_of
