@@ -2005,6 +2005,7 @@ key	model.soil.snow.melt_start
 key	model.soil.spinup	
 key	model.soil.transit_time	
 key	model.streams	
+key	model.streams.<name>.bank_drain	
 key	model.streams.<name>.bed_K	
 key	model.streams.<name>.bed_clearance	
 key	model.streams.<name>.bed_incision	
@@ -2167,6 +2168,7 @@ key	model.streams.<name>.tolerances
 key	model.streams.<name>.tolerances.longest_gap	
 key	model.streams.<name>.tolerances.shortest_piece	
 key	model.streams.<name>.tolerances.split_sum	
+key	model.streams.<name>.widest_drain_ratio	
 key	model.streams.<name>.width	
 key	model.streams.<name>.width.by_order	
 key	model.streams.<name>.width.coef	

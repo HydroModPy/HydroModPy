@@ -82,6 +82,16 @@ HydroModPy fills it as follows.
   the stream through the bed, not out of the model through a drain. The drain rows
   of the cells around stay, and {toml}`model.streams.<name>.route_drainage`, on by default, sends their
   outflow to the stream (below).
+- The bed is then the only exit of the cell. The drain had the conductance $K A / b$ over the whole
+  cell, the bed has $K_b L w / b_b$ over the channel, often a hundred times less. With a low
+  {toml}`bed_K|model.streams.<name>.bed_K` the water table stands above the ground of the valley
+  floor. {toml}`bank_drain|model.streams.<name>.bank_drain` keeps the drain of these cells, and its
+  water goes to the reach of the cell with `route_drainage`. `hmp check` warns when the drain is more
+  than 5 times the bed.
+- In a cell much wider than the channel, most of the water leaves by the valley floor. A high
+  `bed_K` in place of `bank_drain` also lowers the water table, but sends all the water through the
+  bed. Measured beds are mostly between 1e-7 and 1e-3 m/s (Calver, 2001,
+  [doi:10.1111/j.1745-6584.2001.tb02343.x](https://doi.org/10.1111/j.1745-6584.2001.tb02343.x)).
 
 (streams-storage)=
 ## The water a channel holds

@@ -270,8 +270,22 @@ class ReachNetworkOptions(Options):
         description="Let the stream and the aquifer exchange water. false only carries the water "
         "downstream.",
     )
+    widest_drain_ratio: float = dev(
+        5.0,
+        gt=0.0,
+        unit="-",
+        description="A warning says when the drain a reach replaces lets out this many times more "
+        "water than the bed. The ratio is an estimate from the file. The height of the water "
+        "table above the ground also follows the recharge the bed has to let out.",
+    )
     route_drainage: bool = user(
         True, description="Send the water the drains take at the ground into the network."
+    )
+    bank_drain: bool = user(
+        False,
+        description="Keep the drain of the ground in the cells the stream crosses, for the valley "
+        "floor beside the channel. false leaves the bed as the only exit of these cells, and the "
+        "water table may then stand above the ground when bed_K is low.",
     )
     storage: bool = user(
         False,

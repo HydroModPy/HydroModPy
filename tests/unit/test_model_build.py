@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import warnings
 from pathlib import Path
 
 import geopandas
@@ -14,7 +15,8 @@ from shapely.geometry import box
 from hydromodpy.data.source import Loaded, Record
 from hydromodpy.errors import ConfigError, DataError, SolverError
 from hydromodpy.grid import Grid
-from hydromodpy.model import ModelOptions, build
+from hydromodpy.mesh.options import MeshOptions
+from hydromodpy.model import RULES, ModelOptions, build
 from hydromodpy.model.boundaries import Drain, FixedHead
 from hydromodpy.model.column import Column, layered_column
 from hydromodpy.model.initial import HeadRule
@@ -130,6 +132,81 @@ def test_build_assembles_consistent_frozen_model():
     assert isinstance(model.initial, HeadRule) and model.initial.kind == "top"
     assert any(isinstance(b, FixedHead) and b.name == "west" for b in model.boundaries)
     assert any(isinstance(b, Drain) for b in model.boundaries)
+
+
+@pytest.mark.parametrize(("bank_drain", "drained"), [(False, [0, 1]), (True, [0, 1, 2])])
+def test_bank_drain_keeps_the_drain_beside_the_stream(bank_drain, drained):
+    """The cell of a reach loses its drain by default, and `bank_drain` keeps it, routed there."""
+    site = Site(
+        dem=np.array([[12.0, 11.0, 10.0]]),
+        xmin=0.0,
+        ymax=10.0,
+        dx=10.0,
+        dy=10.0,
+        crs="EPSG:2154",
+        nodata=-9999.0,
+        outline=None,
+    )
+    reach = {"cell": [0, 2], "length": "10 m", "width": "2 m", "slope": 0.01, "top": 10.0}
+    options = ModelOptions(
+        thickness=20.0,
+        layers={"n": 2},
+        K="1e-4 m/s",
+        drain=True,
+        recharge={"value": 1.0, "unit": "mm/day"},
+        streams={"brook": {"reaches": [reach], "bank_drain": bank_drain}},
+    )
+    model = build(options, _three_period_time(), _row_grid(), site, layered_column)
+
+    (drain,) = [b for b in model.boundaries if isinstance(b, Drain)]
+    assert drain.cells.tolist() == drained
+    fed = [t for t in model.transfers if t.from_kind == "drain"]
+    assert {(t.to_kind, t.to_id) for t in fed} <= {("reach", 0)}
+    assert (2 in [t.from_id for t in fed]) == bank_drain
+
+
+def _tight_bed(K="1e-5 m/s", mesh=None, drain=True, **stream) -> None:
+    """Play the rule on a stream 2 m wide with a bed of 1e-6 m/s over 0.5 m."""
+    network = {"width": "2 m", "bed_K": 1e-6, "bed_thickness": 0.5} | stream
+    model = ModelOptions(K=K, drain=drain, streams={"brook": network})
+    mesh = MeshOptions(**(mesh or {"cell_size": 100.0}))
+    RULES["warn_a_bed_that_holds_the_water_table_up"][1](mesh, model)
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        # Drain 1e-5 * 100^2 / 1 = 0.1 m2/s, bed 1e-6 * 2 * 100 / 0.5 = 4e-4 m2/s.
+        ({}, "250 times less"),
+        ({"K": "0.864 m/day"}, "250 times less"),
+        ({"K": {"zones": "geology", "values": {"a": 1e-7, "b": 1e-5}}}, "250 times less"),
+        ({"mesh": {"engine": "voronoi", "cell_size": 100.0, "rivers": 50.0}}, "125 times less"),
+        ({"width": {"by_order": {1: 1.0, 2: 4.0}}}, "125 times less"),
+        ({"bed_K": 0.0}, "no water"),
+    ],
+    ids=["value", "unit", "zones", "river_cells", "widest_order", "sealed_bed"],
+)
+def test_a_bed_far_tighter_than_the_drain_warns(given, said):
+    with pytest.warns(UserWarning, match=said):
+        _tight_bed(**given)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"bank_drain": True},
+        {"bed_K": 1e-4},
+        {"mesh": {"engine": "regular"}},
+        {"connected_to_aquifer": False},
+        {"drain": "1e-3 m2/s"},
+        {"K": {"map": "k_map"}},
+    ],
+    ids=["bank_drain", "open_bed", "size_unknown", "no_exchange", "own_conductance", "map"],
+)
+def test_no_warning_when_the_bed_is_open_or_the_ratio_unknown(given):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _tight_bed(**given)
 
 
 def test_build_refuses_a_transient_flow_without_specific_yield():

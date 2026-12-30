@@ -21,11 +21,13 @@ from pathlib import Path
 import numpy as np
 
 from hydromodpy.errors import ConfigError, SolverError
+from hydromodpy.events import warn
 from hydromodpy.grid import Grid, cell_polygons
 from hydromodpy.mesh.inputs import LUMPED
 from hydromodpy.model.column import Column, top_active_layer
 from hydromodpy.model.dated import period_values
 from hydromodpy.model.descent import Descent
+from hydromodpy.model.properties import si_value
 from hydromodpy.model.streams_options import ReachNetworkOptions, ReachTolerances, ReachWidth
 from hydromodpy.model.streams_rectify import rectify_reaches
 from hydromodpy.terrain.site import missing_streams_refusal
@@ -1288,7 +1290,7 @@ def diversion_records(
 
 
 def drain_cells_of(network: ReachNetwork) -> np.ndarray:
-    """The cells hosting a connected reach; their drain rows are dropped.
+    """The cells hosting a connected reach; their drain rows go, unless `bank_drain` keeps them.
 
     Parameters
     ----------
@@ -1494,6 +1496,47 @@ def refuse_unknown_lake_names(model) -> str | None:
     return None
 
 
+def warn_a_bed_that_holds_the_water_table_up(mesh, model) -> None:
+    """Warn (never refuse) when a streambed lets out far less water than the drain it replaces.
+
+    The cell of a reach has no drain without `bank_drain`, so the bed is its only exit. For a cell of
+    side d the drain is K d^2 / b, the bed bed_K w d / bed_thickness. The ratio is known here for a
+    written cell size, a K written as a value or by zone (the largest is read) and a traced network.
+
+    Parameters
+    ----------
+    mesh : MeshOptions
+        The `[mesh]` table.
+    model : ModelOptions
+        The `[model]` table.
+    """
+    side = (mesh.rivers.cell_size if mesh.rivers else None) or mesh.cell_size
+    K = model.K
+    if model.drain is None or model.drain.conductance is not None or side is None or K is None:
+        return
+    written = [K.value] if K.value is not None else list((K.values or {}).values())
+    if not written:
+        return
+    largest = K.factor * max(si_value("K", one, K.unit) for one in written)
+    drain = largest * side**2 / model.drain.bed_thickness
+    for name, net in model.streams.items():
+        if net.bank_drain or net.reaches is not None or not net.connected_to_aquifer:
+            continue
+        width = net.width.value or net.width.coef or max(net.width.by_order.values())
+        bed = net.bed_K * width * side / net.bed_thickness
+        if drain <= net.widest_drain_ratio * bed:
+            continue
+        times = (
+            f"about {drain / bed:.0f} times less water than" if bed > 0.0 else "no water, unlike"
+        )
+        warn(
+            f"[model.streams.{name}] the bed lets out {times} the drain it replaces in the cells "
+            f"of about {side:.0f} m the stream crosses, so the water table can stand metres above the "
+            "ground there. Write bank_drain = true to keep the drain beside the channel, or raise "
+            "bed_K."
+        )
+
+
 TRAITS = {"sfr": ("model.streams", bool)}
 """The `sfr` trait: on when `[model.streams]` declares at least one network."""
 
@@ -1503,4 +1546,8 @@ RULES = {
         refuse_a_river_mesh_without_a_threshold,
     ),
     "refuse_unknown_lake_names": (("model",), refuse_unknown_lake_names),
+    "warn_a_bed_that_holds_the_water_table_up": (
+        ("mesh", "model"),
+        warn_a_bed_that_holds_the_water_table_up,
+    ),
 }
