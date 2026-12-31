@@ -33,6 +33,7 @@ from hydromodpy.terrain.dem import read_raster
 from hydromodpy.units import Length
 
 from . import cache, france, http
+from .archives import unpack_flat
 from .lock import key_of, locked_of, reject_frozen
 from .rasters import RasterLoaded, read_user_raster
 from .source import (
@@ -441,20 +442,15 @@ def cover_polygons(archive: Path, bbox, covers=None):
         When the archive holds no cover layer.
     """
     import geopandas as gpd
-    import py7zr
 
-    with py7zr.SevenZipFile(archive) as packed:
-        targets = [n for n in packed.getnames() if n.endswith("/OCCUPATION_SOL.gpkg")]
-        if not targets:
+    with tempfile.TemporaryDirectory(dir=archive.parent) as scratch:
+        layers = unpack_flat(archive, Path(scratch), "/OCCUPATION_SOL.gpkg")
+        if not layers:
             raise DataError(f"{archive.name} holds no OCCUPATION_SOL layer", code="E204")
-        with tempfile.TemporaryDirectory(dir=archive.parent) as scratch:
-            packed.extract(path=scratch, targets=targets)
-            where = None
-            if covers is not None:
-                where = f"code_cs IN ({', '.join(chr(39) + c + chr(39) for c in covers)})"
-            frame = gpd.read_file(
-                Path(scratch) / targets[0], bbox=bbox, where=where, columns=["code_cs"]
-            )
+        where = None
+        if covers is not None:
+            where = f"code_cs IN ({', '.join(chr(39) + c + chr(39) for c in covers)})"
+        frame = gpd.read_file(layers[0], bbox=bbox, where=where, columns=["code_cs"])
     return frame.to_crs("EPSG:2154") if frame.crs is not None else frame.set_crs("EPSG:2154")
 
 

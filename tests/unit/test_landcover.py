@@ -99,7 +99,7 @@ def make_archive(tmp_path: Path) -> Path:
     covers.to_file(folder / "OCCUPATION_SOL.gpkg", driver="GPKG")
     archive = tmp_path / "ocs.7z"
     with py7zr.SevenZipFile(archive, "w") as packed:
-        packed.write(str(folder / "OCCUPATION_SOL.gpkg"), "pkg/OCCUPATION_SOL.gpkg")
+        packed.write(folder / "OCCUPATION_SOL.gpkg", f"{'x' * 300}/OCCUPATION_SOL.gpkg")
     return archive
 
 

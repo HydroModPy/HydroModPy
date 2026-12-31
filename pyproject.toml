@@ -65,7 +65,7 @@ dependencies = [
     "pandas>=2.3.3,<3",
     # 13.0.0 is the first version with the 2026 security fixes.
     "Pillow>=13.0.0,<14",
-    "py7zr>=1.0,<2",  # the 7z archives of data/dem.py and data/landcover.py
+    "py7zr>=1.0,<2",  # the 7z archives of data/archives.py
     "pyarrow>=23.0.1,<27",
     "pydantic>=2.13.3,<3",
     "pyproj>=3.7.2,<4",

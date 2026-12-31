@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -35,6 +34,7 @@ from hydromodpy.terrain.dem import Raster, read_dem
 from hydromodpy.units import Length
 
 from . import cache, france, http
+from .archives import unpack_flat
 from .lock import key_of, locked_of, reject_frozen
 from .rasters import cached_row, declared_crs, first_file
 from .source import (
@@ -702,11 +702,6 @@ def _extract(archive: Path, extracted: Path, force: bool) -> list[Path]:
     -------
     list[Path]
         Paths of the ASC files.
-
-    Raises
-    ------
-    DataError
-        When no 7z extractor is available.
     """
     from filelock import FileLock
 
@@ -714,41 +709,11 @@ def _extract(archive: Path, extracted: Path, force: bool) -> list[Path]:
         extracted / f"{archive.parent.name}_{hashlib.sha1(archive.stem.encode()).hexdigest()[:8]}"
     )
     with FileLock(f"{dest}.lock"):
-        if force and dest.exists():
-            shutil.rmtree(dest)
-        if not (dest / ".extracted").exists():
-            with tempfile.TemporaryDirectory(prefix=f"ign_dem_{dest.name}_", dir=extracted) as t:
-                out = Path(t)
-                out.mkdir(parents=True, exist_ok=True)
-                try:
-                    subprocess.run(
-                        ["7z", "x", str(archive), f"-o{out}", "-y"], check=True, capture_output=True
-                    )
-                except (FileNotFoundError, subprocess.CalledProcessError):
-                    try:
-                        import py7zr  # no system 7z
-                    except ImportError as error:
-                        raise DataError(
-                            f"no 7z extractor on this machine to read {archive.name}. "
-                            "Install p7zip (the 7z command) or py7zr",
-                            code="E202",
-                        ) from error
-                    with py7zr.SevenZipFile(str(archive), mode="r") as z:
-                        z.extractall(path=str(out))
-                asc = sorted(out.rglob("*.asc"))
-                if dest.exists():
-                    shutil.rmtree(dest)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                if asc:
-                    # the folder that holds every tile
-                    tiles = next(p for p in asc[0].parents if all(q.is_relative_to(p) for q in asc))
-                    shutil.move(tiles, dest)
-                elif (out / archive.stem).exists():
-                    shutil.move(out / archive.stem, dest)
-                else:
-                    dest.mkdir(parents=True, exist_ok=True)
-                    for child in out.iterdir():
-                        shutil.move(child, dest / child.name)
+        if force or not (dest / ".extracted").exists():
+            if dest.exists():
+                shutil.rmtree(dest)
+            dest.mkdir(parents=True)
+            unpack_flat(archive, dest, ".asc")
             (dest / ".extracted").touch()
         return sorted(dest.rglob("*.asc"))
 

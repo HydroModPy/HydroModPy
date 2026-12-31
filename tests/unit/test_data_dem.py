@@ -315,25 +315,39 @@ def test_mask_by_strips_counts_the_valid_pixels_outside_the_outline(tmp_path):
     assert foreign_n == 8  # the right half is outside the outline
 
 
-# -- the 7z extractor and the frozen refusals ----------------------------------------------------------
+# -- the extraction of an archive and the frozen refusals ---------------------------------------------
 
 
-def test_a_missing_7z_extractor_is_refused(scratch, monkeypatch):
-    import subprocess
-    import sys
+def test_the_tiles_of_an_archive_are_extracted_without_its_folders(scratch):
+    import py7zr
 
-    def no_7z(*args, **kwargs):
-        raise FileNotFoundError("7z")
+    archive = scratch / "D035" / "a.7z"
+    archive.parent.mkdir()
+    deep = "x" * 300  # no system makes this folder, as Windows refuses the ones of the IGN
+    with py7zr.SevenZipFile(archive, "w") as packed:
+        packed.writestr("one", f"{deep}/data/one.asc")
+        packed.writestr("two", f"{deep}/data/two.asc")
+        packed.writestr("sum", f"{deep}/data/tiles.md5")
+    first = dem._extract(archive, scratch / "out", False)
+    assert [(p.name, p.read_text()) for p in first] == [("one.asc", "one"), ("two.asc", "two")]
+    assert {p.parent.parent for p in first} == {scratch / "out"}
 
-    monkeypatch.setattr(subprocess, "run", no_7z)
-    monkeypatch.setitem(sys.modules, "py7zr", None)  # `import py7zr` then raises ImportError
-    archive = scratch / "a.7z"
-    archive.write_bytes(b"x")
-    extracted = scratch / "out"
-    extracted.mkdir()
-    with pytest.raises(DataError, match="no 7z extractor") as error:
-        dem._extract(archive, extracted, False)
-    assert error.value.code == "E202"
+    first[0].write_text("kept")
+    assert dem._extract(archive, scratch / "out", False)[0].read_text() == "kept"
+    assert dem._extract(archive, scratch / "out", True)[0].read_text() == "one"
+
+
+def test_two_members_of_the_same_name_are_never_written_over_each_other(scratch):
+    import py7zr
+
+    from hydromodpy.data.archives import unpack_flat
+
+    with py7zr.SevenZipFile(scratch / "a.7z", "w") as packed:
+        packed.writestr("one", "a/tile.asc")
+        packed.writestr("two", "b/tile.asc")
+    (scratch / "out").mkdir()
+    with pytest.raises(FileExistsError):
+        unpack_flat(scratch / "a.7z", scratch / "out", ".asc")
 
 
 def test_a_stale_pinned_processed_raster_is_refused_in_frozen_mode(scratch):
