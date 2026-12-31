@@ -156,6 +156,60 @@ outlets = [{ type = "weir", crest = 86.0, width = 20.0 }]
 lak_implicit = true
 ```
 
+(lakes-gate)=
+## A gate the operator moves
+
+A weir and a channel follow the stage by a fixed law. A dam also has gates, and an operator who
+opens them to hold a level. A release written as a record (`type = "specified"`) does not read the
+stage of the run: when the computed inflow is off, the lake drifts away from the record with no way
+back. An outlet of `type = "gate"` reads the stage computed at the end of the step before.
+
+Fully open, the gate lets out {toml}`law|model.lakes.<name>.outlets.law`,
+$Q = C (s_L - z_0)^n$, or the pairs of {toml}`curve|model.lakes.<name>.outlets.curve`. An
+{toml}`opening|model.lakes.<name>.outlets.opening` takes a share of it. With a
+{toml}`target|model.lakes.<name>.outlets.target`, the gate opens as much as it takes to bring the
+volume back to the volume at the target stage:
+
+$$
+Q = \min\left(\max\left(\frac{V_L - V_\mathrm{target}}{\max(\tau, \Delta t)} + Q_\mathrm{in},\;
+Q_\mathrm{min}\right),\; Q_\mathrm{full}(s_L)\right)
+$$
+
+where $\tau$ is the {toml}`response|model.lakes.<name>.outlets.response`, $Q_\mathrm{in}$ the water
+the lake receives, net of everything but its gates, and $Q_\mathrm{min}$ the
+{toml}`minimum|model.lakes.<name>.outlets.minimum`, the reserved flow. The gate opens before the
+inflow of its day is known, so $Q_\mathrm{in}$ is a running mean of the days before, over the time
+$\tau$, or over the longest one when several gates of a lake hold a target. These gates make up for
+what the others let out. A run cut in windows (`[run] chunk`) would lose this mean and is refused. With the last day alone, a wet day would be let out on the dry day after it and the lake
+would swing. The target and the minimum are series: one value, one per month or per season, or a
+record.
+
+```toml
+[[model.lakes.reservoir.outlets]]
+type = "gate"
+law = { coefficient = 0.70, origin = "71.80 m", exponent = 0.5 }
+target = { by_season = { winter = 84.6, spring = 85.1, summer = 85.3, autumn = 84.6 } }
+response = "5 days"
+minimum = "0.09 m3/s"
+```
+
+The run keeps `gate_outflow` beside `outlet_outflow`, the sum of all the outlets. Their difference
+is the free spill, with what goes back over a drowned weir when the lake has a forebay. In a steady
+period the stage is not known before the solve, so the lake must be held
+(`steady_stage_hold = true`). A gate needs the `api` runner, because the mf6 program cannot change a
+discharge from the stage it computes.
+
+(lakes-drowned)=
+## A forebay under the level of the reservoir
+
+The weir of MODFLOW 6 does not read the stage of the lake it spills into. A forebay whose sill
+stands under the full pool of the reservoir would then stay lower than the reservoir. With
+{toml}`drowned|model.lakes.<name>.outlets.drowned`, the weir works both ways. Before each step the
+run looks for the level the two lakes would share, from their tables. The crest of the step is the
+higher of the sill and of this level, and the reservoir spills back into the forebay when it is the
+higher one, never past this level. When both are above the sill they move as one. The way back is
+set at each step, so a drowned weir needs the `api` runner too.
+
 (lakes-mask)=
 ## The mask on the other packages
 

@@ -215,6 +215,7 @@ solvers/modflow6/lakes.py	MAX_LAKE_TAG_LEN	code	MODFLOW 6 takes 40 characters fo
 solvers/modflow6/libmf6_process.py	DIVERGED	code	The exit code by which the process of MODFLOW 6 says that a step did not converge.
 solvers/modflow6/libmf6_process.py	SAME_TIME	rounding	The sum of many short steps rounds the time of the end of the run.
 solvers/modflow6/libmf6_process.py	UNTRIED	code	The exit code by which the process of MODFLOW 6 says that the library has another version.
+solvers/modflow6/libmf6_process.py	WEIR_COEFFICIENT	law	Coefficient of the sharp-crested weir that MODFLOW 6 writes in its lake package, so that the two ways over a drowned sill follow one law.
 solvers/modflow6/options.py	NEWTON_DAMPING	default	The values of `backtracking_number`, `relaxation_theta` and `relaxation_kappa` with Newton and the preset complex, each replaced by its key.
 solvers/modflow6/packages.py	90.0	unit	A right angle is 90 degrees, the angle between a row and a column of the grid.
 solvers/modflow6/packages.py	FLOAT_DECIMALS	rounding	The input files hold every digit of a number, so no vertex and no head is rounded.

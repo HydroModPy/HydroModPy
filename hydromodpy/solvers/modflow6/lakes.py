@@ -28,7 +28,7 @@ import numpy as np
 from hydromodpy.grid import geometry
 from hydromodpy.model import Model
 from hydromodpy.model.initial import PriorState, SolvedState
-from hydromodpy.model.lakes import release_key
+from hydromodpy.model.lakes import gate_key, release_key
 from hydromodpy.solvers.modflow6.time_series import (
     MAX_TS6_NAME_LEN,
     Ts6Series,
@@ -47,6 +47,9 @@ MAX_LAKE_TAG_LEN = 24
 
 LAKE_FORCINGS = ("rainfall", "evaporation", "runoff", "inflow", "withdrawal")
 """The LAK period keywords: surface rates first (m/s), then volumetric (m3/s)."""
+
+SET_AT_EACH_STEP = ("GATE", "BACKFLOW")
+"""The outlets whose discharge `libmf6_process.steps` writes, a SPECIFIED one for MODFLOW 6."""
 
 LAKE_SCALAR_OBSTYPES = (
     ("stage", "stage"),
@@ -278,7 +281,7 @@ def _lak_outlet_rows(outlets: Sequence) -> list[list]:
             int(o.index),
             int(o.lake),
             int(o.receiver),
-            str(o.kind).strip().upper(),
+            "SPECIFIED" if o.kind in SET_AT_EACH_STEP else str(o.kind).strip().upper(),
             float(o.invert),
             float(o.width),
             float(o.rough),
@@ -401,6 +404,8 @@ def _lak_period_rows(
             name = f"lak{index}_{keyword}"
             _series_rows(rows, ts_series, time, index, keyword, name, values, **how)
     for outlet in outlets:
+        if outlet.kind in SET_AT_EACH_STEP:  # a TS6 series would overwrite it
+            rows.setdefault(0, []).append([int(outlet.index), "rate", 0.0])
         if outlet.kind != "SPECIFIED":
             continue
         number = int(outlet.index)
@@ -493,6 +498,87 @@ def lake_bands(model: Model) -> list[dict]:
     return bands
 
 
+def lake_rules(model: Model) -> dict:
+    """What `libmf6_process.steps` sets in the lakes at each step, from the stage before it.
+
+    Parameters
+    ----------
+    model : Model
+        Model of the run.
+
+    Returns
+    -------
+    dict
+        Empty when nothing follows the stage. Else `bands`, from `lake_bands`; `gates`, the law,
+        the outlet and the series per period of each gate, its target as a volume in m3; `sills`,
+        the outlet, the crest, the width and the two lakes of each way over a drowned weir; `tables`,
+        the stages and volumes of the lakes these read; `steady`, one flag per period.
+    """
+
+    def table_of(index: int) -> list[list[float]]:
+        """Return the stages and the volumes of the table of a lake.
+
+        Parameters
+        ----------
+        index : int
+            Number of the lake, from 0.
+
+        Returns
+        -------
+        list[list[float]]
+            Stages in m, then volumes in m3.
+        """
+        lake = model.lakes[index]
+        return [lake.table_stage.tolist(), lake.table_volume.tolist()]
+
+    gates, sills = [], []
+    tables: dict[str, list[list[float]]] = {}
+    for index, lake in enumerate(model.lakes):
+        for outlet in lake.outlets:
+            number = int(outlet.index)
+            if outlet.drowned_by is not None:
+                other = int(outlet.drowned_by)
+                tables |= {str(index): table_of(index), str(other): table_of(other)}
+                sills.append(
+                    {
+                        "outlet": number,
+                        "back": outlet.kind == "BACKFLOW",
+                        "lake": index,
+                        "other": other,
+                        "crest": float(outlet.invert),
+                        "width": float(outlet.width),
+                    }
+                )
+            if outlet.gate is None:
+                continue
+            tables[str(index)] = table_of(index)
+            series = {
+                name: lake.forcings.get(gate_key(number, name))
+                for name in ("opening", "target", "minimum")
+            }
+            if series["target"] is not None:
+                series["target"] = np.interp(series["target"], lake.table_stage, lake.table_volume)
+            gate = outlet.gate
+            gates.append(
+                {
+                    "outlet": number,
+                    "lake": index,
+                    "coefficient": gate.coefficient,
+                    "origin": gate.origin,
+                    "exponent": gate.exponent,
+                    "stage": gate.stage.tolist(),
+                    "discharge": gate.discharge.tolist(),
+                    "response": gate.response,
+                    **{k: None if v is None else v.tolist() for k, v in series.items()},
+                }
+            )
+    bands = lake_bands(model)
+    if not (bands or gates or sills):
+        return {}
+    steady = np.asarray(model.time.steady, dtype=bool).tolist()
+    return {"bands": bands, "gates": gates, "sills": sills, "tables": tables, "steady": steady}
+
+
 # %% the stage a run starts from
 
 
@@ -581,6 +667,10 @@ def _lak_obs(lakes: Sequence, outlets: Sequence, *, has_mover: bool):
             name = f"{tag}_{quantity}_{number}"
             obslist.append((name, obstype, (number,)))
             entries.append({"obsname": name, "lake_id": lake_id, "quantity": quantity})
+        if outlet.kind == "GATE":
+            name = f"{tag}_gate_{number}"
+            obslist.append((name, "outlet", (number,)))
+            entries.append({"obsname": name, "lake_id": lake_id, "quantity": "gate"})
         if has_mover:
             name = f"{tag}_to_mvr_{number}"
             obslist.append((name, "to-mvr", (number,)))

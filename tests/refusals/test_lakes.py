@@ -63,6 +63,10 @@ def _wall(**kw) -> dict:
     return {"line": [[0.0, 0.0], [1.0, 1.0]], "depth": 2.0, "leakance": 1e-12, **kw}
 
 
+def _gate(**kw) -> dict:
+    return {"type": "gate", "law": {"coefficient": 2.0, "origin": 10.0}, **kw}
+
+
 MANNING = {"type": "manning", "invert": 12.0, "width": 2.0, "manning": 0.03, "slope": 0.001}
 
 # (section body, message fragment) -- refused at load time by pydantic.
@@ -86,6 +90,20 @@ SECTION_ROWS = [
     ({**BASE, "outlets": [{**MANNING, "slope": None}]}, "slope"),
     ({**BASE, "outlets": [{"type": "specified"}]}, "rate"),
     ({**BASE, "outlets": [{"type": "specified", "rate": "1 m"}]}, "not discharge"),
+    ({**BASE, "outlets": [_weir(drowned=True)]}, "drowned needs to"),
+    ({**BASE, "outlets": [_gate(law=None)]}, "needs law or curve"),
+    ({**BASE, "outlets": [_gate(curve=[[10.0, 0.0], [11.0, 1.0]])]}, "law and curve say the same"),
+    ({**BASE, "outlets": [_gate(minimum=0.1)]}, "minimum needs target"),
+    ({**BASE, "outlets": [_gate(response=3)]}, "response needs target"),
+    ({**BASE, "outlets": [_gate(target="1 m3/s")]}, "not length"),
+    (
+        {**BASE, "outlets": [_gate(law=None, curve=[[11.0, 0.0], [10.0, 1.0]])]},
+        "write the pairs by rising stage",
+    ),
+    (
+        {**BASE, "outlets": [_gate(law=None, curve=[[10.0, 1.0], [11.0, 0.5]])]},
+        "a discharge that does not go down",
+    ),
     ({**BASE, "outlets": [_weir(to="b", mover={"lake": "c"})]}, "to and mover say the same"),
     ({**BASE, "outlets": [_weir(mover={})]}, "needs lake or reach or downstream_reach"),
     ({**BASE, "outlets": [_weir(mover={"lake": "b", "reach": 2})]}, "lake and reach say"),

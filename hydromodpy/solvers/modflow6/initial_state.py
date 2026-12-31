@@ -33,7 +33,7 @@ from hydromodpy.platform import bin_dir, binary_name
 from hydromodpy.solvers import Sim, execute, time_limit
 from hydromodpy.solvers.modflow6 import results as out
 from hydromodpy.solvers.modflow6 import run_modflow
-from hydromodpy.solvers.modflow6.lakes import apply_lake_stages, lake_bands
+from hydromodpy.solvers.modflow6.lakes import apply_lake_stages, lake_rules
 from hydromodpy.solvers.modflow6.options import Options
 from hydromodpy.solvers.modflow6.packages import assemble, write
 from hydromodpy.solvers.modflow6.streams import put_reach_stages, stores_water
@@ -208,7 +208,7 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
     )
     sim = assemble(model, options, call, folder, folder.name, heads_only=True)
     write(sim)
-    if bands := lake_bands(model):
+    if rules := lake_rules(model):
         for _ in run_modflow.library_steps(
             folder,
             sim.native["sim_name"],
@@ -216,7 +216,7 @@ def solve_start(model: Model, options: Options, call: Call, folder: Path) -> Sim
             call,
             time_limit(options, call),
             keep=frozenset(),
-            bands=bands,
+            rules=rules,
         ):
             pass
     else:

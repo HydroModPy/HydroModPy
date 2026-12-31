@@ -72,6 +72,7 @@ LAK_SERIES_NAMES = {
     "surface_area": "lake_area",
     "ext_outflow": "external_outflow",
     "outlet": "outlet_outflow",
+    "gate": "gate_outflow",
     "to_mvr": "to_mover",
     "from_mvr": "from_mover",
 }
@@ -95,7 +96,7 @@ REACH_COLUMNS = {
     "ustrf": "upstream_fraction",
 }
 
-LEAVES_THE_LAKE = {"ext_outflow", "outlet", "to_mvr"}
+LEAVES_THE_LAKE = {"ext_outflow", "outlet", "gate", "to_mvr"}
 LEAVES_THE_REACH = {"downstream_flow", "ext_outflow", "to_mvr", "gw_exchange"}
 """Observations that MODFLOW 6 signs the other way round from the series we keep."""
 

@@ -54,7 +54,7 @@ OUTPUTS = shutil.ignore_patterns(
     "*.lak.stage",
     "*.stdout",
     "*.stderr",
-    "lake_bands.json",
+    "lake_rules.json",
     APPLIED_FORCING,
     MEANS_FOLDER,
 )

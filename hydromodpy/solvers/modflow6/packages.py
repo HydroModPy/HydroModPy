@@ -71,7 +71,7 @@ from hydromodpy.solvers import (
     Sim,
 )
 from hydromodpy.solvers.modflow6 import results as out
-from hydromodpy.solvers.modflow6.lakes import lake_bands, write_lakes
+from hydromodpy.solvers.modflow6.lakes import lake_rules, write_lakes
 from hydromodpy.solvers.modflow6.options import (
     NEWTON_DAMPING,
     FullGradient,
@@ -1252,12 +1252,20 @@ def assemble(
             code="E407",
         )
     sim_name = safe_name(name)
-    if options.runner == "subprocess" and lake_bands(model):
+    if options.runner == "subprocess" and lake_rules(model):
         raise SolverError(
-            "exposed_band_runoff sets the lake runoff at each step, which the mf6 program cannot "
-            'do; use runner = "api" or set exposed_band_runoff = false',
+            "exposed_band_runoff, a gate or a drowned weir follows the stage of the lake at each "
+            'step, which the mf6 program cannot do; use runner = "api" or leave them out',
             code="E407",
         )
+    if model.lakes and model.time is not None and np.any(model.time.steady):
+        for lake in model.lakes:
+            if not lake.steady_hold and any(o.gate is not None for o in lake.outlets):
+                raise SolverError(
+                    f"model.lakes.{lake.id}: a gate cannot be solved in a steady period, where the "
+                    "stage is not known before; set steady_stage_hold = true",
+                    code="E405",
+                )
     if options.lak_implicit and model.lakes:
         refuse_implicit_lakes(model, options)
     folder.mkdir(parents=True, exist_ok=True)

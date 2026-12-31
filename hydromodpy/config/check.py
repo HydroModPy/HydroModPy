@@ -13,7 +13,7 @@ from hydromodpy.solvers import RULES as SOLVER_RULES
 from hydromodpy.solvers import module_of
 
 
-def refuse_windows(run, transport, initial, solver) -> str | None:
+def refuse_windows(run, transport, initial, solver, lakes) -> str | None:
     """A run cut in windows (`[run] chunk`) is transient, has dates, no transport, and a solver that can start from the state of another run.
 
     Parameters
@@ -26,6 +26,8 @@ def refuse_windows(run, transport, initial, solver) -> str | None:
         The [model.initial] section.
     solver : Options
         The [solver] section.
+    lakes : Mapping
+        Lake options by name, from the [model.lakes.<name>] tables.
 
     Returns
     -------
@@ -43,6 +45,12 @@ def refuse_windows(run, transport, initial, solver) -> str | None:
         return f'{name}: the first head comes from the whole run, use first_period = "steady"'
     if "prior_state" not in module_of(solver.name).SUPPORTS:
         return f"{name}: {solver.name} cannot start from the state of another run"
+    for lake_id, lake in lakes.items():
+        if any(getattr(outlet, "target", None) is not None for outlet in lake.outlets):
+            return (
+                f"{name}: the gate of model.lakes.{lake_id} counts on the inflow of the days before, "
+                "which a new window does not know, leave chunk out"
+            )
     return None
 
 
@@ -159,7 +167,7 @@ def refuse_one_field_for_two(transport) -> str | None:
 
 
 RULES = {
-    "windows": (("run", "transport", "model.initial", "solver"), refuse_windows),
+    "windows": (("run", "transport", "model.initial", "solver", "model.lakes"), refuse_windows),
     "transports": (("transport",), refuse_one_field_for_two),
 }
 """Rules on [run], beside the ones of the solvers and of the model."""

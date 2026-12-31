@@ -2,7 +2,7 @@
 
 A lake takes its footprint polygon from `[data] lake_geometry`, optional bed carving from
 `[data] lake_bathymetry` reconciled to `[data] lake_abacus`, a bed leakance `bed_leakance`
-[1/s], an initial stage [m], hydraulic outlets (weir, Manning channel, specified release)
+[1/s], an initial stage [m], hydraulic outlets (weir, Manning channel, specified release, gate)
 and `Series` forcings. Cells, carved bed and mask live in `lake_cells.py` and `lake_bed.py`.
 
 Each `Lake` holds one row per aquifer cell connection: VERTICAL through the bed or
@@ -33,7 +33,7 @@ from hydromodpy.options import Numbers, Options, dev, expert, needs, needs_one, 
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.lakes import lake_catchments
 from hydromodpy.time import TimeAxis
-from hydromodpy.units import Length
+from hydromodpy.units import Days, Length, to_si
 
 if TYPE_CHECKING:
     from shapely.geometry import LineString
@@ -53,6 +53,10 @@ FORCING_KINDS = {
 
 MANAGED_FORCINGS = ("inflow", "withdrawal")
 """Managed transfers, zeroed on steady spin-up periods."""
+
+
+GATE_SERIES = {"opening": "fraction", "target": "length", "minimum": "discharge"}
+"""The kind of each series of a gate."""
 
 
 class LakeTolerances(Numbers):
@@ -152,7 +156,13 @@ class _OutletBase(Options):
 
 
 class WeirOutlet(_OutletBase):
-    """Sharp-crest weir: Q = 2/3 Cd width sqrt(2 g) (stage - crest)^(3/2)."""
+    """Sharp-crest weir: Q = 2/3 Cd width sqrt(2 g) (stage - crest)^(3/2), Cd = 0.61.
+
+    MODFLOW 6 fixes Cd, so Q = 1.801 width h^(3/2). For a known law Q = C h^(3/2), write
+    width = C / 1.801.
+    """
+
+    ties = (needs("drowned", "to"),)
 
     type: Literal["weir"] = user("weir", description="An outlet over the crest of a weir.")
     crest: Length = user(
@@ -160,6 +170,11 @@ class WeirOutlet(_OutletBase):
     )
     width: Length = user(
         gt=0.0, examples=["12 m"], description="Width of the crest across the flow."
+    )
+    drowned: bool = user(
+        False,
+        description="Let the lake below drown the crest: the water goes from the higher lake to the "
+        "lower one, both ways, above the crest. For a forebay whose sill the reservoir covers.",
     )
 
 
@@ -202,7 +217,113 @@ class SpecifiedOutlet(_OutletBase):
         return series
 
 
-OutletOptions = Annotated[WeirOutlet | ManningOutlet | SpecifiedOutlet, Field(discriminator="type")]
+class GateLaw(Options):
+    """`law` of a gate: Q = coefficient (stage - origin)^exponent, 0 under the origin."""
+
+    coefficient: float = user(
+        gt=0.0,
+        unit="m3/s per m^exponent",
+        examples=[2.27],
+        description="Discharge of the gate fully open under 1 m of water.",
+    )
+    origin: Length = user(
+        examples=["71.8 m"], description="Altitude the head on the gate is counted from."
+    )
+    exponent: float = user(
+        0.5,
+        gt=0.0,
+        description="Power of the head: 0.5 for a gate under water, 1.5 for a crest or a flap.",
+    )
+
+
+class GateOutlet(_OutletBase):
+    """A gate the operator moves: its discharge follows the stage computed at each step.
+
+    Fully open it lets out `law` or `curve`, times `opening`. With a `target` it opens only as
+    much as it takes to bring the lake back to that stage, between `minimum` and fully open.
+    """
+
+    choices = ({"law": (), "curve": ()},)
+    ties = (
+        needs_one(None, "law", "curve"),
+        needs("minimum", "target"),
+        needs("response", "target"),
+    )
+
+    type: Literal["gate"] = user("gate", description="A gate whose discharge follows the stage.")
+    law: GateLaw | None = user(
+        None,
+        unset="the discharge is read in curve",
+        examples=[{"coefficient": 2.27, "origin": "71.8 m", "exponent": 0.5}],
+        description="Formula of the discharge of the gate fully open.",
+    )
+    curve: list[tuple[float, float]] | None = user(
+        None,
+        min_length=2,
+        unit="m, m3/s",
+        unset="the discharge follows law",
+        examples=[[[59.0, 0.0], [61.0, 54.0], [61.5, 74.0]]],
+        description="Discharge of the gate fully open against the stage, as pairs [stage, "
+        "discharge]. Linear between two pairs, constant past the ends.",
+    )
+    opening: Series | None = user(
+        None,
+        unset="the gate can open fully",
+        examples=[0.5, {"path": "opening.csv"}],
+        description="Share of the full discharge the gate can let out, between 0 and 1.",
+    )
+    target: Series | None = user(
+        None,
+        unit="m",
+        unset="the gate stays at its opening",
+        examples=[
+            "84.6 m",
+            {"by_season": {"winter": 84.6, "spring": 85.1, "summer": 85.3, "autumn": 84.6}},
+        ],
+        description="Stage the operator wants. Above it the gate releases what stands over it.",
+    )
+    response: Days = user(
+        5.0,
+        gt=0.0,
+        unit="days",
+        description="Time the operator takes to bring the lake back to its target.",
+    )
+    minimum: Series | None = user(
+        None,
+        unit="m3/s",
+        unset="the gate closes under the target",
+        examples=["0.09 m3/s"],
+        description="Discharge the gate always lets out, the reserved flow, as far as it can.",
+    )
+
+    @field_validator("curve")
+    @classmethod
+    def _curve_rises(cls, curve):
+        """The stages of curve go up, and its discharges are positive and never go down."""
+        if curve is not None:
+            stage, discharge = np.asarray(curve, dtype=float).T
+            if (
+                np.any(np.diff(stage) <= 0.0)
+                or discharge[0] < 0.0
+                or np.any(np.diff(discharge) < 0.0)
+            ):
+                raise ValueError(
+                    "write the pairs by rising stage, with a discharge that does not go down"
+                )
+        return curve
+
+    @field_validator("opening", "target", "minimum")
+    @classmethod
+    def _of_its_kind(cls, series: Series | None, info) -> Series | None:
+        """opening is a share, target a stage and minimum a discharge."""
+        if series is not None:
+            check_series(series, GATE_SERIES[info.field_name])
+        return series
+
+
+OutletOptions = Annotated[
+    WeirOutlet | ManningOutlet | SpecifiedOutlet | GateOutlet, Field(discriminator="type")
+]
 """One outlet of a lake."""
 
 
@@ -499,6 +620,34 @@ class LakeOptions(Options):
 
 # %% the Lake record
 @dataclass(frozen=True)
+class Gate:
+    """The law of one gate, in SI. Its series are in `Lake.forcings`, under `gate_key`.
+
+    Parameters
+    ----------
+    coefficient : float
+        Discharge fully open under 1 m of water in m3/s, 0 when `stage` and `discharge` give it.
+    origin : float
+        Altitude the head is counted from in m.
+    exponent : float
+        Power of the head.
+    stage : np.ndarray
+        Stages of the curve in m, ascending, empty with a formula.
+    discharge : np.ndarray
+        Discharge fully open at each stage in m3/s, empty with a formula.
+    response : float
+        Time to come back to the target in s.
+    """
+
+    coefficient: float
+    origin: float
+    exponent: float
+    stage: np.ndarray
+    discharge: np.ndarray
+    response: float
+
+
+@dataclass(frozen=True)
 class Outlet:
     """One lake outlet.
 
@@ -507,7 +656,8 @@ class Outlet:
     else a 0-based lake index). A mover outlet carries `mover_receiver` ("lake"/"reach"),
     `mover_id` (0-based, -1 when `downstream_reach` leaves the reach to the stream step),
     `mover_type` and `mover_value`. The discharge of a SPECIFIED outlet is a series of its
-    lake, `Lake.forcings[release_key(index)]`.
+    lake, `Lake.forcings[release_key(index)]`. A `GATE` and a drowned weir follow the stages
+    of the step before, set by the solver at each step.
 
     Parameters
     ----------
@@ -516,7 +666,7 @@ class Outlet:
     lake : int
         Index of the lake, from 0.
     kind : str
-        `WEIR`, `MANNING` or `SPECIFIED`.
+        `WEIR`, `MANNING`, `SPECIFIED`, `GATE`, or `BACKFLOW` for the way back over a drowned weir.
     invert : float
         Crest of a weir or bed of a channel, as an altitude in m, 0 for a specified outlet.
     width : float
@@ -535,6 +685,10 @@ class Outlet:
         Rule of the transfer, such as `FACTOR`.
     mover_value : float, optional
         Amount the rule reads, a share for `FACTOR`, a discharge for the other rules.
+    drowned_by : int | None, optional
+        Index of the lake on the other side of a drowned weir, None for a free fall.
+    gate : Gate | None, optional
+        Law of a `GATE`, None for the other outlets.
     """
 
     index: int
@@ -549,6 +703,8 @@ class Outlet:
     mover_id: int | None = None
     mover_type: str = "FACTOR"
     mover_value: float = 1.0
+    drowned_by: int | None = None
+    gate: Gate | None = None
 
 
 @dataclass(frozen=True)
@@ -1117,7 +1273,7 @@ def _outlet_geometry(outlet: OutletOptions) -> tuple[float, float, float, float]
     slope : float
         Bed slope in m/m.
     """
-    if isinstance(outlet, SpecifiedOutlet):
+    if isinstance(outlet, SpecifiedOutlet | GateOutlet):
         return 0.0, 0.0, 0.0, 0.0
     if isinstance(outlet, ManningOutlet):
         return (
@@ -1180,8 +1336,57 @@ def release_key(outlet_index: int) -> str:
     return f"release.{outlet_index}"
 
 
+def gate_key(outlet_index: int, name: str) -> str:
+    """The name of one series of a gate among the series of its lake.
+
+    Parameters
+    ----------
+    outlet_index : int
+        Global outlet number. Set in `model.lakes.lake_releases` or
+        `solvers.modflow6.lakes.lake_rules`.
+    name : str
+        `opening`, `target` or `minimum`.
+
+    Returns
+    -------
+    str
+        Key of the series in `Lake.forcings`.
+    """
+    return f"gate.{outlet_index}.{name}"
+
+
+def _gate_of(outlet: OutletOptions) -> Gate | None:
+    """The law of a gate in SI, None for another outlet.
+
+    Parameters
+    ----------
+    outlet : OutletOptions
+        One entry of the `outlets` of a lake. Set in `model.lakes.lake_outlets`.
+
+    Returns
+    -------
+    Gate | None
+        Law of the gate.
+    """
+    if not isinstance(outlet, GateOutlet):
+        return None
+    law = outlet.law
+    stage, discharge = np.asarray(outlet.curve or np.zeros((0, 2)), dtype=float).T
+    return Gate(
+        coefficient=0.0 if law is None else float(law.coefficient),
+        origin=0.0 if law is None else float(law.origin),
+        exponent=1.0 if law is None else float(law.exponent),
+        stage=stage,
+        discharge=discharge,
+        response=float(to_si(outlet.response, "days", "time")),
+    )
+
+
 def lake_outlets(lakes: Mapping[str, LakeOptions]) -> tuple[Outlet, ...]:
     """The outlets of the lakes, in table order then outlet order.
+
+    A drowned weir works both ways, so the lake below takes one more outlet after its own, which
+    spills back over the same crest.
 
     Parameters
     ----------
@@ -1194,10 +1399,17 @@ def lake_outlets(lakes: Mapping[str, LakeOptions]) -> tuple[Outlet, ...]:
         Every outlet with its global number.
     """
     lake_index_by_id = {lake_id: idx for idx, lake_id in enumerate(lakes)}
+    drowned = [
+        (lake_index_by_id[outlet.to], lake_index, outlet)
+        for lake_index, options in enumerate(lakes.values())
+        for outlet in options.outlets
+        if isinstance(outlet, WeirOutlet) and outlet.drowned and outlet.to is not None
+    ]
     out: list[Outlet] = []
     for lake_index, options in enumerate(lakes.values()):
         for outlet in options.outlets:
             invert, width, rough, slope = _outlet_geometry(outlet)
+            receiver = -1 if outlet.to is None else lake_index_by_id[outlet.to]
             mover_receiver, mover_id, mover_type, mover_value = _mover_fields(
                 outlet, lake_index_by_id
             )
@@ -1210,13 +1422,33 @@ def lake_outlets(lakes: Mapping[str, LakeOptions]) -> tuple[Outlet, ...]:
                     width=width,
                     rough=rough,
                     slope=slope,
-                    receiver=-1 if outlet.to is None else lake_index_by_id[outlet.to],
+                    receiver=receiver,
                     mover_receiver=mover_receiver,
                     mover_id=mover_id,
                     mover_type=mover_type,
                     mover_value=mover_value,
+                    drowned_by=receiver
+                    if isinstance(outlet, WeirOutlet) and outlet.drowned
+                    else None,
+                    gate=_gate_of(outlet),
                 )
             )
+        for below, above, outlet in drowned:
+            if below == lake_index:
+                invert, width, rough, slope = _outlet_geometry(outlet)
+                out.append(
+                    Outlet(
+                        index=len(out),
+                        lake=below,
+                        kind="BACKFLOW",
+                        invert=invert,
+                        width=width,
+                        rough=rough,
+                        slope=slope,
+                        receiver=above,
+                        drowned_by=above,
+                    )
+                )
     _refuse_reciprocal_weirs(
         out, list(lakes), [lake.tolerances.same_crest for lake in lakes.values()]
     )
@@ -1233,9 +1465,10 @@ def lake_releases(
     *,
     coverage_policy: str = "refuse",
 ) -> dict[str, np.ndarray]:
-    """The discharge of each specified outlet of one lake, (nper,) in m3/s, by `release_key`.
+    """The series of the specified outlets and of the gates of one lake, (nper,) in SI.
 
-    `outlets` are the resolved outlets of this lake, in the order of its `outlets` tables.
+    They are named by `release_key` and `gate_key`. `outlets` are the resolved outlets of this
+    lake, in the order of its `outlets` tables, then the ones that spill back over a drowned weir.
 
     Parameters
     ----------
@@ -1255,20 +1488,55 @@ def lake_releases(
     Returns
     -------
     dict[str, np.ndarray]
-        Discharge of each specified outlet in m3/s, (nper,).
+        Discharge of each specified outlet in m3/s, opening, target in m and minimum in m3/s of
+        each gate, (nper,).
+
+    Raises
+    ------
+    ConfigError
+        When an opening is not a share, a minimum is negative, or a gate meets a steady period in
+        which its lake is not held (E101).
     """
-    return {
-        release_key(outlet.index): period_values(
-            declared.rate,
+    named: list[tuple[str, Series, str, str]] = []
+    where = f"model.lakes.{lake_id}.outlets"
+    for declared, outlet in zip(options.outlets, outlets[: len(options.outlets)], strict=True):
+        if isinstance(declared, SpecifiedOutlet):
+            named.append((release_key(outlet.index), declared.rate, "discharge", "rate"))
+        elif isinstance(declared, GateOutlet):
+            if np.any(time.steady) and not options.steady_stage_hold:
+                raise ConfigError(
+                    f"{where}: a gate opens after the stage of the step before, which a steady "
+                    "period does not have, set steady_stage_hold = true",
+                    code="E101",
+                )
+            for name, kind in GATE_SERIES.items():
+                if (series := getattr(declared, name)) is not None:
+                    named.append((gate_key(outlet.index, name), series, kind, name))
+    values = {
+        key: period_values(
+            series,
             time,
-            "discharge",
+            kind,
             folder,
             coverage_policy=coverage_policy,
-            label=f"model.lakes.{lake_id}.outlets.rate",
+            label=f"{where}.{name}",
         )
-        for declared, outlet in zip(options.outlets, outlets, strict=True)
-        if isinstance(declared, SpecifiedOutlet)
+        for key, series, kind, name in named
     }
+    for key, series in values.items():
+        if key.endswith(".opening") and (series.min() < 0.0 or series.max() > 1.0):
+            raise ConfigError(
+                f"{where}.opening goes from {series.min():g} to {series.max():g}, write a share "
+                "between 0 and 1",
+                code="E101",
+            )
+        if key.endswith(".minimum") and series.min() < 0.0:
+            raise ConfigError(
+                f"{where}.minimum goes down to {series.min():g} m3/s, a gate lets no water in: "
+                "write 0 or more",
+                code="E101",
+            )
+    return values
 
 
 # %% warnings and refusals
@@ -1330,7 +1598,8 @@ def _refuse_reciprocal_weirs(
 def _warn_of_lakes_in_a_loop(outlets: Sequence[Outlet], lake_ids: Sequence[str]) -> None:
     """Warn when the outlets of some lakes send the water back to where it comes from.
 
-    An outlet with a specified discharge is a transfer the user chose, and is left out.
+    An outlet with a specified discharge and a drowned weir are transfers the user chose, and are
+    left out.
 
     Parameters
     ----------
@@ -1342,7 +1611,8 @@ def _warn_of_lakes_in_a_loop(outlets: Sequence[Outlet], lake_ids: Sequence[str])
     below: dict[int, set[int]] = {}
     for outlet in outlets:
         receiver = outlet.mover_id if outlet.mover_receiver == "lake" else outlet.receiver
-        if outlet.kind != "SPECIFIED" and receiver >= 0:
+        chosen = outlet.kind == "SPECIFIED" or outlet.drowned_by is not None
+        if not chosen and receiver >= 0:
             below.setdefault(outlet.lake, set()).add(receiver)
     looped = []
     for lake in below:
@@ -1847,6 +2117,14 @@ def lake_records(
             series_values=(series_values or {}).get(lake_id),
             coverage_policy=coverage_policy,
         ) | lake_releases(options, lake_id, outlets, time, folder, coverage_policy=coverage_policy)
+        for key, series in forcings.items():
+            if key.startswith("gate.") and key.endswith(".target") and series.max() > stage[-1]:
+                raise ConfigError(
+                    f"model.lakes.{lake_id}.outlets.target goes up to {series.max():g} m, over the "
+                    f"last stage of the table of the lake, {stage[-1]:g} m: lower it, or give a "
+                    "table that goes higher",
+                    code="E101",
+                )
         records.append(
             Lake(
                 id=lake_id,

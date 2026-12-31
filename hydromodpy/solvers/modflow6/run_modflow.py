@@ -33,7 +33,7 @@ from hydromodpy.events import count, warn
 from hydromodpy.platform import bin_dir, binary_name, group_options, kill_process_tree
 from hydromodpy.solvers import Sim, execute, forcing, time_limit
 from hydromodpy.solvers.modflow6 import libmf6_process
-from hydromodpy.solvers.modflow6.lakes import lake_bands
+from hydromodpy.solvers.modflow6.lakes import lake_rules
 from hydromodpy.solvers.modflow6.results import (
     LAKE_CONNECTION_FLOW,
     SPECIFIC_DISCHARGE_FIELDS,
@@ -178,7 +178,7 @@ def library_steps(
     limit_s: float | None = None,
     keep: frozenset[str] | None = None,
     with_head: bool = False,
-    bands: list[dict] = (),
+    rules: dict | None = None,
     forcing=None,
     periods: int | None = None,
 ) -> Iterator[Step]:
@@ -186,7 +186,7 @@ def library_steps(
 
     `keep` names the fields to read, None reads them all. The process ends with the
     generator: when it is closed, when the call is stopped, or after `limit_s` seconds.
-    `bands` are the lakes whose runoff is set at each step, see `libmf6_process.steps`.
+    `rules` is what is set in the lakes at each step, see `libmf6_process.steps`.
     `forcing` is a `forcing.Forcing`: before each step the child sends the head and
     the stages of the previous step, `forcing.ask` answers with the values to write, and
     `forcing.note` records the step once it is solved. `periods` is their number, to say how far it is.
@@ -207,8 +207,8 @@ def library_steps(
         Names of the fields to read, None for all.
     with_head : bool, optional
         True reads the head of each step.
-    bands : list[dict], optional
-        Lakes whose runoff is set at each step, from `solvers.modflow6.lakes.lake_bands`.
+    rules : dict | None, optional
+        What follows the stage of the lakes, from `solvers.modflow6.lakes.lake_rules`.
     forcing : Forcing | None, optional
         Forcings set by a function during the run, None without one. Set in
         `solvers.modflow6.coupled_transport.play_both` or `solvers.modflow6.flow.run`.
@@ -233,10 +233,10 @@ def library_steps(
             f"the MODFLOW 6 library {library} is missing, run `hmp install-binaries`",
             code="E403",
         )
-    band_file = None
-    if bands:  # a file: daily series are too long for a command line
-        band_file = str(folder / "lake_bands.json")
-        Path(band_file).write_text(json.dumps(bands), encoding="utf-8")
+    rules_file = None
+    if rules:  # a file: daily series are too long for a command line
+        rules_file = str(folder / "lake_rules.json")
+        Path(rules_file).write_text(json.dumps(rules), encoding="utf-8")
     job = {
         "library": str(library),
         "version": MODFLOW_VERSION,
@@ -244,7 +244,7 @@ def library_steps(
         "model": model_name,
         "labels": _labels(keep),
         "with_head": with_head,
-        "bands": band_file,
+        "rules": rules_file,
         "forcing": forcing is not None,
     }
     errors = folder / "libmf6.stderr"
@@ -357,7 +357,7 @@ def steps(
         time_limit(sim.options, sim.call),
         keep=keep,
         with_head=with_head,
-        bands=lake_bands(sim.model),
+        rules=lake_rules(sim.model),
         forcing=session,
         periods=sim.model.time.ends.size,
     )

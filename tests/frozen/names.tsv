@@ -1736,8 +1736,39 @@ key	model.lakes.<name>.initial_stage
 key	model.lakes.<name>.occupied_layers	
 key	model.lakes.<name>.outlets	
 key	model.lakes.<name>.outlets.crest	
+key	model.lakes.<name>.outlets.curve	
+key	model.lakes.<name>.outlets.drowned	
 key	model.lakes.<name>.outlets.invert	
+key	model.lakes.<name>.outlets.law	
+key	model.lakes.<name>.outlets.law.coefficient	
+key	model.lakes.<name>.outlets.law.exponent	
+key	model.lakes.<name>.outlets.law.origin	
 key	model.lakes.<name>.outlets.manning	
+key	model.lakes.<name>.outlets.minimum	
+key	model.lakes.<name>.outlets.minimum.by_month	
+key	model.lakes.<name>.outlets.minimum.by_season	
+key	model.lakes.<name>.outlets.minimum.date_column	
+key	model.lakes.<name>.outlets.minimum.date_format	
+key	model.lakes.<name>.outlets.minimum.on_period	
+key	model.lakes.<name>.outlets.minimum.path	
+key	model.lakes.<name>.outlets.minimum.pieces	
+key	model.lakes.<name>.outlets.minimum.pieces.by_month	
+key	model.lakes.<name>.outlets.minimum.pieces.by_season	
+key	model.lakes.<name>.outlets.minimum.pieces.date_column	
+key	model.lakes.<name>.outlets.minimum.pieces.date_format	
+key	model.lakes.<name>.outlets.minimum.pieces.end	
+key	model.lakes.<name>.outlets.minimum.pieces.on_period	
+key	model.lakes.<name>.outlets.minimum.pieces.path	
+key	model.lakes.<name>.outlets.minimum.pieces.separator	
+key	model.lakes.<name>.outlets.minimum.pieces.start	
+key	model.lakes.<name>.outlets.minimum.pieces.value	
+key	model.lakes.<name>.outlets.minimum.pieces.value_column	
+key	model.lakes.<name>.outlets.minimum.pieces.values	
+key	model.lakes.<name>.outlets.minimum.separator	
+key	model.lakes.<name>.outlets.minimum.unit	
+key	model.lakes.<name>.outlets.minimum.value	
+key	model.lakes.<name>.outlets.minimum.value_column	
+key	model.lakes.<name>.outlets.minimum.values	
 key	model.lakes.<name>.outlets.mover	
 key	model.lakes.<name>.outlets.mover.discharge_at	
 key	model.lakes.<name>.outlets.mover.downstream_reach	
@@ -1745,6 +1776,31 @@ key	model.lakes.<name>.outlets.mover.lake
 key	model.lakes.<name>.outlets.mover.reach	
 key	model.lakes.<name>.outlets.mover.rule	
 key	model.lakes.<name>.outlets.mover.value	
+key	model.lakes.<name>.outlets.opening	
+key	model.lakes.<name>.outlets.opening.by_month	
+key	model.lakes.<name>.outlets.opening.by_season	
+key	model.lakes.<name>.outlets.opening.date_column	
+key	model.lakes.<name>.outlets.opening.date_format	
+key	model.lakes.<name>.outlets.opening.on_period	
+key	model.lakes.<name>.outlets.opening.path	
+key	model.lakes.<name>.outlets.opening.pieces	
+key	model.lakes.<name>.outlets.opening.pieces.by_month	
+key	model.lakes.<name>.outlets.opening.pieces.by_season	
+key	model.lakes.<name>.outlets.opening.pieces.date_column	
+key	model.lakes.<name>.outlets.opening.pieces.date_format	
+key	model.lakes.<name>.outlets.opening.pieces.end	
+key	model.lakes.<name>.outlets.opening.pieces.on_period	
+key	model.lakes.<name>.outlets.opening.pieces.path	
+key	model.lakes.<name>.outlets.opening.pieces.separator	
+key	model.lakes.<name>.outlets.opening.pieces.start	
+key	model.lakes.<name>.outlets.opening.pieces.value	
+key	model.lakes.<name>.outlets.opening.pieces.value_column	
+key	model.lakes.<name>.outlets.opening.pieces.values	
+key	model.lakes.<name>.outlets.opening.separator	
+key	model.lakes.<name>.outlets.opening.unit	
+key	model.lakes.<name>.outlets.opening.value	
+key	model.lakes.<name>.outlets.opening.value_column	
+key	model.lakes.<name>.outlets.opening.values	
 key	model.lakes.<name>.outlets.rate	
 key	model.lakes.<name>.outlets.rate.by_month	
 key	model.lakes.<name>.outlets.rate.by_season	
@@ -1770,7 +1826,33 @@ key	model.lakes.<name>.outlets.rate.unit
 key	model.lakes.<name>.outlets.rate.value	
 key	model.lakes.<name>.outlets.rate.value_column	
 key	model.lakes.<name>.outlets.rate.values	
+key	model.lakes.<name>.outlets.response	
 key	model.lakes.<name>.outlets.slope	
+key	model.lakes.<name>.outlets.target	
+key	model.lakes.<name>.outlets.target.by_month	
+key	model.lakes.<name>.outlets.target.by_season	
+key	model.lakes.<name>.outlets.target.date_column	
+key	model.lakes.<name>.outlets.target.date_format	
+key	model.lakes.<name>.outlets.target.on_period	
+key	model.lakes.<name>.outlets.target.path	
+key	model.lakes.<name>.outlets.target.pieces	
+key	model.lakes.<name>.outlets.target.pieces.by_month	
+key	model.lakes.<name>.outlets.target.pieces.by_season	
+key	model.lakes.<name>.outlets.target.pieces.date_column	
+key	model.lakes.<name>.outlets.target.pieces.date_format	
+key	model.lakes.<name>.outlets.target.pieces.end	
+key	model.lakes.<name>.outlets.target.pieces.on_period	
+key	model.lakes.<name>.outlets.target.pieces.path	
+key	model.lakes.<name>.outlets.target.pieces.separator	
+key	model.lakes.<name>.outlets.target.pieces.start	
+key	model.lakes.<name>.outlets.target.pieces.value	
+key	model.lakes.<name>.outlets.target.pieces.value_column	
+key	model.lakes.<name>.outlets.target.pieces.values	
+key	model.lakes.<name>.outlets.target.separator	
+key	model.lakes.<name>.outlets.target.unit	
+key	model.lakes.<name>.outlets.target.value	
+key	model.lakes.<name>.outlets.target.value_column	
+key	model.lakes.<name>.outlets.target.values	
 key	model.lakes.<name>.outlets.to	
 key	model.lakes.<name>.outlets.type	
 key	model.lakes.<name>.outlets.width	
@@ -2635,6 +2717,7 @@ series	evaporation	m3 s-1
 series	external_inflow	m3 s-1
 series	external_outflow	m3 s-1
 series	from_mover	m3 s-1
+series	gate_outflow	m3 s-1
 series	groundwater_level	m
 series	inflow	m3 s-1
 series	lake_area	m2

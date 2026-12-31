@@ -922,6 +922,12 @@ SERIES = {
         quantity="flow",
         label="Outlet outflow",
     ),
+    "gate_outflow": Series(
+        long_name="Part of the outlet outflow of a lake that its gates let out",
+        units="m3 s-1",
+        quantity="flow",
+        label="Gate outflow",
+    ),
     "outlet_inflow": Series(
         long_name="Volumetric inflow entering a lake from an upstream lake outlet",
         units="m3 s-1",

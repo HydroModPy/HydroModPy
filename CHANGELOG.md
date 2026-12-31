@@ -20,6 +20,8 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Added
 
+- `[[model.lakes.<name>.outlets]] type = "gate"` is a gate the operator moves. Its discharge follows the stage computed at each step, by a `law`, a `curve` or an `opening`, and with a `target` it brings the lake back to that stage in the time `response`, above a `minimum`. The run stores `gate_outflow`.
+- `drowned = true` on a weir with `to` lets the lake below cover the crest, so a forebay and its reservoir move as one above the sill. Both need the `api` runner of `modflow6`.
 - `[mesh.rivers] by_order = { 1 = "10 m", 2 = "20 m" }` sizes the cells along the rivers by the Strahler order of the network traced from the DEM.
 - `[model.streams.<name>] bank_drain`, on by default, keeps the drain of the ground in the cells a stream crosses and sends its water to the reach, with the same packages as the MODFLOW 6 example `ex-gwf-drn-p01` (DRN, MVR, SFR). `hmp check`, `hmp run` and the log of a run say which exits these cells have. `false` leaves the bed as their only exit, as in version 2.
 - `[model.streams.<name>] bed_incision` takes one depth or one per Strahler order, `{ by_order = { 1 = 0.3, 2 = 0.5, 3 = 1.0 } }`, and a calibration can look for it. It is 0.5 m by default, so that the water of the channel does not come back through the drain beside it. `0` keeps the altitude of the DEM, as in version 2. `max_bed_sag` is counted from the altitude the DEM gives when it is lower, so a bed the DEM puts deep in its cell does not rise. A network written in `reaches` keeps its `top`, and refuses the key.
