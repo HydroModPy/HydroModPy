@@ -43,6 +43,7 @@ from .source import (
 )
 from .tables import TABLES
 
+# %% constants
 SIM2_CRS = "EPSG:2154"
 EXPLORE2_NATIVE_CRS = "EPSG:27572"
 EXPLORE2_CELL_M = 8000.0
@@ -51,55 +52,7 @@ HOURS_PER_DAY = 24.0
 MONTHLY_STEP_DAYS = 2.0  # a median step of at least two days is a monthly file, not a daily one
 
 
-# %% the SIM2 products
-
-
-@dataclass(frozen=True)
-class Member:
-    """One Dataset of a SIM2 product: its name, the EDR parameters it sums, a scale.
-
-    Parameters
-    ----------
-    variable : str
-        Name of the Dataset of the product.
-    parameters : tuple[str, ...]
-        EDR parameters of SIM2 that are summed.
-    scale : float, optional
-        Factor applied to the sum.
-    """
-
-    variable: str
-    parameters: tuple[str, ...]
-    scale: float = 1.0
-
-
-PRODUCTS: dict[str, dict[str, Member]] = {
-    "pet": {"": Member("pet", ("ETP_Q",))},
-    "humidity": {"": Member("humidity", ("HU_Q",))},
-    "precipitation": {
-        "liquid": Member("precipitation_liquid", ("PRELIQ_Q",)),
-        "solid": Member("precipitation_solid", ("PRENEI_Q",)),
-        "total": Member("precipitation_total", ("PRELIQ_Q", "PRENEI_Q")),
-    },
-    "radiation": {
-        "atmospheric": Member("radiation_atmospheric", ("DLI_Q",), J_CM2_TO_MJ_M2),
-        "visible": Member("radiation_visible", ("SSI_Q",), J_CM2_TO_MJ_M2),
-    },
-    "recharge": {"": Member("recharge", ("DRAINC_Q",))},
-    "runoff": {"": Member("runoff", ("RUNC_Q",))},
-    "soil_moisture": {"": Member("soil_moisture_index", ("SWI_Q",))},
-    "temperature": {"": Member("temperature", ("T_Q",))},
-    "wind": {"": Member("wind", ("FF_Q",))},
-}
-"""The nine SIM2 variables: each key of a product is a `components` value."""
-
-DEFAULT_COMPONENTS = {"precipitation": ("total",), "radiation": ("atmospheric", "visible")}
-EXPLORE2_VARIABLES = ("precipitation", "pet", "recharge", "runoff")
-
-
-# %% options
-
-
+# %% options shared by the sources
 class Series(FileOptions):
     """What the four sources of a climate variable share."""
 
@@ -120,155 +73,6 @@ class NetcdfName(Options):
         unset="the name of the data kind",
         examples=["precipitation_amount"],
         description="Name of the variable to read in a NetCDF.",
-    )
-
-
-class FileSeries(NetcdfName, Series):
-    """`source = "file"`: a folder of chronicles, one chronicle, a NetCDF or a GeoTIFF."""
-
-    ties = (
-        needs_one(
-            None,
-            "path",
-            why="a folder with its location file and chronicles, one .csv or .parquet, a .nc or a .tif",
-        ),
-    )
-
-    source: Literal["file"]
-
-
-class UrlSeries(NetcdfName, Series, UrlOptions):
-    """`source = "url"`: the file is downloaded into the cache, then read as a file."""
-
-    source: Literal["url"]
-
-
-class Sim2Series(Series):
-    """`source = "sim2"`: the SAFRAN-ISBA cube of the GeoSAS EDR service, in EPSG:2154."""
-
-    source: Literal["sim2"]
-
-    @model_validator(mode="after")
-    def _no_path(self) -> Sim2Series:
-        """The sim2 source reads no file, so it takes no path."""
-        if self.path is not None:
-            raise ValueError("sim2 source reads no file: drop 'path', or use source = 'file'")
-        return self
-
-
-class Explore2Series(Series):
-    """`source = "explore2"`: a local DRIAS Explore2 NetCDF, no network."""
-
-    ties = (needs_one(None, "path", why="a local DRIAS Explore2 NetCDF file"),)
-
-    source: Literal["explore2"]
-
-
-ClimateSeries = Annotated[
-    FileSeries | UrlSeries | Sim2Series | Explore2Series, Field(discriminator="source")
-]
-
-
-class Section(Window):
-    """`[data.<variable>]`: a window and the sources that fill the variable."""
-
-    variable: ClassVar[str] = ""
-    sources: list[ClimateSeries] = Field(
-        default_factory=list,
-        examples=[[{"source": "sim2"}]],
-        description="Data sources of the variable. All are read, and their mean is used.",
-    )
-
-    @model_validator(mode="after")
-    def _served(self) -> Section:
-        """explore2 serves four variables, and components are parts that the variable has."""
-        for entry in self.sources:
-            if not isinstance(entry, Series):  # the synthetic source of the recharge
-                continue
-            if entry.source == "explore2" and self.variable not in EXPLORE2_VARIABLES:
-                raise ValueError(
-                    f"explore2 source does not serve [data.{self.variable}]: it serves {', '.join(EXPLORE2_VARIABLES)}"
-                )
-            parts = PRODUCTS.get(self.variable, {})
-            if entry.components is None:
-                continue
-            if len(parts) < 2:
-                raise ValueError(f"[data.{self.variable}] has no components")
-            unknown = sorted(set(entry.components) - set(parts))
-            if unknown or not entry.components:
-                raise ValueError(
-                    f"[data.{self.variable}] components {unknown or entry.components} unknown, write some of {sorted(parts)}"
-                )
-        return self
-
-
-class PrecipitationData(Section):
-    """[data.precipitation] the rain and the snow that fall on the area."""
-
-    variable: ClassVar[str] = "precipitation"
-
-
-class TemperatureData(Section):
-    """[data.temperature] the air temperature over the area."""
-
-    variable: ClassVar[str] = "temperature"
-
-
-class HumidityData(Section):
-    """[data.humidity] the humidity of the air over the area."""
-
-    variable: ClassVar[str] = "humidity"
-
-
-class RadiationData(Section):
-    """[data.radiation] the radiation that reaches the ground."""
-
-    variable: ClassVar[str] = "radiation"
-
-
-class WindData(Section):
-    """[data.wind] the wind speed over the area."""
-
-    variable: ClassVar[str] = "wind"
-
-
-class SoilMoistureData(Section):
-    """[data.soil_moisture] the water held in the soil."""
-
-    variable: ClassVar[str] = "soil_moisture"
-
-
-class PetData(Section):
-    """[data.pet] potential evapotranspiration, loaded or computed from the temperature."""
-
-    variable: ClassVar[str] = "pet"
-    formula: str | None = user(
-        None,
-        unset="the sources are loaded",
-        examples=["oudin"],
-        description="Formula that computes the potential evapotranspiration from the daily "
-        "temperature, oudin or hamon.",
-    )
-
-    @model_validator(mode="after")
-    def _sources_xor_formula(self) -> PetData:
-        """[data.pet] takes its values from sources or from a formula, not from both."""
-        if self.sources and self.formula is not None:
-            raise ValueError(
-                "[data.pet] takes its pet from sources or computes it with a formula: write sources, or formula = 'oudin', one of the two"
-            )
-        return self
-
-
-class RunoffData(Section):
-    """[data.runoff] the water that runs off the ground to the streams."""
-
-    variable: ClassVar[str] = "runoff"
-    station: str | None = user(
-        None,
-        unset="[site] gauge",
-        examples=["J001401001"],
-        description="Station whose chronicle this section reads in a station source.",
     )
 
 
@@ -316,7 +120,60 @@ class ClosureOptions(Options):
     )
 
 
-# %% SIM2
+# %% source: SIM2
+@dataclass(frozen=True)
+class Member:
+    """One Dataset of a SIM2 product: its name, the EDR parameters it sums, a scale.
+
+    Parameters
+    ----------
+    variable : str
+        Name of the Dataset of the product.
+    parameters : tuple[str, ...]
+        EDR parameters of SIM2 that are summed.
+    scale : float, optional
+        Factor applied to the sum.
+    """
+
+    variable: str
+    parameters: tuple[str, ...]
+    scale: float = 1.0
+
+
+PRODUCTS: dict[str, dict[str, Member]] = {
+    "pet": {"": Member("pet", ("ETP_Q",))},
+    "humidity": {"": Member("humidity", ("HU_Q",))},
+    "precipitation": {
+        "liquid": Member("precipitation_liquid", ("PRELIQ_Q",)),
+        "solid": Member("precipitation_solid", ("PRENEI_Q",)),
+        "total": Member("precipitation_total", ("PRELIQ_Q", "PRENEI_Q")),
+    },
+    "radiation": {
+        "atmospheric": Member("radiation_atmospheric", ("DLI_Q",), J_CM2_TO_MJ_M2),
+        "visible": Member("radiation_visible", ("SSI_Q",), J_CM2_TO_MJ_M2),
+    },
+    "recharge": {"": Member("recharge", ("DRAINC_Q",))},
+    "runoff": {"": Member("runoff", ("RUNC_Q",))},
+    "soil_moisture": {"": Member("soil_moisture_index", ("SWI_Q",))},
+    "temperature": {"": Member("temperature", ("T_Q",))},
+    "wind": {"": Member("wind", ("FF_Q",))},
+}
+"""The nine SIM2 variables: each key of a product is a `components` value."""
+
+DEFAULT_COMPONENTS = {"precipitation": ("total",), "radiation": ("atmospheric", "visible")}
+
+
+class Sim2Series(Series):
+    """`source = "sim2"`: the SAFRAN-ISBA cube of the GeoSAS EDR service, in EPSG:2154."""
+
+    source: Literal["sim2"]
+
+    @model_validator(mode="after")
+    def _no_path(self) -> Sim2Series:
+        """The sim2 source reads no file, so it takes no path."""
+        if self.path is not None:
+            raise ValueError("sim2 source reads no file: drop 'path', or use source = 'file'")
+        return self
 
 
 def _in_lambert(variable: str, name: str, request: Request) -> tuple[float, float, float, float]:
@@ -512,7 +369,17 @@ def sim2_source(variable: str) -> Callable:
     return sim2
 
 
-# %% Explore2
+# %% source: Explore2
+EXPLORE2_VARIABLES = ("precipitation", "pet", "recharge", "runoff")
+
+
+class Explore2Series(Series):
+    """`source = "explore2"`: a local DRIAS Explore2 NetCDF, no network."""
+
+    ties = (needs_one(None, "path", why="a local DRIAS Explore2 NetCDF file"),)
+
+    source: Literal["explore2"]
+
 
 EXPLORE2_NAMES = {"precipitation": "prtotAdjust", "pet": "evspsblpotAdjust"}
 DAILY_RATES = {"mm/day", "mm/d", "mm day-1", "mm d-1", "mm.j-1", "mm/j"}
@@ -844,9 +711,7 @@ def explore2_source(variable: str) -> Callable:
     return explore2
 
 
-# %% files: NetCDF and GeoTIFF
-
-
+# %% reading a NetCDF or a GeoTIFF
 def _masked(da, nodata):
     """Replace the no-data code of a grid by NaN.
 
@@ -1082,7 +947,25 @@ def _read_geotiff(path: Path, variable: str, spec) -> Loaded:
     return Loaded(variable=variable, rasters=(raster,), files=(path,))
 
 
-# %% the file source
+# %% source: file
+class FileSeries(NetcdfName, Series):
+    """`source = "file"`: a folder of chronicles, one chronicle, a NetCDF or a GeoTIFF."""
+
+    ties = (
+        needs_one(
+            None,
+            "path",
+            why="a folder with its location file and chronicles, one .csv or .parquet, a .nc or a .tif",
+        ),
+    )
+
+    source: Literal["file"]
+
+
+class UrlSeries(NetcdfName, Series, UrlOptions):
+    """`source = "url"`: the file is downloaded into the cache, then read as a file."""
+
+    source: Literal["url"]
 
 
 def file_source(variable: str) -> Callable:
@@ -1151,6 +1034,116 @@ def file_source(variable: str) -> Callable:
     return file
 
 
+# %% the section of each variable
+ClimateSeries = Annotated[
+    FileSeries | UrlSeries | Sim2Series | Explore2Series, Field(discriminator="source")
+]
+
+
+class Section(Window):
+    """`[data.<variable>]`: a window and the sources that fill the variable."""
+
+    variable: ClassVar[str] = ""
+    sources: list[ClimateSeries] = Field(
+        default_factory=list,
+        examples=[[{"source": "sim2"}]],
+        description="Data sources of the variable. All are read, and their mean is used.",
+    )
+
+    @model_validator(mode="after")
+    def _served(self) -> Section:
+        """explore2 serves four variables, and components are parts that the variable has."""
+        for entry in self.sources:
+            if not isinstance(entry, Series):  # the synthetic source of the recharge
+                continue
+            if entry.source == "explore2" and self.variable not in EXPLORE2_VARIABLES:
+                raise ValueError(
+                    f"explore2 source does not serve [data.{self.variable}]: it serves {', '.join(EXPLORE2_VARIABLES)}"
+                )
+            parts = PRODUCTS.get(self.variable, {})
+            if entry.components is None:
+                continue
+            if len(parts) < 2:
+                raise ValueError(f"[data.{self.variable}] has no components")
+            unknown = sorted(set(entry.components) - set(parts))
+            if unknown or not entry.components:
+                raise ValueError(
+                    f"[data.{self.variable}] components {unknown or entry.components} unknown, write some of {sorted(parts)}"
+                )
+        return self
+
+
+class PrecipitationData(Section):
+    """[data.precipitation] the rain and the snow that fall on the area."""
+
+    variable: ClassVar[str] = "precipitation"
+
+
+class TemperatureData(Section):
+    """[data.temperature] the air temperature over the area."""
+
+    variable: ClassVar[str] = "temperature"
+
+
+class HumidityData(Section):
+    """[data.humidity] the humidity of the air over the area."""
+
+    variable: ClassVar[str] = "humidity"
+
+
+class RadiationData(Section):
+    """[data.radiation] the radiation that reaches the ground."""
+
+    variable: ClassVar[str] = "radiation"
+
+
+class WindData(Section):
+    """[data.wind] the wind speed over the area."""
+
+    variable: ClassVar[str] = "wind"
+
+
+class SoilMoistureData(Section):
+    """[data.soil_moisture] the water held in the soil."""
+
+    variable: ClassVar[str] = "soil_moisture"
+
+
+class PetData(Section):
+    """[data.pet] potential evapotranspiration, loaded or computed from the temperature."""
+
+    variable: ClassVar[str] = "pet"
+    formula: str | None = user(
+        None,
+        unset="the sources are loaded",
+        examples=["oudin"],
+        description="Formula that computes the potential evapotranspiration from the daily "
+        "temperature, oudin or hamon.",
+    )
+
+    @model_validator(mode="after")
+    def _sources_xor_formula(self) -> PetData:
+        """[data.pet] takes its values from sources or from a formula, not from both."""
+        if self.sources and self.formula is not None:
+            raise ValueError(
+                "[data.pet] takes its pet from sources or computes it with a formula: write sources, or formula = 'oudin', one of the two"
+            )
+        return self
+
+
+class RunoffData(Section):
+    """[data.runoff] the water that runs off the ground to the streams."""
+
+    variable: ClassVar[str] = "runoff"
+    station: str | None = user(
+        None,
+        unset="[site] gauge",
+        examples=["J001401001"],
+        description="Station whose chronicle this section reads in a station source.",
+    )
+
+
+# %% registry
 VARIABLES = tuple(PRODUCTS)
 FILES = {v: file_source(v) for v in VARIABLES}
 

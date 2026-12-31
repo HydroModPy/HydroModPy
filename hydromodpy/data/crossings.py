@@ -62,57 +62,6 @@ _SA: Final = "{http://xml.sandre.eaufrance.fr/}"
 _GML: Final = "{http://www.opengis.net/gml/3.2}"
 
 
-# %% options
-class CrossingsFile(CrsOptions):
-    """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column."""
-
-    source: Literal["file"] = "file"
-    path: Path = Field(
-        examples=["data:crossings/structures.gpkg"],
-        description="File or folder, relative to the project file, or data:<path>.",
-    )
-
-
-class CrossingsUrl(UrlOptions, CrsOptions):
-    """A crossings file at a URL, downloaded once into the data cache."""
-
-    source: Literal["url"] = "url"
-
-
-class CrossingsBdtopo(WfsPaging):
-    """Roads and railways of the IGN BD TOPO, from the Geoplateforme WFS."""
-
-    source: Literal["bdtopo"] = "bdtopo"
-
-
-class CrossingsRoe(WfsPaging):
-    """Obstacles to flow of the Sandre ROE (dams, weirs, bridge sills). Existing ones only."""
-
-    source: Literal["roe"] = "roe"
-
-
-CrossingsSource = Annotated[
-    CrossingsFile | CrossingsUrl | CrossingsBdtopo | CrossingsRoe, Field(discriminator="source")
-]
-
-
-class CrossingsData(DataSection):
-    """[data.crossings]: the sources of the structures laid across the channels."""
-
-    variable: ClassVar[str] = "crossings"
-    sources: list[CrossingsSource] = Field(
-        min_length=1,
-        examples=[[{"source": "bdtopo"}, {"source": "roe"}]],
-        description="Where the roads, railways, bridges, weirs and dams come from.",
-    )
-    mask: Path | None = user(
-        None,
-        unset="the watershed",
-        examples=["data:masks/area.gpkg"],
-        description="Polygon or raster whose box the services are asked over.",
-    )
-
-
 # %% shared by the sources
 def build(geometry: list, kind: list, source: str, name: list, drop_m: list, crs: str):
     """One GeoDataFrame in the fixed columns `kind`, `source`, `name`, `drop_m`, `geometry`.
@@ -205,6 +154,22 @@ def _numbers(frame, column: str) -> list[float]:
 
 
 # %% source: file
+class CrossingsFile(CrsOptions):
+    """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column."""
+
+    source: Literal["file"] = "file"
+    path: Path = Field(
+        examples=["data:crossings/structures.gpkg"],
+        description="File or folder, relative to the project file, or data:<path>.",
+    )
+
+
+class CrossingsUrl(UrlOptions, CrsOptions):
+    """A crossings file at a URL, downloaded once into the data cache."""
+
+    source: Literal["url"] = "url"
+
+
 def _vector_file(path: Path) -> Path:
     """The vector file a `path` names: itself, or the first one of a folder.
 
@@ -296,6 +261,12 @@ crossings_file = source(VARIABLE, "file", kind="files")(_read)
 
 
 # %% source: BD TOPO
+class CrossingsBdtopo(WfsPaging):
+    """Roads and railways of the IGN BD TOPO, from the Geoplateforme WFS."""
+
+    source: Literal["bdtopo"] = "bdtopo"
+
+
 def _line(feature: dict):
     """The 2D line of a feature, or None when it holds no line.
 
@@ -480,6 +451,12 @@ def crossings_bdtopo(spec: CrossingsBdtopo, request: Request, call: Call) -> Loa
 
 
 # %% source: ROE
+class CrossingsRoe(WfsPaging):
+    """Obstacles to flow of the Sandre ROE (dams, weirs, bridge sills). Existing ones only."""
+
+    source: Literal["roe"] = "roe"
+
+
 def _roe_page(body: bytes) -> list[dict]:
     """One WFS page of the ROE as plain rows, with the point of each obstacle.
 
@@ -630,6 +607,28 @@ def crossings_roe(spec: CrossingsRoe, request: Request, call: Call) -> Loaded:
 
 
 # %% registry
+CrossingsSource = Annotated[
+    CrossingsFile | CrossingsUrl | CrossingsBdtopo | CrossingsRoe, Field(discriminator="source")
+]
+
+
+class CrossingsData(DataSection):
+    """[data.crossings]: the sources of the structures laid across the channels."""
+
+    variable: ClassVar[str] = "crossings"
+    sources: list[CrossingsSource] = Field(
+        min_length=1,
+        examples=[[{"source": "bdtopo"}, {"source": "roe"}]],
+        description="Where the roads, railways, bridges, weirs and dams come from.",
+    )
+    mask: Path | None = user(
+        None,
+        unset="the watershed",
+        examples=["data:masks/area.gpkg"],
+        description="Polygon or raster whose box the services are asked over.",
+    )
+
+
 SOURCES = {
     "crossings_file": crossings_file,
     "crossings_url": url_source(VARIABLE, _read),

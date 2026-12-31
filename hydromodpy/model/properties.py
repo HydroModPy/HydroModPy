@@ -60,9 +60,221 @@ BOUNDS = {
 }
 
 
+# %% options
+class PropertyValue(Options):
+    """One property of [model]: a uniform value, a map, or a value per zone, with an optional profile."""
+
+    shorthand = "value"
+    choices = (
+        {
+            "value": (),
+            "map": ("unit", "mean", "sampling"),
+            "zones": ("unit", "values", "path", "key_column", "value_column", "sampling"),
+        },
+        {"values": (), "path": ("key_column", "value_column")},
+    )
+    ties = (needs_one(None, "value", "map", "zones"), needs_one("zones", "values", "path"))
+
+    value: float | str | None = user(
+        None,
+        unset="the property comes from map or zones",
+        examples=["5e-5 m/s"],
+        description="One value for the whole aquifer: a number in SI, or a text with its unit.",
+    )
+    map: str | None = user(
+        None,
+        unset="the property is value, or comes from zones",
+        examples=["k_map"],
+        description="Name of a map of [data.maps] that gives the property on each pixel.",
+    )
+    mean: Literal["arithmetic", "geometric", "harmonic"] | None = expert(
+        None,
+        unset="geometric for a conductivity, arithmetic for the others",
+        examples=["harmonic"],
+        description="Mean of the pixels of a cell. For a conductivity the geometric mean is the "
+        "one of a flow in two directions (Matheron, 1967).",
+    )
+    zones: str | None = user(
+        None,
+        unset="the property is value, or comes from map",
+        examples=["geology"],
+        description='Zones the property has one value on: an entry of [model.zones], or "geology" '
+        "for the map of [data.geology].",
+    )
+    values: dict[str, float | str] | None = user(
+        None,
+        min_length=1,
+        unset="the values of the zones come from path",
+        examples=[{"granite": "1e-6 m/s", "schist": "5e-6 m/s"}],
+        description="Value of each zone, by its name.",
+        fit="log",
+    )
+    path: Path | None = user(
+        None,
+        unset="the values of the zones are written in values",
+        examples=["k_by_zone.csv"],
+        description="CSV table with one row per zone, its name and its value.",
+    )
+    key_column: str = user("zone", description="Column of the table that holds the zone names.")
+    value_column: str = user("value", description="Column of the table that holds the values.")
+    unit: str | None = user(
+        None,
+        unset="SI",
+        examples=["m/day"],
+        description="Unit of the map, of the values of the zones or of the table. A map whose "
+        "entry in [data.maps] has a unit takes none here.",
+    )
+    factor: float = user(
+        1.0,
+        gt=0,
+        unit="-",
+        description="Number the value, the map or the values of the zones are multiplied by. It "
+        "calibrates a whole map with one number.",
+        fit="log",
+    )
+    profile: VerticalProfile | None = user(
+        None,
+        unset="the same value at every depth",
+        examples=["20 m"],
+        description="Factor that changes the property with the depth under the ground.",
+    )
+    sampling: CellSampling = dev(
+        CellSampling(), description="How a cell reads the pixels of a map, or the zones it holds."
+    )
+
+    @model_validator(mode="after")
+    def _complete(self) -> PropertyValue:
+        """No zone is called "catchment", which names a uniform value."""
+        if CATCHMENT in (self.values or {}):
+            raise ValueError(f"{CATCHMENT!r} names a uniform value, give the zone another name")
+        return self
+
+
+class PropertyOptions(Options):
+    """The keys of [model] that give the hydraulic properties of the aquifer."""
+
+    choices = ({"Kv": (), "K_over_Kv": ()},)
+
+    K: PropertyValue | None = user(
+        None,
+        unit="m/s",
+        unset="the model has no aquifer property, for a solver that reads none",
+        examples=["5e-5 m/s", {"map": "k_map", "unit": "m/s"}],
+        description="Hydraulic conductivity along the layers, the horizontal one.",
+        words="HK KX permeability",
+        fit="log",
+    )
+    Kv: PropertyValue | None = user(
+        None,
+        unit="m/s",
+        unset="K divided by K_over_Kv",
+        examples=["5e-6 m/s"],
+        description="Hydraulic conductivity across the layers, the vertical one.",
+        words="VKA K33 permeability",
+        fit="log",
+    )
+    K_over_Kv: float | None = user(
+        None,
+        gt=0,
+        unit="-",
+        unset="1, unless Kv is written",
+        examples=[10.0],
+        description="Ratio of the horizontal to the vertical conductivity. A larger one holds the "
+        "vertical flow back.",
+        words="anisotropy VKA",
+        fit="log",
+    )
+    Sy: PropertyValue | None = user(
+        None,
+        unit="-",
+        unset="assumed_Sy in a transient run",
+        examples=["2 %"],
+        description="Specific yield, the water a rock gives when its water table falls.",
+        words="drainable porosity storage",
+        fit="log",
+    )
+    Ss: PropertyValue | None = user(
+        None,
+        unit="1/m",
+        unset="assumed_Ss in a transient run",
+        examples=["1e-5 1/m"],
+        description="Specific storage, the water a full rock gives when its head falls.",
+        words="storage STO",
+        fit="log",
+    )
+    largest_anisotropy: float = dev(
+        1.0e4,
+        gt=1.0,
+        unit="-",
+        description="A warning says when K_over_Kv is above this. Kv written by mistake as a "
+        "ratio gives such a value.",
+    )
+    assumed_Sy: float = expert(
+        0.05,
+        gt=0,
+        le=1,
+        unit="-",
+        description="Specific yield of a transient run that writes no Sy. 0.05 is a weathered "
+        "bedrock.",
+    )
+    assumed_Ss: float = expert(
+        1e-5,
+        gt=0,
+        le=1e-3,
+        unit="1/m",
+        description="Specific storage of a transient run that writes no Ss. 1e-5 is a weathered "
+        "bedrock.",
+    )
+    K22: PropertyValue | None = expert(
+        None,
+        unit="m/s",
+        unset="K, the same in every horizontal direction",
+        examples=["1e-5 m/s"],
+        description="Hydraulic conductivity on the second horizontal axis, at a right angle to K.",
+        words="anisotropy KY HANI",
+        fit="log",
+    )
+    angle1: PropertyValue | None = expert(
+        None,
+        unit="degrees",
+        unset="the first axis is the x axis",
+        examples=[30.0],
+        description="Angle of the axis of K in the horizontal plane, from the x axis, "
+        "counterclockwise.",
+    )
+    angle2: PropertyValue | None = expert(
+        None,
+        unit="degrees",
+        unset="the axis of K is horizontal",
+        examples=[15.0],
+        description="Angle between the axis of K and the horizontal plane.",
+    )
+    angle3: PropertyValue | None = expert(
+        None,
+        unit="degrees",
+        unset="no rotation around the axis of K",
+        examples=[10.0],
+        description="Rotation of the two other axes around the axis of K.",
+    )
+
+    @model_validator(mode="after")
+    def _within_the_bounds(self) -> PropertyOptions:
+        """A property is written with K, inside its physical range, and an angle has no profile."""
+        for pid, field in properties_of(self, transient=False).items():
+            if self.K is None:
+                raise ValueError(f"{pid} is written without K, write K")
+            if pid.startswith("angle") and field.profile is not None:
+                raise ValueError(f"{pid} is an angle, a profile of the depth would scale it")
+            if field.value is not None:
+                si_value(pid, field.value)
+            elif field.values is not None:
+                zone_values(pid, field)
+            else:
+                to_si(1.0, field.unit, KINDS[pid])
+        return self
+
+
 # %% SI conversion and mapping
-
-
 def _bounded(pid: str, value: float, where: str | None = None) -> float:
     """Return a property value, refused outside its physical range.
 
@@ -612,222 +824,6 @@ def properties_of(options: PropertyOptions, *, transient: bool) -> dict[str, Pro
     return found
 
 
-# %% options, traits and rules
-
-
-class PropertyValue(Options):
-    """One property of [model]: a uniform value, a map, or a value per zone, with an optional profile."""
-
-    shorthand = "value"
-    choices = (
-        {
-            "value": (),
-            "map": ("unit", "mean", "sampling"),
-            "zones": ("unit", "values", "path", "key_column", "value_column", "sampling"),
-        },
-        {"values": (), "path": ("key_column", "value_column")},
-    )
-    ties = (needs_one(None, "value", "map", "zones"), needs_one("zones", "values", "path"))
-
-    value: float | str | None = user(
-        None,
-        unset="the property comes from map or zones",
-        examples=["5e-5 m/s"],
-        description="One value for the whole aquifer: a number in SI, or a text with its unit.",
-    )
-    map: str | None = user(
-        None,
-        unset="the property is value, or comes from zones",
-        examples=["k_map"],
-        description="Name of a map of [data.maps] that gives the property on each pixel.",
-    )
-    mean: Literal["arithmetic", "geometric", "harmonic"] | None = expert(
-        None,
-        unset="geometric for a conductivity, arithmetic for the others",
-        examples=["harmonic"],
-        description="Mean of the pixels of a cell. For a conductivity the geometric mean is the "
-        "one of a flow in two directions (Matheron, 1967).",
-    )
-    zones: str | None = user(
-        None,
-        unset="the property is value, or comes from map",
-        examples=["geology"],
-        description='Zones the property has one value on: an entry of [model.zones], or "geology" '
-        "for the map of [data.geology].",
-    )
-    values: dict[str, float | str] | None = user(
-        None,
-        min_length=1,
-        unset="the values of the zones come from path",
-        examples=[{"granite": "1e-6 m/s", "schist": "5e-6 m/s"}],
-        description="Value of each zone, by its name.",
-        fit="log",
-    )
-    path: Path | None = user(
-        None,
-        unset="the values of the zones are written in values",
-        examples=["k_by_zone.csv"],
-        description="CSV table with one row per zone, its name and its value.",
-    )
-    key_column: str = user("zone", description="Column of the table that holds the zone names.")
-    value_column: str = user("value", description="Column of the table that holds the values.")
-    unit: str | None = user(
-        None,
-        unset="SI",
-        examples=["m/day"],
-        description="Unit of the map, of the values of the zones or of the table. A map whose "
-        "entry in [data.maps] has a unit takes none here.",
-    )
-    factor: float = user(
-        1.0,
-        gt=0,
-        unit="-",
-        description="Number the value, the map or the values of the zones are multiplied by. It "
-        "calibrates a whole map with one number.",
-        fit="log",
-    )
-    profile: VerticalProfile | None = user(
-        None,
-        unset="the same value at every depth",
-        examples=["20 m"],
-        description="Factor that changes the property with the depth under the ground.",
-    )
-    sampling: CellSampling = dev(
-        CellSampling(), description="How a cell reads the pixels of a map, or the zones it holds."
-    )
-
-    @model_validator(mode="after")
-    def _complete(self) -> PropertyValue:
-        """No zone is called "catchment", which names a uniform value."""
-        if CATCHMENT in (self.values or {}):
-            raise ValueError(f"{CATCHMENT!r} names a uniform value, give the zone another name")
-        return self
-
-
-class PropertyOptions(Options):
-    """The keys of [model] that give the hydraulic properties of the aquifer."""
-
-    choices = ({"Kv": (), "K_over_Kv": ()},)
-
-    K: PropertyValue | None = user(
-        None,
-        unit="m/s",
-        unset="the model has no aquifer property, for a solver that reads none",
-        examples=["5e-5 m/s", {"map": "k_map", "unit": "m/s"}],
-        description="Hydraulic conductivity along the layers, the horizontal one.",
-        words="HK KX permeability",
-        fit="log",
-    )
-    Kv: PropertyValue | None = user(
-        None,
-        unit="m/s",
-        unset="K divided by K_over_Kv",
-        examples=["5e-6 m/s"],
-        description="Hydraulic conductivity across the layers, the vertical one.",
-        words="VKA K33 permeability",
-        fit="log",
-    )
-    K_over_Kv: float | None = user(
-        None,
-        gt=0,
-        unit="-",
-        unset="1, unless Kv is written",
-        examples=[10.0],
-        description="Ratio of the horizontal to the vertical conductivity. A larger one holds the "
-        "vertical flow back.",
-        words="anisotropy VKA",
-        fit="log",
-    )
-    Sy: PropertyValue | None = user(
-        None,
-        unit="-",
-        unset="assumed_Sy in a transient run",
-        examples=["2 %"],
-        description="Specific yield, the water a rock gives when its water table falls.",
-        words="drainable porosity storage",
-        fit="log",
-    )
-    Ss: PropertyValue | None = user(
-        None,
-        unit="1/m",
-        unset="assumed_Ss in a transient run",
-        examples=["1e-5 1/m"],
-        description="Specific storage, the water a full rock gives when its head falls.",
-        words="storage STO",
-        fit="log",
-    )
-    largest_anisotropy: float = dev(
-        1.0e4,
-        gt=1.0,
-        unit="-",
-        description="A warning says when K_over_Kv is above this. Kv written by mistake as a "
-        "ratio gives such a value.",
-    )
-    assumed_Sy: float = expert(
-        0.05,
-        gt=0,
-        le=1,
-        unit="-",
-        description="Specific yield of a transient run that writes no Sy. 0.05 is a weathered "
-        "bedrock.",
-    )
-    assumed_Ss: float = expert(
-        1e-5,
-        gt=0,
-        le=1e-3,
-        unit="1/m",
-        description="Specific storage of a transient run that writes no Ss. 1e-5 is a weathered "
-        "bedrock.",
-    )
-    K22: PropertyValue | None = expert(
-        None,
-        unit="m/s",
-        unset="K, the same in every horizontal direction",
-        examples=["1e-5 m/s"],
-        description="Hydraulic conductivity on the second horizontal axis, at a right angle to K.",
-        words="anisotropy KY HANI",
-        fit="log",
-    )
-    angle1: PropertyValue | None = expert(
-        None,
-        unit="degrees",
-        unset="the first axis is the x axis",
-        examples=[30.0],
-        description="Angle of the axis of K in the horizontal plane, from the x axis, "
-        "counterclockwise.",
-    )
-    angle2: PropertyValue | None = expert(
-        None,
-        unit="degrees",
-        unset="the axis of K is horizontal",
-        examples=[15.0],
-        description="Angle between the axis of K and the horizontal plane.",
-    )
-    angle3: PropertyValue | None = expert(
-        None,
-        unit="degrees",
-        unset="no rotation around the axis of K",
-        examples=[10.0],
-        description="Rotation of the two other axes around the axis of K.",
-    )
-
-    @model_validator(mode="after")
-    def _within_the_bounds(self) -> PropertyOptions:
-        """A property is written with K, inside its physical range, and an angle has no profile."""
-        for pid, field in properties_of(self, transient=False).items():
-            if self.K is None:
-                raise ValueError(f"{pid} is written without K, write K")
-            if pid.startswith("angle") and field.profile is not None:
-                raise ValueError(f"{pid} is an angle, a profile of the depth would scale it")
-            if field.value is not None:
-                si_value(pid, field.value)
-            elif field.values is not None:
-                zone_values(pid, field)
-            else:
-                to_si(1.0, field.unit, KINDS[pid])
-        return self
-
-
 # %% rules
 def maps_exist(model, data) -> str | None:
     """Every map a property or the column reads is declared in [data.maps].
@@ -1012,6 +1008,7 @@ def warn_a_storage_nobody_wrote(model, run, calibration) -> None:
         )
 
 
+# %% registry
 TRAITS = {
     "k_tensor": ("model", lambda model: any(getattr(model, pid) for pid in K_TENSOR_IDS)),
     "properties": (

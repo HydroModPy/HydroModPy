@@ -25,7 +25,61 @@ from hydromodpy.model.dated import Series, period_values
 from hydromodpy.options import Options, needs_one, user
 from hydromodpy.time import TimeAxis
 
+# %% options
+Index = Annotated[int, Field(ge=0)]
+Coordinate = Annotated[float, Field(allow_inf_nan=False)]
+ExtentShare = Annotated[float, Field(ge=0.0, le=1.0)]
 
+
+class WellOptions(Options):
+    """[model.wells.<name>] one well: where it sits, its layer and its rate."""
+
+    choices = ({"at": (), "cell": (), "share": ()},)
+    ties = (needs_one(None, "at", "cell", "share"),)
+
+    at: tuple[Coordinate, Coordinate] | None = user(
+        None,
+        unit="m",
+        unset="the well is placed by cell or share",
+        examples=[[331250.0, 6785400.0]],
+        description="Point [x, y] of the well in the CRS of the project.",
+    )
+    cell: tuple[Index, Index] | None = user(
+        None,
+        unset="the well is placed by at or share",
+        examples=[[4, 12]],
+        description="Cell [row, col] of the well, counted from 0, on a regular mesh.",
+    )
+    share: tuple[ExtentShare, ExtentShare] | None = user(
+        None,
+        unit="-",
+        unset="the well is placed by at or cell",
+        examples=[[0.5, 0.5]],
+        description="Place of the well as shares of the width and the height of the mesh, from "
+        "its south-west corner.",
+    )
+    layer: Index | None = user(
+        None,
+        unit="layers",
+        unset="the highest active layer",
+        examples=[1],
+        description="Layer the well takes its water from, counted from 0.",
+    )
+    rate: Series = user(
+        unit="m3/s",
+        examples=["-50 m3/day", {"path": "pumping.csv", "unit": "m3/day"}],
+        description="Discharge of the well. A negative rate pumps, a positive one injects.",
+        fit="linear",
+    )
+
+    @model_validator(mode="after")
+    def _rate_is_a_discharge(self) -> WellOptions:
+        """rate is a discharge."""
+        check_series(self.rate, "discharge")
+        return self
+
+
+# %% the wells
 @dataclass(frozen=True)
 class Well:
     """One well: its 0-based layer, cell id, and rate per period in m3/s (negative pumps).
@@ -223,61 +277,6 @@ def warn_of_wells_on_a_fixed_head(wells: Iterable[Well], held: Collection[tuple[
         )
 
 
-# %% options and rules
-
-Index = Annotated[int, Field(ge=0)]
-Coordinate = Annotated[float, Field(allow_inf_nan=False)]
-ExtentShare = Annotated[float, Field(ge=0.0, le=1.0)]
-
-
-class WellOptions(Options):
-    """[model.wells.<name>] one well: where it sits, its layer and its rate."""
-
-    choices = ({"at": (), "cell": (), "share": ()},)
-    ties = (needs_one(None, "at", "cell", "share"),)
-
-    at: tuple[Coordinate, Coordinate] | None = user(
-        None,
-        unit="m",
-        unset="the well is placed by cell or share",
-        examples=[[331250.0, 6785400.0]],
-        description="Point [x, y] of the well in the CRS of the project.",
-    )
-    cell: tuple[Index, Index] | None = user(
-        None,
-        unset="the well is placed by at or share",
-        examples=[[4, 12]],
-        description="Cell [row, col] of the well, counted from 0, on a regular mesh.",
-    )
-    share: tuple[ExtentShare, ExtentShare] | None = user(
-        None,
-        unit="-",
-        unset="the well is placed by at or cell",
-        examples=[[0.5, 0.5]],
-        description="Place of the well as shares of the width and the height of the mesh, from "
-        "its south-west corner.",
-    )
-    layer: Index | None = user(
-        None,
-        unit="layers",
-        unset="the highest active layer",
-        examples=[1],
-        description="Layer the well takes its water from, counted from 0.",
-    )
-    rate: Series = user(
-        unit="m3/s",
-        examples=["-50 m3/day", {"path": "pumping.csv", "unit": "m3/day"}],
-        description="Discharge of the well. A negative rate pumps, a positive one injects.",
-        fit="linear",
-    )
-
-    @model_validator(mode="after")
-    def _rate_is_a_discharge(self) -> WellOptions:
-        """rate is a discharge."""
-        check_series(self.rate, "discharge")
-        return self
-
-
 def well_point(
     options: WellOptions, west: float, south: float, east: float, north: float
 ) -> tuple[float, float] | None:
@@ -311,6 +310,7 @@ def well_point(
     )
 
 
+# %% rules
 def refuse_a_cell_address_on_an_irregular_mesh(model, mesh) -> str | None:
     """Refuse `cell = [row, col]` on a mesh engine without rows and columns.
 
@@ -347,6 +347,7 @@ def refuse_a_cell_address_on_an_irregular_mesh(model, mesh) -> str | None:
     )
 
 
+# %% registry
 TRAITS = {"wells": ("model.wells", bool)}
 
 RULES = {

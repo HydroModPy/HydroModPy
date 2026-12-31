@@ -52,10 +52,72 @@ NETWORK_TABLES = {
 """Role of a river network -> its table in a run."""
 
 
-# 1. Extraction from the DEM and D8 receivers.
+# %% options
+# 3. Options section.
+
+
+class Streams(Options):
+    """[site.streams] the river network drawn from the DEM by flow accumulation."""
+
+    threshold: float | str = user(
+        description="Where a river starts: the area that drains to the cell, or a number of "
+        "cells that drain to it. A smaller value draws a denser network.",
+        examples=["0.5 km2", "500 cells"],
+    )
+    prune: Length | None = expert(
+        None,
+        ge=0,
+        unset="every reach kept",
+        description="Reaches shorter than this are removed.",
+        examples=["200 m"],
+    )
+    order: bool = expert(True, description="Compute the Strahler order raster.")
+    links: bool = expert(True, description="Compute the raster that numbers the river links.")
+    all_vertices: bool = expert(
+        False,
+        description="Keep a vertex at every raster cell of the river lines, instead of the "
+        "bends only.",
+    )
+
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def _threshold_with_a_unit(cls, value: Any) -> Any:
+        """Keep the threshold as a text with its unit; a bare number has none."""
+        if not isinstance(value, str):
+            raise ValueError(
+                'site.streams.threshold needs its unit, for example "0.5 km2" or "500 cells"'
+            )
+        number, unit = parse(value)
+        text = unit.strip().lower()
+        if text in ("cell", "cells"):
+            if number <= 0.0:
+                raise ValueError("site.streams.threshold must be > 0")
+            return f"{number!r} cells"
+        if text and kind_of(text) == "area":
+            if float(to_si(number, text, "area")) <= 0.0:
+                raise ValueError("site.streams.threshold must be > 0")
+            return value.strip()
+        raise ValueError(f'site.streams.threshold {value!r}: write "0.5 km2" or "500 cells"')
+
+    @property
+    def threshold_area_m2(self) -> float | None:
+        """The threshold as a contributing area in m2, None for a cell count."""
+        number, unit = parse(str(self.threshold))
+        if unit.strip().lower() in ("cell", "cells"):
+            return None
+        return float(to_si(number, unit, "area"))
+
+    @property
+    def threshold_count(self) -> float | None:
+        """The threshold as an upstream cell count, None for an area."""
+        number, unit = parse(str(self.threshold))
+        return float(number) if unit.strip().lower() in ("cell", "cells") else None
 
 
 # %% the drawn network
+# 1. Extraction from the DEM and D8 receivers.
+
+
 def threshold_cells(options: Streams, cell: float) -> float:
     """Convert the stream initiation threshold to an upstream cell count.
 
@@ -492,65 +554,3 @@ def river_trace(network_frame) -> tuple:
     if network_frame is None or len(network_frame) == 0 or network_frame.crs is None:
         return ()
     return tuple(line_parts(network_frame.geometry.tolist()))
-
-
-# 3. Options section.
-
-
-# %% options
-class Streams(Options):
-    """[site.streams] the river network drawn from the DEM by flow accumulation."""
-
-    threshold: float | str = user(
-        description="Where a river starts: the area that drains to the cell, or a number of "
-        "cells that drain to it. A smaller value draws a denser network.",
-        examples=["0.5 km2", "500 cells"],
-    )
-    prune: Length | None = expert(
-        None,
-        ge=0,
-        unset="every reach kept",
-        description="Reaches shorter than this are removed.",
-        examples=["200 m"],
-    )
-    order: bool = expert(True, description="Compute the Strahler order raster.")
-    links: bool = expert(True, description="Compute the raster that numbers the river links.")
-    all_vertices: bool = expert(
-        False,
-        description="Keep a vertex at every raster cell of the river lines, instead of the "
-        "bends only.",
-    )
-
-    @field_validator("threshold", mode="before")
-    @classmethod
-    def _threshold_with_a_unit(cls, value: Any) -> Any:
-        """Keep the threshold as a text with its unit; a bare number has none."""
-        if not isinstance(value, str):
-            raise ValueError(
-                'site.streams.threshold needs its unit, for example "0.5 km2" or "500 cells"'
-            )
-        number, unit = parse(value)
-        text = unit.strip().lower()
-        if text in ("cell", "cells"):
-            if number <= 0.0:
-                raise ValueError("site.streams.threshold must be > 0")
-            return f"{number!r} cells"
-        if text and kind_of(text) == "area":
-            if float(to_si(number, text, "area")) <= 0.0:
-                raise ValueError("site.streams.threshold must be > 0")
-            return value.strip()
-        raise ValueError(f'site.streams.threshold {value!r}: write "0.5 km2" or "500 cells"')
-
-    @property
-    def threshold_area_m2(self) -> float | None:
-        """The threshold as a contributing area in m2, None for a cell count."""
-        number, unit = parse(str(self.threshold))
-        if unit.strip().lower() in ("cell", "cells"):
-            return None
-        return float(to_si(number, unit, "area"))
-
-    @property
-    def threshold_count(self) -> float | None:
-        """The threshold as an upstream cell count, None for an area."""
-        number, unit = parse(str(self.threshold))
-        return float(number) if unit.strip().lower() in ("cell", "cells") else None

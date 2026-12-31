@@ -40,6 +40,8 @@ inside functions, and its failure names the import to move.
    A `# %% title` line opens each section, so an editor such as VS Code or Spyder jumps from
    one to the next. A file above 600 lines must have sections, and
    `tests/architecture/test_sections.py` checks it.
+   The order is constants, options, the steps of the work, rules, registry. In `data/`, each
+   source is one section with its options, its private functions and its public function.
 2. An entry reads only the entries above it in the tree.
 3. A concept has one definition, in the file that computes it: the function, its Pydantic
    options class with units and bounds in `Field`, and its line in the dict at the end of the

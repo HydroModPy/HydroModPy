@@ -35,9 +35,197 @@ from hydromodpy.options import Options, rises, user
 from hydromodpy.time import TimeAxis, covers, mean_on_periods, starts
 from hydromodpy.units import parse, read_si, to_si
 
+# %% options
+SEASONS = ("winter", "spring", "summer", "autumn")
+"""December to February is the winter, and so on: the meteorological seasons."""
+
+RECORD_KEYS = ("date_column", "value_column", "date_format", "separator", "on_period")
+
+
+class _Values(Options):
+    """The ways of a series, for a whole run or for one piece of it."""
+
+    value: float | str | None = user(
+        None,
+        unset="the series is written another way",
+        examples=[2.0],
+        description="One value for the whole time, a number or a text with its unit.",
+    )
+    values: list[float] | None = user(
+        None,
+        min_length=1,
+        unset="the series is written another way",
+        examples=[[1.0, 2.0, 3.0]],
+        description="One value for each stress period, in their order.",
+    )
+    path: Path | None = user(
+        None,
+        unset="the series is written another way",
+        examples=["record.csv"],
+        description="CSV file with a column of dates and a column of values.",
+    )
+    date_column: str = user("date", description="Name of the column of the dates in the file.")
+    value_column: str = user("value", description="Name of the column of the values in the file.")
+    date_format: str | None = user(
+        None,
+        unset="the format is found from the dates",
+        examples=["%d/%m/%Y"],
+        description="How the dates of the file are written, in the codes of Python.",
+    )
+    separator: str = user(
+        ",", examples=[";"], description="Character between the columns of the file."
+    )
+    on_period: Literal["mean", "last"] = user(
+        "mean",
+        description="Value a period takes from the file: the mean over the period (mean), which "
+        "keeps the volume, or the last one at or before its start (last).",
+    )
+    by_month: list[float] | None = user(
+        None,
+        min_length=12,
+        max_length=12,
+        unset="the series is written another way",
+        examples=[[60, 45, 40, 20, 5, 0, 0, 0, 5, 20, 40, 55]],
+        description="Twelve values from January to December, which come back each year.",
+    )
+    by_season: dict[Literal["winter", "spring", "summer", "autumn"], float] | None = user(
+        None,
+        min_length=4,
+        unset="the series is written another way",
+        examples=[{"winter": 1.5, "spring": 0.8, "summer": 0.0, "autumn": 0.5}],
+        description="One value per season, which comes back each year. Winter is December to "
+        "February.",
+    )
+
+    short_form = {"type": ["number", "string", "array"]}
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """A bare number or text is the value, a bare list is one value per period.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for the series.
+
+        Returns
+        -------
+        Any
+            Table form, a list as `values` and a bare value as `value`.
+        """
+        if isinstance(value, dict | Options):
+            return value
+        return {"values": value} if isinstance(value, list | tuple) else {"value": value}
+
+
+class Piece(_Values):
+    """One entry of `pieces`: the series from a date to another."""
+
+    choices = ({"value": (), "path": RECORD_KEYS, "by_month": (), "by_season": ()},)
+    ties = (rises("start", "end", why="a piece ends after it starts"),)
+
+    start: datetime = user(
+        examples=["2015-01-01"], description="First day of the piece, or its first instant."
+    )
+    end: datetime | None = user(
+        None,
+        unset="the piece holds to the end of the run",
+        examples=["2016-01-01"],
+        description="Day the piece ends. That day is no longer in it.",
+    )
+
+    @model_validator(mode="after")
+    def _is_written(self) -> Piece:
+        """A piece is written as a value, a path, by_month or by_season, never as values."""
+        if self.values is not None:
+            raise ValueError("a piece takes a value or a record, not a value per period")
+        if not any(getattr(self, way) is not None for way in self.choices[0]):
+            raise ValueError("give the piece a value, a path, by_month or by_season")
+        return self
+
+
+class Series(_Values):
+    """A quantity along the periods of a run."""
+
+    choices = (
+        {
+            "value": (),
+            "values": (),
+            "path": RECORD_KEYS,
+            "by_month": (),
+            "by_season": (),
+            "pieces": (),
+        },
+    )
+
+    pieces: list[Piece] | None = user(
+        None,
+        min_length=1,
+        unset="one series holds for the whole run",
+        examples=[[{"start": "2015-01-01", "end": "2016-01-01", "value": 1.0}]],
+        description="Several series one after the other, each with its dates.",
+    )
+    unit: str | None = user(
+        None,
+        unset="the numbers are in SI: m3/s, m/s or m",
+        examples=["mm/day"],
+        description="Unit of the numbers of the series, those of the file included.",
+    )
+
+    @property
+    def constant(self) -> bool:
+        """Whether one value holds for the whole run. A solver writes it once."""
+        return self.value is not None
+
+    @model_validator(mode="after")
+    def _is_written_once(self) -> Series:
+        """The series is written in one way, its unit once, and its pieces follow one another."""
+        if not any(getattr(self, way) is not None for way in self.choices[0]):
+            raise ValueError("give a value, values, a path, by_month, by_season or pieces")
+        texts = [self.value, *(piece.value for piece in self.pieces or ())]
+        if self.unit is not None and any(isinstance(text, str) for text in texts):
+            raise ValueError("a value with its unit in the text takes no unit beside it")
+        for before, after in pairwise(self.pieces or ()):
+            if after.start <= before.start or (before.end or after.start) > after.start:
+                raise ValueError("write the pieces in the order of their dates, without overlap")
+        return self
+
+
+def _unit_is_written(series: Series) -> Series:
+    """Refuse bare numbers for a rate: nobody thinks of rain in m/s.
+
+    Parameters
+    ----------
+    series : Series
+        Series validated by Pydantic.
+
+    Returns
+    -------
+    Series
+        Same series.
+
+    Raises
+    ------
+    ValueError
+        When a nonzero bare number or a record has no unit.
+    """
+    parts = (series, *(series.pieces or ()))
+    given = [part.value for part in parts] + [series.values]
+    given += [part.by_month for part in parts if part.by_month]
+    given += [list(part.by_season.values()) for part in parts if part.by_season]
+    # "0.8" in quotes has no unit either, only its zero is clear
+    read = [(v, "") if not isinstance(v, str) else parse(v) for v in given if v is not None]
+    bare = any(np.any(number) and not unit for number, unit in read)
+    if series.unit is None and (bare or any(part.path is not None for part in parts)):
+        raise ValueError('write the unit of the numbers, for example unit = "mm/day"')
+    return series
+
+
+RateSeries = Annotated[Series, AfterValidator(_unit_is_written)]
+"""A series of rain, recharge or evaporation: its unit is written."""
+
+
 # %% period resampling
-
-
 def period_values(
     series: Series,
     time: TimeAxis,
@@ -366,194 +554,3 @@ def _raw_values(
     if series.by_month is not None or series.by_season is not None:
         return _yearly_values(series, time)
     return _piece_values(series, time, folder, policy, label, kind)
-
-
-# %% options
-
-SEASONS = ("winter", "spring", "summer", "autumn")
-"""December to February is the winter, and so on: the meteorological seasons."""
-
-RECORD_KEYS = ("date_column", "value_column", "date_format", "separator", "on_period")
-
-
-class _Values(Options):
-    """The ways of a series, for a whole run or for one piece of it."""
-
-    value: float | str | None = user(
-        None,
-        unset="the series is written another way",
-        examples=[2.0],
-        description="One value for the whole time, a number or a text with its unit.",
-    )
-    values: list[float] | None = user(
-        None,
-        min_length=1,
-        unset="the series is written another way",
-        examples=[[1.0, 2.0, 3.0]],
-        description="One value for each stress period, in their order.",
-    )
-    path: Path | None = user(
-        None,
-        unset="the series is written another way",
-        examples=["record.csv"],
-        description="CSV file with a column of dates and a column of values.",
-    )
-    date_column: str = user("date", description="Name of the column of the dates in the file.")
-    value_column: str = user("value", description="Name of the column of the values in the file.")
-    date_format: str | None = user(
-        None,
-        unset="the format is found from the dates",
-        examples=["%d/%m/%Y"],
-        description="How the dates of the file are written, in the codes of Python.",
-    )
-    separator: str = user(
-        ",", examples=[";"], description="Character between the columns of the file."
-    )
-    on_period: Literal["mean", "last"] = user(
-        "mean",
-        description="Value a period takes from the file: the mean over the period (mean), which "
-        "keeps the volume, or the last one at or before its start (last).",
-    )
-    by_month: list[float] | None = user(
-        None,
-        min_length=12,
-        max_length=12,
-        unset="the series is written another way",
-        examples=[[60, 45, 40, 20, 5, 0, 0, 0, 5, 20, 40, 55]],
-        description="Twelve values from January to December, which come back each year.",
-    )
-    by_season: dict[Literal["winter", "spring", "summer", "autumn"], float] | None = user(
-        None,
-        min_length=4,
-        unset="the series is written another way",
-        examples=[{"winter": 1.5, "spring": 0.8, "summer": 0.0, "autumn": 0.5}],
-        description="One value per season, which comes back each year. Winter is December to "
-        "February.",
-    )
-
-    short_form = {"type": ["number", "string", "array"]}
-
-    @classmethod
-    def expand(cls, value: Any) -> Any:
-        """A bare number or text is the value, a bare list is one value per period.
-
-        Parameters
-        ----------
-        value : Any
-            Value written for the series.
-
-        Returns
-        -------
-        Any
-            Table form, a list as `values` and a bare value as `value`.
-        """
-        if isinstance(value, dict | Options):
-            return value
-        return {"values": value} if isinstance(value, list | tuple) else {"value": value}
-
-
-class Piece(_Values):
-    """One entry of `pieces`: the series from a date to another."""
-
-    choices = ({"value": (), "path": RECORD_KEYS, "by_month": (), "by_season": ()},)
-    ties = (rises("start", "end", why="a piece ends after it starts"),)
-
-    start: datetime = user(
-        examples=["2015-01-01"], description="First day of the piece, or its first instant."
-    )
-    end: datetime | None = user(
-        None,
-        unset="the piece holds to the end of the run",
-        examples=["2016-01-01"],
-        description="Day the piece ends. That day is no longer in it.",
-    )
-
-    @model_validator(mode="after")
-    def _is_written(self) -> Piece:
-        """A piece is written as a value, a path, by_month or by_season, never as values."""
-        if self.values is not None:
-            raise ValueError("a piece takes a value or a record, not a value per period")
-        if not any(getattr(self, way) is not None for way in self.choices[0]):
-            raise ValueError("give the piece a value, a path, by_month or by_season")
-        return self
-
-
-class Series(_Values):
-    """A quantity along the periods of a run."""
-
-    choices = (
-        {
-            "value": (),
-            "values": (),
-            "path": RECORD_KEYS,
-            "by_month": (),
-            "by_season": (),
-            "pieces": (),
-        },
-    )
-
-    pieces: list[Piece] | None = user(
-        None,
-        min_length=1,
-        unset="one series holds for the whole run",
-        examples=[[{"start": "2015-01-01", "end": "2016-01-01", "value": 1.0}]],
-        description="Several series one after the other, each with its dates.",
-    )
-    unit: str | None = user(
-        None,
-        unset="the numbers are in SI: m3/s, m/s or m",
-        examples=["mm/day"],
-        description="Unit of the numbers of the series, those of the file included.",
-    )
-
-    @property
-    def constant(self) -> bool:
-        """Whether one value holds for the whole run. A solver writes it once."""
-        return self.value is not None
-
-    @model_validator(mode="after")
-    def _is_written_once(self) -> Series:
-        """The series is written in one way, its unit once, and its pieces follow one another."""
-        if not any(getattr(self, way) is not None for way in self.choices[0]):
-            raise ValueError("give a value, values, a path, by_month, by_season or pieces")
-        texts = [self.value, *(piece.value for piece in self.pieces or ())]
-        if self.unit is not None and any(isinstance(text, str) for text in texts):
-            raise ValueError("a value with its unit in the text takes no unit beside it")
-        for before, after in pairwise(self.pieces or ()):
-            if after.start <= before.start or (before.end or after.start) > after.start:
-                raise ValueError("write the pieces in the order of their dates, without overlap")
-        return self
-
-
-def _unit_is_written(series: Series) -> Series:
-    """Refuse bare numbers for a rate: nobody thinks of rain in m/s.
-
-    Parameters
-    ----------
-    series : Series
-        Series validated by Pydantic.
-
-    Returns
-    -------
-    Series
-        Same series.
-
-    Raises
-    ------
-    ValueError
-        When a nonzero bare number or a record has no unit.
-    """
-    parts = (series, *(series.pieces or ()))
-    given = [part.value for part in parts] + [series.values]
-    given += [part.by_month for part in parts if part.by_month]
-    given += [list(part.by_season.values()) for part in parts if part.by_season]
-    # "0.8" in quotes has no unit either, only its zero is clear
-    read = [(v, "") if not isinstance(v, str) else parse(v) for v in given if v is not None]
-    bare = any(np.any(number) and not unit for number, unit in read)
-    if series.unit is None and (bare or any(part.path is not None for part in parts)):
-        raise ValueError('write the unit of the numbers, for example unit = "mm/day"')
-    return series
-
-
-RateSeries = Annotated[Series, AfterValidator(_unit_is_written)]
-"""A series of rain, recharge or evaporation: its unit is written."""

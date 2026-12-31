@@ -34,6 +34,7 @@ from hydromodpy.mesh.quality import DECLARATIONS
 from hydromodpy.options import Numbers, Options, dev, expert, needs_one, rises, user
 from hydromodpy.units import as_length, kind_of, parse, read_si
 
+# %% options
 ORIGIN_STEP_M = 1000.0  # km-rounded origin shift for numerically stable polygon overlays
 CELLS_PER_BATCH = 4096  # cells evaluated per batch during midpoint lattice sampling
 
@@ -74,6 +75,79 @@ class CellSampling(Numbers):
     )
 
 
+class ZoneOptions(Options):
+    """[model.zones.<name>] zones cut by lines or by circles, and the name of each zone.
+
+    `x` and `y` cut bands across the domain and `radii` cuts rings around `centre`. A cut is a
+    coordinate or a radius in m, or a share of the extent of the domain as a text ("30 %"); the
+    share of a radius is of the largest circle inside the domain.
+    """
+
+    choices = ({"x": (), "y": (), "radii": ("centre",)},)
+    ties = (needs_one(None, "x", "y", "radii"),)
+
+    x: list[float | str] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the zones are cut another way",
+        examples=[["30 %", "60 %"]],
+        description="Eastings of the lines that cut the domain, from west to east: coordinates, or "
+        "shares of its width.",
+    )
+    y: list[float | str] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the zones are cut another way",
+        examples=[["50 %"]],
+        description="Northings of the lines that cut the domain, from south to north: coordinates, "
+        "or shares of its height.",
+    )
+    radii: list[float | str] | None = user(
+        None,
+        min_length=1,
+        unit="m",
+        unset="the zones are cut another way",
+        examples=[["200 m", "500 m"]],
+        description="Radii of the circles that cut the domain, from the centre out: lengths, or "
+        "shares of the largest circle inside the domain.",
+    )
+    centre: tuple[float, float] | None = user(
+        None,
+        unit="m",
+        unset="the centre of the domain",
+        examples=[[352000.0, 6790000.0]],
+        description="Easting and northing of the centre of the circles.",
+    )
+    names: list[str] = user(
+        examples=[["valley", "slope", "plateau"]],
+        description="Name of each zone, in the order of the cuts, one more than them.",
+    )
+    samples: int = expert(
+        8,
+        ge=2,
+        unit="-",
+        description="Points along the side of a cell that measure the share of each zone in it. "
+        "More of them follow the cuts more closely.",
+    )
+
+    @model_validator(mode="after")
+    def _one_name_per_zone(self) -> ZoneOptions:
+        """The cuts go up, a share is between 0 and 100 %, and each zone has its own name."""
+        cuts = self.cuts
+        _within((0.0, 1.0), cuts, "the domain")
+        if len(self.names) != len(cuts) + 1 or len(set(self.names)) != len(self.names):
+            raise ValueError(f"{len(cuts)} cuts make {len(cuts) + 1} zones, give each its own name")
+        return self
+
+    @property
+    def cuts(self) -> list[float | str]:
+        """The cuts as written."""
+        return self.x or self.y or self.radii or []
+
+
+# %% bands and rings
 @dataclass(frozen=True)
 class Bands:
     """Axis-aligned bands: zone i spans [cuts[i - 1], cuts[i]), cut boundaries go up.
@@ -398,8 +472,6 @@ def zone_locator(support: Support) -> Callable[[np.ndarray, np.ndarray], np.ndar
 
 
 # %% cell sampling lattices
-
-
 @cache
 def quad_weights(n: int) -> np.ndarray:
     """Bilinear weights (n^2, 4) of an n x n midpoint lattice over a quadrilateral.
@@ -532,8 +604,6 @@ def grid_points(grid: Grid, cells: np.ndarray, n: int) -> tuple[np.ndarray, np.n
 
 
 # %% zone fractions
-
-
 def _sampled(grid: Grid, support: RasterZones | Bands | Rings) -> np.ndarray:
     """Fraction of each zone among the sampled points of every cell.
 
@@ -665,81 +735,7 @@ def zone_fractions(
     return ZoneFractions(keys, whole, source, int(named.size))
 
 
-# %% options, builders and contacts
-
-
-class ZoneOptions(Options):
-    """[model.zones.<name>] zones cut by lines or by circles, and the name of each zone.
-
-    `x` and `y` cut bands across the domain and `radii` cuts rings around `centre`. A cut is a
-    coordinate or a radius in m, or a share of the extent of the domain as a text ("30 %"); the
-    share of a radius is of the largest circle inside the domain.
-    """
-
-    choices = ({"x": (), "y": (), "radii": ("centre",)},)
-    ties = (needs_one(None, "x", "y", "radii"),)
-
-    x: list[float | str] | None = user(
-        None,
-        min_length=1,
-        unit="m",
-        unset="the zones are cut another way",
-        examples=[["30 %", "60 %"]],
-        description="Eastings of the lines that cut the domain, from west to east: coordinates, or "
-        "shares of its width.",
-    )
-    y: list[float | str] | None = user(
-        None,
-        min_length=1,
-        unit="m",
-        unset="the zones are cut another way",
-        examples=[["50 %"]],
-        description="Northings of the lines that cut the domain, from south to north: coordinates, "
-        "or shares of its height.",
-    )
-    radii: list[float | str] | None = user(
-        None,
-        min_length=1,
-        unit="m",
-        unset="the zones are cut another way",
-        examples=[["200 m", "500 m"]],
-        description="Radii of the circles that cut the domain, from the centre out: lengths, or "
-        "shares of the largest circle inside the domain.",
-    )
-    centre: tuple[float, float] | None = user(
-        None,
-        unit="m",
-        unset="the centre of the domain",
-        examples=[[352000.0, 6790000.0]],
-        description="Easting and northing of the centre of the circles.",
-    )
-    names: list[str] = user(
-        examples=[["valley", "slope", "plateau"]],
-        description="Name of each zone, in the order of the cuts, one more than them.",
-    )
-    samples: int = expert(
-        8,
-        ge=2,
-        unit="-",
-        description="Points along the side of a cell that measure the share of each zone in it. "
-        "More of them follow the cuts more closely.",
-    )
-
-    @model_validator(mode="after")
-    def _one_name_per_zone(self) -> ZoneOptions:
-        """The cuts go up, a share is between 0 and 100 %, and each zone has its own name."""
-        cuts = self.cuts
-        _within((0.0, 1.0), cuts, "the domain")
-        if len(self.names) != len(cuts) + 1 or len(set(self.names)) != len(self.names):
-            raise ValueError(f"{len(cuts)} cuts make {len(cuts) + 1} zones, give each its own name")
-        return self
-
-    @property
-    def cuts(self) -> list[float | str]:
-        """The cuts as written."""
-        return self.x or self.y or self.radii or []
-
-
+# %% the supports of a parameter
 def _within(span: tuple[float, float], cuts: list[float | str], what: str) -> list[float]:
     """The cuts in m, a share (`"30 %"`) read along `span`. They increase, strictly inside it.
 

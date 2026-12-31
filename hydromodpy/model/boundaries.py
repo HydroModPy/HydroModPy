@@ -38,8 +38,243 @@ from hydromodpy.options import Options, dev, expert, user
 from hydromodpy.time import TimeAxis, undated
 from hydromodpy.units import Length, read_si, to_si
 
+# %% constants
 SIDE_ORDER = ("west", "east", "north", "south")
 """Box sides in merge order: a later side wins a corner cell shared by two sides."""
+
+
+# %% options
+def check_series(series: Series, kind: str, *, non_negative: bool = False) -> None:
+    """Check that the unit of `series` is one of `kind` and that its numbers can be read.
+
+    Parameters
+    ----------
+    series : Series
+        Series written in the project.
+    kind : str
+        Physical kind the unit must belong to.
+    non_negative : bool, optional
+        True to refuse negative values.
+
+    Raises
+    ------
+    ValueError
+        When the unit does not fit, a number is not finite, or a value is negative.
+    """
+    if series.unit is not None:
+        to_si(1.0, series.unit, kind)
+    numbers = written_numbers(series, kind)
+    if not np.all(np.isfinite(numbers)):
+        raise ValueError("values must be finite numbers")
+    if non_negative and np.any(numbers < 0.0):
+        raise ValueError("values must be >= 0")
+
+
+def written_numbers(series: Series, kind: str) -> np.ndarray:
+    """Every number written in `series`, records apart, in SI.
+
+    Parameters
+    ----------
+    series : Series
+        Series written in the project.
+    kind : str
+        Physical kind of the quantity.
+
+    Returns
+    -------
+    np.ndarray
+        Written numbers in SI.
+    """
+    numbers: list[float] = []
+    for part in (series, *(series.pieces or ())):
+        plain = [*(part.values or ()), *(part.by_month or ()), *(part.by_season or {}).values()]
+        if isinstance(part.value, str):
+            numbers.append(read_si(part.value, kind))
+        elif part.value is not None:
+            plain.append(part.value)
+        numbers += list(np.atleast_1d(to_si(np.asarray(plain, dtype=float), series.unit, kind)))
+    return np.asarray(numbers, dtype=float)
+
+
+Conductance = Annotated[
+    float, BeforeValidator(lambda v: read_si(v, "diffusivity"), json_schema_input_type=float | str)
+]
+
+
+class BoundaryOptions(Series):
+    """[model.boundaries.<place>] a head in m on a side, on the sea or on named cells.
+
+    The cells are held at this head, or exchange with a water body of this head when `conductance`
+    is written.
+    """
+
+    choices = (
+        {
+            "value": (),
+            "values": (),
+            "path": RECORD_KEYS,
+            "by_month": (),
+            "by_season": (),
+            "pieces": (),
+            "level": (),
+        },
+    )
+
+    level: Literal["mean", "record"] | None = user(
+        None,
+        unset="the head is written",
+        examples=["mean"],
+        description="For the ocean, how [data.sea_level] is read: the mean of the record for the "
+        "whole run (mean), or its mean on each period (record). A steady period takes the mean of "
+        "the record.",
+    )
+    cells: str | None = user(
+        None,
+        unset="the side of the model the table is named after",
+        examples=["west"],
+        description="Side of the model, or group of cells of the mesh, that holds this head.",
+    )
+    conductance: Conductance | None = user(
+        None,
+        gt=0.0,
+        unit="m2/s",
+        unset="the cells are held at the head",
+        examples=["1e-4 m2/s"],
+        description="Makes the head the one of a far water body: each cell takes conductance * "
+        "(head - head of the cell) from it, or gives it when it is lower. It is the conductance of "
+        "one cell, shared by its layers by thickness, so smaller cells need a smaller one. Read by "
+        "MODFLOW 6 only.",
+        words="GHB general head boundary",
+        fit="log",
+    )
+
+    @model_validator(mode="after")
+    def _is_written_once(self) -> BoundaryOptions:
+        """The head is written in one way, or level reads it from the record of the sea level."""
+        if self.level is None:
+            super()._is_written_once()
+            check_series(self, "length")
+        return self
+
+
+def check_boundaries(boundaries: dict[str, BoundaryOptions]) -> dict[str, BoundaryOptions]:
+    """Refuse a `[model.boundaries]` table that names no place, or a key of another place."""
+    for name, bc in boundaries.items():
+        if name == "ocean" and bc.cells is not None:
+            raise ValueError("boundaries.ocean is the cells under the sea level: remove cells")
+        if name == "ocean" and bc.conductance is not None:
+            raise ValueError("boundaries.ocean is held at the sea level: remove conductance")
+        if name == "stream" and bc.conductance is not None:
+            # the discharge counts the flux of its fixed heads, and would miss this exchange
+            raise ValueError(
+                "boundaries.stream is a river held at its head: write [model.streams] for a river "
+                "with a bed, or give the boundary another name"
+            )
+        if name != "ocean" and bc.level is not None:
+            raise ValueError(f"boundaries.{name}: level is for ocean, write a head")
+        if name not in BOUNDARIES and bc.cells is None:
+            raise ValueError(
+                f"boundaries.{name}: write {', '.join(BOUNDARIES)}, or add cells = '<cell group>'"
+            )
+    return boundaries
+
+
+class DrainOptions(Options):
+    """[model] drain: drainage at the ground, `true`, a conductance, or a table."""
+
+    conductance: Series | None = user(
+        None,
+        unit="m2/s",
+        unset="K * area of the cell / bed_thickness",
+        examples=["1e-3 m2/s"],
+        description="Conductance of the drain of one cell. A larger one keeps the water table "
+        "closer to the ground. 0 reads it from K, as when it is unset.",
+        fit="log",
+    )
+    bed_thickness: Length = expert(
+        1.0,
+        gt=0.0,
+        description="Thickness the water crosses to come out, when the conductance is read from "
+        "K. A thinner one drains more easily.",
+    )
+    floor: Conductance = dev(
+        1e-12,
+        ge=0.0,
+        unit="m2/s",
+        description="Least conductance of a drain. It keeps every open cell drained where K is "
+        "nearly 0.",
+    )
+    area_ratio: float = dev(
+        2.0,
+        gt=1.0,
+        unit="-",
+        description="A warning says when `conductance` is written and the largest drained cell is "
+        "this many times larger than the smallest.",
+    )
+    band_depth: Length = expert(
+        0.0,
+        ge=0.0,
+        description="Depth under the ground over which the drainage grows to its full rate. The "
+        "drain then sits at half of it. A deeper band helps the solver converge.",
+    )
+    skip_depressions: bool = expert(
+        False,
+        description="Close the drain of the cells of closed depressions, where the water cannot "
+        "run away.",
+    )
+    cells: str | None = user(
+        None,
+        unset="every open cell",
+        examples=["west"],
+        description="Side of the model, or group of cells of the mesh, that drains. Read by "
+        "MODFLOW only.",
+    )
+
+    short_form = {"description": "true, a conductance or a series of conductances"}
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """`true` is the default table, a bare value or a series is the conductance.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for `[model] drain`.
+
+        Returns
+        -------
+        Any
+            Table form, None for `false`.
+        """
+        if value is True or value is False:
+            return {} if value else None
+        if isinstance(value, dict):
+            series = BoundaryOptions.choices[0].keys() - {"level"}
+            return {"conductance": value} if series & value.keys() else value
+        return value if isinstance(value, Options) else {"conductance": value}
+
+    @model_validator(mode="after")
+    def _valid_conductance(self) -> DrainOptions:
+        """conductance is a conductance, 0 or more."""
+        if self.conductance is not None:
+            check_series(self.conductance, "diffusivity", non_negative=True)
+        return self
+
+
+def drain_or_none(value: Any) -> Any:
+    """`drain = false` is no drain.
+
+    Parameters
+    ----------
+    value : Any
+        Value written for `[model] drain`.
+
+    Returns
+    -------
+    Any
+        None for `false`, else the value unchanged.
+    """
+    return None if value is False else value
 
 
 # %% records
@@ -155,8 +390,6 @@ def traits_read(kinds: Iterable[type]) -> frozenset[str]:
 
 
 # %% cells, heads and conductances
-
-
 def resolve_cells(grid: Grid, label: str, where: str) -> np.ndarray:
     """Sorted cell ids selected by a side name (`west`, ...) or mesh label.
 
@@ -803,242 +1036,7 @@ def build_boundaries(
     return tuple(out)
 
 
-# %% options, registries and rules
-
-
-def check_series(series: Series, kind: str, *, non_negative: bool = False) -> None:
-    """Check that the unit of `series` is one of `kind` and that its numbers can be read.
-
-    Parameters
-    ----------
-    series : Series
-        Series written in the project.
-    kind : str
-        Physical kind the unit must belong to.
-    non_negative : bool, optional
-        True to refuse negative values.
-
-    Raises
-    ------
-    ValueError
-        When the unit does not fit, a number is not finite, or a value is negative.
-    """
-    if series.unit is not None:
-        to_si(1.0, series.unit, kind)
-    numbers = written_numbers(series, kind)
-    if not np.all(np.isfinite(numbers)):
-        raise ValueError("values must be finite numbers")
-    if non_negative and np.any(numbers < 0.0):
-        raise ValueError("values must be >= 0")
-
-
-def written_numbers(series: Series, kind: str) -> np.ndarray:
-    """Every number written in `series`, records apart, in SI.
-
-    Parameters
-    ----------
-    series : Series
-        Series written in the project.
-    kind : str
-        Physical kind of the quantity.
-
-    Returns
-    -------
-    np.ndarray
-        Written numbers in SI.
-    """
-    numbers: list[float] = []
-    for part in (series, *(series.pieces or ())):
-        plain = [*(part.values or ()), *(part.by_month or ()), *(part.by_season or {}).values()]
-        if isinstance(part.value, str):
-            numbers.append(read_si(part.value, kind))
-        elif part.value is not None:
-            plain.append(part.value)
-        numbers += list(np.atleast_1d(to_si(np.asarray(plain, dtype=float), series.unit, kind)))
-    return np.asarray(numbers, dtype=float)
-
-
-Conductance = Annotated[
-    float, BeforeValidator(lambda v: read_si(v, "diffusivity"), json_schema_input_type=float | str)
-]
-
-
-class BoundaryOptions(Series):
-    """[model.boundaries.<place>] a head in m on a side, on the sea or on named cells.
-
-    The cells are held at this head, or exchange with a water body of this head when `conductance`
-    is written.
-    """
-
-    choices = (
-        {
-            "value": (),
-            "values": (),
-            "path": RECORD_KEYS,
-            "by_month": (),
-            "by_season": (),
-            "pieces": (),
-            "level": (),
-        },
-    )
-
-    level: Literal["mean", "record"] | None = user(
-        None,
-        unset="the head is written",
-        examples=["mean"],
-        description="For the ocean, how [data.sea_level] is read: the mean of the record for the "
-        "whole run (mean), or its mean on each period (record). A steady period takes the mean of "
-        "the record.",
-    )
-    cells: str | None = user(
-        None,
-        unset="the side of the model the table is named after",
-        examples=["west"],
-        description="Side of the model, or group of cells of the mesh, that holds this head.",
-    )
-    conductance: Conductance | None = user(
-        None,
-        gt=0.0,
-        unit="m2/s",
-        unset="the cells are held at the head",
-        examples=["1e-4 m2/s"],
-        description="Makes the head the one of a far water body: each cell takes conductance * "
-        "(head - head of the cell) from it, or gives it when it is lower. It is the conductance of "
-        "one cell, shared by its layers by thickness, so smaller cells need a smaller one. Read by "
-        "MODFLOW 6 only.",
-        words="GHB general head boundary",
-        fit="log",
-    )
-
-    @model_validator(mode="after")
-    def _is_written_once(self) -> BoundaryOptions:
-        """The head is written in one way, or level reads it from the record of the sea level."""
-        if self.level is None:
-            super()._is_written_once()
-            check_series(self, "length")
-        return self
-
-
-def check_boundaries(boundaries: dict[str, BoundaryOptions]) -> dict[str, BoundaryOptions]:
-    """Refuse a `[model.boundaries]` table that names no place, or a key of another place."""
-    for name, bc in boundaries.items():
-        if name == "ocean" and bc.cells is not None:
-            raise ValueError("boundaries.ocean is the cells under the sea level: remove cells")
-        if name == "ocean" and bc.conductance is not None:
-            raise ValueError("boundaries.ocean is held at the sea level: remove conductance")
-        if name == "stream" and bc.conductance is not None:
-            # the discharge counts the flux of its fixed heads, and would miss this exchange
-            raise ValueError(
-                "boundaries.stream is a river held at its head: write [model.streams] for a river "
-                "with a bed, or give the boundary another name"
-            )
-        if name != "ocean" and bc.level is not None:
-            raise ValueError(f"boundaries.{name}: level is for ocean, write a head")
-        if name not in BOUNDARIES and bc.cells is None:
-            raise ValueError(
-                f"boundaries.{name}: write {', '.join(BOUNDARIES)}, or add cells = '<cell group>'"
-            )
-    return boundaries
-
-
-class DrainOptions(Options):
-    """[model] drain: drainage at the ground, `true`, a conductance, or a table."""
-
-    conductance: Series | None = user(
-        None,
-        unit="m2/s",
-        unset="K * area of the cell / bed_thickness",
-        examples=["1e-3 m2/s"],
-        description="Conductance of the drain of one cell. A larger one keeps the water table "
-        "closer to the ground. 0 reads it from K, as when it is unset.",
-        fit="log",
-    )
-    bed_thickness: Length = expert(
-        1.0,
-        gt=0.0,
-        description="Thickness the water crosses to come out, when the conductance is read from "
-        "K. A thinner one drains more easily.",
-    )
-    floor: Conductance = dev(
-        1e-12,
-        ge=0.0,
-        unit="m2/s",
-        description="Least conductance of a drain. It keeps every open cell drained where K is "
-        "nearly 0.",
-    )
-    area_ratio: float = dev(
-        2.0,
-        gt=1.0,
-        unit="-",
-        description="A warning says when `conductance` is written and the largest drained cell is "
-        "this many times larger than the smallest.",
-    )
-    band_depth: Length = expert(
-        0.0,
-        ge=0.0,
-        description="Depth under the ground over which the drainage grows to its full rate. The "
-        "drain then sits at half of it. A deeper band helps the solver converge.",
-    )
-    skip_depressions: bool = expert(
-        False,
-        description="Close the drain of the cells of closed depressions, where the water cannot "
-        "run away.",
-    )
-    cells: str | None = user(
-        None,
-        unset="every open cell",
-        examples=["west"],
-        description="Side of the model, or group of cells of the mesh, that drains. Read by "
-        "MODFLOW only.",
-    )
-
-    short_form = {"description": "true, a conductance or a series of conductances"}
-
-    @classmethod
-    def expand(cls, value: Any) -> Any:
-        """`true` is the default table, a bare value or a series is the conductance.
-
-        Parameters
-        ----------
-        value : Any
-            Value written for `[model] drain`.
-
-        Returns
-        -------
-        Any
-            Table form, None for `false`.
-        """
-        if value is True or value is False:
-            return {} if value else None
-        if isinstance(value, dict):
-            series = BoundaryOptions.choices[0].keys() - {"level"}
-            return {"conductance": value} if series & value.keys() else value
-        return value if isinstance(value, Options) else {"conductance": value}
-
-    @model_validator(mode="after")
-    def _valid_conductance(self) -> DrainOptions:
-        """conductance is a conductance, 0 or more."""
-        if self.conductance is not None:
-            check_series(self.conductance, "diffusivity", non_negative=True)
-        return self
-
-
-def drain_or_none(value: Any) -> Any:
-    """`drain = false` is no drain.
-
-    Parameters
-    ----------
-    value : Any
-        Value written for `[model] drain`.
-
-    Returns
-    -------
-    Any
-        None for `false`, else the value unchanged.
-    """
-    return None if value is False else value
-
-
+# %% rules
 def refuse_a_steady_run_without_an_outlet(model, data, run, mesh) -> str | None:
     """Refuse a steady run whose recharge has nowhere to leave the aquifer.
 
@@ -1110,6 +1108,7 @@ def _set(drain: DrainOptions | None, key: str) -> bool:
     return drain is not None and getattr(drain, key) != DrainOptions.model_fields[key].default
 
 
+# %% registry
 BOUNDARIES = {
     "west": "west",
     "east": "east",
@@ -1118,7 +1117,6 @@ BOUNDARIES = {
     "ocean": "top",
 }
 """Named places of `[model.boundaries]` -> the face of the box, or the top."""
-
 
 TRAITS = {
     "west": ("model.boundaries", lambda bc: "west" in bc),

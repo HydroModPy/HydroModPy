@@ -37,7 +37,222 @@ from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.streams import active_channel
 from hydromodpy.units import Length
 
+# %% options
 GRID_MATCH_RTOL = 1e-9  # relative tolerance on bounds and step sizes vs DEM
+
+
+class Thickness(Options):
+    """[model.thickness] the aquifer thickness under the ground: one value, or a map."""
+
+    shorthand = "value"
+    choices = ({"value": (), "map": ("scale", "offset", "min_thickness")},)
+    ties = (needs_one(None, "value", "map"),)
+
+    value: Length | None = user(
+        None,
+        gt=0,
+        unit="m",
+        unset="the thickness comes from map",
+        examples=["30 m"],
+        description="Thickness of the aquifer, the same under every point of the ground.",
+    )
+    map: str | None = user(
+        None,
+        unset="the thickness is value",
+        examples=["weathered_thickness"],
+        description="Name of a map of [data.maps] that gives the thickness, in m.",
+    )
+    scale: float = user(
+        1.0,
+        gt=0,
+        unit="-",
+        description="Factor on the map, one number to calibrate.",
+        fit="log",
+    )
+    offset: Length = user(
+        0.0, unit="m", description="Thickness added to the map once it is scaled."
+    )
+    min_thickness: Length = expert(
+        1.0,
+        gt=0,
+        unit="m",
+        description="Least thickness of the aquifer, where the map gives less.",
+    )
+
+
+class Bottom(Options):
+    """[model.bottom] the altitude of the aquifer bottom: one value, or a map."""
+
+    shorthand = "value"
+    choices = ({"value": ("min_thickness",), "map": ("offset", "min_thickness")},)
+    ties = (needs_one(None, "value", "map"),)
+
+    value: Length | None = user(
+        None,
+        unit="m",
+        unset="the altitude comes from map",
+        examples=["-20 m"],
+        description="Altitude of a flat bottom.",
+    )
+    map: str | None = user(
+        None,
+        unset="the altitude is value",
+        examples=["substratum"],
+        description="Name of a map of [data.maps] that gives the altitude of the bottom, in m.",
+    )
+    offset: Length = user(
+        0.0,
+        unit="m",
+        description="Height added to the map.",
+        fit="linear",
+    )
+    min_thickness: Length = expert(
+        1.0,
+        gt=0,
+        unit="m",
+        description="Least thickness of the aquifer. Where the ground comes closer to the bottom, "
+        "the bottom goes down.",
+    )
+
+
+class TopOptions(Options):
+    """[model.top] how the top of a cell is read from the DEM.
+
+    `"cell_centre"` samples the DEM at the centre. A `statistic` reduces every pixel of the
+    cell instead, and `channel` the stream pixels of a cell that holds some.
+    """
+
+    statistic: Literal["mean", "median", "min", "max", "p10", "p25"] | None = expert(
+        None,
+        unset="the altitude of the DEM at the centre of the cell",
+        examples=["median"],
+        description="Statistic of the DEM pixels of a cell without a stream. p10 and p25 are the "
+        "10 % and 25 % lowest altitudes.",
+    )
+    channel: Literal["min", "p10", "p25", "median", "mean", "none"] = expert(
+        "min",
+        description="Statistic of the stream pixels of a cell that holds some, read with a "
+        "statistic. none treats them as the other pixels.",
+    )
+    channel_buffer: int = expert(
+        0, ge=0, unit="pixels", description="Width added on each side of the stream pixels."
+    )
+    spike_guard: Length = expert(
+        2.0,
+        ge=0,
+        unit="m",
+        description="A cell whose statistic is further than this from the altitude at its centre "
+        "takes the altitude at its centre. 0 keeps every statistic.",
+    )
+    min_pixels: int = dev(
+        3,
+        ge=1,
+        unit="pixels",
+        description="Fewest pixels a cell needs for a statistic. With fewer it takes the altitude "
+        "at its centre.",
+    )
+    pixels_per_cell: float = dev(
+        2.0,
+        gt=0,
+        unit="-",
+        description="Fewest DEM pixels per cell, on average, for a statistic on a regular grid. "
+        "Under it some cells hold one pixel and others two, and the top looks like a checkerboard.",
+    )
+    min_thickness: Length = expert(
+        0.1,
+        ge=0,
+        unit="m",
+        description="Thickness kept under a top that a statistic or a stream lowered.",
+    )
+    kept_share: float = dev(
+        0.1,
+        ge=0,
+        le=1,
+        unit="-",
+        description="A lowered top moves the bottom down with it when less than this share of the "
+        "thickness is left. 0 moves the bottom only to keep min_thickness.",
+    )
+
+    short_form = {"const": "cell_centre"}
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """`"cell_centre"` is the table without a statistic.
+
+        Parameters
+        ----------
+        value : Any
+            Value written for `[model.top]`, a table or `"cell_centre"`.
+
+        Returns
+        -------
+        Any
+            Empty table for `"cell_centre"`, else the value unchanged.
+        """
+        return {} if value == "cell_centre" else value
+
+    @property
+    def zonal(self) -> bool:
+        """Whether the pixels of the cell are reduced by a statistic."""
+        return self.statistic is not None
+
+
+class ColumnOptions(Options):
+    """The keys of [model] that place the column of a cell: its top, its bottom, its layers."""
+
+    choices = ({"thickness": (), "bottom": ()},)
+
+    thickness: Thickness | None = user(
+        None,
+        unset="the bottom is written, else assumed_thickness",
+        examples=["30 m", {"map": "weathered_thickness"}],
+        description="Thickness of the aquifer under the ground.",
+        fit="log",
+    )
+    bottom: Bottom | None = user(
+        None,
+        unset="the bottom is the ground less the thickness",
+        examples=["-20 m", {"map": "substratum"}],
+        description="Altitude of the bottom of the aquifer.",
+        fit="linear",
+    )
+    assumed_thickness: Length = expert(
+        50.0,
+        gt=0,
+        unit="m",
+        description="Thickness of the aquifer when neither thickness nor bottom is written. 50 m "
+        "is the order of a weathered bedrock.",
+    )
+    outlier_ratio: float = dev(
+        10.0,
+        gt=1.0,
+        unit="-",
+        description="A warning says when a cell is this many times thicker than the median, and "
+        "thicker than `outlier_thickness`. A missing value read as an altitude does this.",
+    )
+    outlier_thickness: Length = dev(
+        500.0,
+        gt=0,
+        unit="m",
+        description="Thickness under which no cell is reported as an outlier. An aquifer may be "
+        "thin nearly everywhere and deeper in a few places.",
+    )
+    layers: Layers = user(
+        default_factory=Layers,
+        examples=[3, {"n": 5, "growth": 1.5}],
+        description="Layers the aquifer is cut in, from the ground to the bottom.",
+    )
+    top: TopOptions = expert(
+        default_factory=TopOptions, description="How the top of a cell is read from the DEM."
+    )
+
+    @property
+    def map_names(self) -> tuple[str, ...]:
+        """The maps of [data.maps] the column reads."""
+        depth = [
+            rule.map for rule in (self.thickness, self.bottom) if rule is not None and rule.map
+        ]
+        return (*depth, *self.layers.map_names)
 
 
 # %% the column
@@ -660,220 +875,3 @@ def centre_column(
         botm=bottom[None, :],
         idomain=np.where(active, 1, 0).astype(np.int32)[None, :],
     )
-
-
-# %% options, registries and rules
-
-
-class Thickness(Options):
-    """[model.thickness] the aquifer thickness under the ground: one value, or a map."""
-
-    shorthand = "value"
-    choices = ({"value": (), "map": ("scale", "offset", "min_thickness")},)
-    ties = (needs_one(None, "value", "map"),)
-
-    value: Length | None = user(
-        None,
-        gt=0,
-        unit="m",
-        unset="the thickness comes from map",
-        examples=["30 m"],
-        description="Thickness of the aquifer, the same under every point of the ground.",
-    )
-    map: str | None = user(
-        None,
-        unset="the thickness is value",
-        examples=["weathered_thickness"],
-        description="Name of a map of [data.maps] that gives the thickness, in m.",
-    )
-    scale: float = user(
-        1.0,
-        gt=0,
-        unit="-",
-        description="Factor on the map, one number to calibrate.",
-        fit="log",
-    )
-    offset: Length = user(
-        0.0, unit="m", description="Thickness added to the map once it is scaled."
-    )
-    min_thickness: Length = expert(
-        1.0,
-        gt=0,
-        unit="m",
-        description="Least thickness of the aquifer, where the map gives less.",
-    )
-
-
-class Bottom(Options):
-    """[model.bottom] the altitude of the aquifer bottom: one value, or a map."""
-
-    shorthand = "value"
-    choices = ({"value": ("min_thickness",), "map": ("offset", "min_thickness")},)
-    ties = (needs_one(None, "value", "map"),)
-
-    value: Length | None = user(
-        None,
-        unit="m",
-        unset="the altitude comes from map",
-        examples=["-20 m"],
-        description="Altitude of a flat bottom.",
-    )
-    map: str | None = user(
-        None,
-        unset="the altitude is value",
-        examples=["substratum"],
-        description="Name of a map of [data.maps] that gives the altitude of the bottom, in m.",
-    )
-    offset: Length = user(
-        0.0,
-        unit="m",
-        description="Height added to the map.",
-        fit="linear",
-    )
-    min_thickness: Length = expert(
-        1.0,
-        gt=0,
-        unit="m",
-        description="Least thickness of the aquifer. Where the ground comes closer to the bottom, "
-        "the bottom goes down.",
-    )
-
-
-class TopOptions(Options):
-    """[model.top] how the top of a cell is read from the DEM.
-
-    `"cell_centre"` samples the DEM at the centre. A `statistic` reduces every pixel of the
-    cell instead, and `channel` the stream pixels of a cell that holds some.
-    """
-
-    statistic: Literal["mean", "median", "min", "max", "p10", "p25"] | None = expert(
-        None,
-        unset="the altitude of the DEM at the centre of the cell",
-        examples=["median"],
-        description="Statistic of the DEM pixels of a cell without a stream. p10 and p25 are the "
-        "10 % and 25 % lowest altitudes.",
-    )
-    channel: Literal["min", "p10", "p25", "median", "mean", "none"] = expert(
-        "min",
-        description="Statistic of the stream pixels of a cell that holds some, read with a "
-        "statistic. none treats them as the other pixels.",
-    )
-    channel_buffer: int = expert(
-        0, ge=0, unit="pixels", description="Width added on each side of the stream pixels."
-    )
-    spike_guard: Length = expert(
-        2.0,
-        ge=0,
-        unit="m",
-        description="A cell whose statistic is further than this from the altitude at its centre "
-        "takes the altitude at its centre. 0 keeps every statistic.",
-    )
-    min_pixels: int = dev(
-        3,
-        ge=1,
-        unit="pixels",
-        description="Fewest pixels a cell needs for a statistic. With fewer it takes the altitude "
-        "at its centre.",
-    )
-    pixels_per_cell: float = dev(
-        2.0,
-        gt=0,
-        unit="-",
-        description="Fewest DEM pixels per cell, on average, for a statistic on a regular grid. "
-        "Under it some cells hold one pixel and others two, and the top looks like a checkerboard.",
-    )
-    min_thickness: Length = expert(
-        0.1,
-        ge=0,
-        unit="m",
-        description="Thickness kept under a top that a statistic or a stream lowered.",
-    )
-    kept_share: float = dev(
-        0.1,
-        ge=0,
-        le=1,
-        unit="-",
-        description="A lowered top moves the bottom down with it when less than this share of the "
-        "thickness is left. 0 moves the bottom only to keep min_thickness.",
-    )
-
-    short_form = {"const": "cell_centre"}
-
-    @classmethod
-    def expand(cls, value: Any) -> Any:
-        """`"cell_centre"` is the table without a statistic.
-
-        Parameters
-        ----------
-        value : Any
-            Value written for `[model.top]`, a table or `"cell_centre"`.
-
-        Returns
-        -------
-        Any
-            Empty table for `"cell_centre"`, else the value unchanged.
-        """
-        return {} if value == "cell_centre" else value
-
-    @property
-    def zonal(self) -> bool:
-        """Whether the pixels of the cell are reduced by a statistic."""
-        return self.statistic is not None
-
-
-class ColumnOptions(Options):
-    """The keys of [model] that place the column of a cell: its top, its bottom, its layers."""
-
-    choices = ({"thickness": (), "bottom": ()},)
-
-    thickness: Thickness | None = user(
-        None,
-        unset="the bottom is written, else assumed_thickness",
-        examples=["30 m", {"map": "weathered_thickness"}],
-        description="Thickness of the aquifer under the ground.",
-        fit="log",
-    )
-    bottom: Bottom | None = user(
-        None,
-        unset="the bottom is the ground less the thickness",
-        examples=["-20 m", {"map": "substratum"}],
-        description="Altitude of the bottom of the aquifer.",
-        fit="linear",
-    )
-    assumed_thickness: Length = expert(
-        50.0,
-        gt=0,
-        unit="m",
-        description="Thickness of the aquifer when neither thickness nor bottom is written. 50 m "
-        "is the order of a weathered bedrock.",
-    )
-    outlier_ratio: float = dev(
-        10.0,
-        gt=1.0,
-        unit="-",
-        description="A warning says when a cell is this many times thicker than the median, and "
-        "thicker than `outlier_thickness`. A missing value read as an altitude does this.",
-    )
-    outlier_thickness: Length = dev(
-        500.0,
-        gt=0,
-        unit="m",
-        description="Thickness under which no cell is reported as an outlier. An aquifer may be "
-        "thin nearly everywhere and deeper in a few places.",
-    )
-    layers: Layers = user(
-        default_factory=Layers,
-        examples=[3, {"n": 5, "growth": 1.5}],
-        description="Layers the aquifer is cut in, from the ground to the bottom.",
-    )
-    top: TopOptions = expert(
-        default_factory=TopOptions, description="How the top of a cell is read from the DEM."
-    )
-
-    @property
-    def map_names(self) -> tuple[str, ...]:
-        """The maps of [data.maps] the column reads."""
-        depth = [
-            rule.map for rule in (self.thickness, self.bottom) if rule is not None and rule.map
-        ]
-        return (*depth, *self.layers.map_names)

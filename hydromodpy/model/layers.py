@@ -26,10 +26,168 @@ from hydromodpy.events import warn
 from hydromodpy.options import Options, dev, user
 from hydromodpy.units import Length
 
+# %% options
 NODATA_M = -9999.0
 """Elevation of a cell outside the domain, below any land surface."""
 
 
+class SurfaceLayer(Options):
+    """One entry of `layers.surfaces`: a named layer and where its base lies.
+
+    The last layer has no base of its own, it ends on the aquifer bottom.
+    """
+
+    choices = ({"thickness": (), "depth": (), "altitude": (), "map": ()},)
+
+    name: str = user(
+        examples=["weathered"],
+        description="Name of the layer, the one its properties are given under.",
+    )
+    thickness: Length | None = user(
+        None,
+        gt=0,
+        unit="m",
+        unset="the base is placed another way",
+        examples=["10 m"],
+        description="Thickness of the layer, which puts its base under the layer above.",
+    )
+    depth: Length | None = user(
+        None,
+        gt=0,
+        unit="m",
+        unset="the base is placed another way",
+        examples=["15 m"],
+        description="Depth of the base of the layer under the ground.",
+    )
+    altitude: Length | None = user(
+        None,
+        unit="m",
+        unset="the base is placed another way",
+        examples=["40 m"],
+        description="Altitude of a flat base of the layer.",
+    )
+    map: str | None = user(
+        None,
+        unset="the base is placed another way",
+        examples=["fissured_base"],
+        description="Name of a map of [data.maps] that gives the altitude of the base, in m.",
+    )
+    min_thickness: Length = user(
+        0.1,
+        gt=0,
+        unit="m",
+        description="Thickness under which the layer pinches out on a cell, see pinch_out.",
+    )
+
+    @property
+    def has_base(self) -> bool:
+        """Whether the entry places its own base."""
+        return any(v is not None for v in (self.thickness, self.depth, self.altitude, self.map))
+
+
+class Layers(Options):
+    """[model.layers] how the column is cut in layers between the top and the aquifer bottom."""
+
+    shorthand = "n"
+    choices = ({"n": ("growth",), "shares": (), "surfaces": ("pinch_out",)},)
+
+    n: int | None = user(
+        None,
+        ge=1,
+        unit="-",
+        unset="1 layer, or as many as shares or surfaces give",
+        examples=[3],
+        description="Number of layers, of the same thickness unless growth is written.",
+    )
+    growth: float | None = user(
+        None,
+        gt=1,
+        unit="-",
+        unset="the layers have the same thickness",
+        examples=[1.5],
+        description="Ratio of the thickness of a layer to the one above, for thin layers near the "
+        "ground.",
+    )
+    shares: list[float] | None = user(
+        None,
+        min_length=1,
+        unit="-",
+        unset="the layers follow n",
+        examples=[[0.2, 0.3, 0.5]],
+        description="Share of the thickness each layer takes, from the top down. They sum to 1.",
+    )
+    shares_tolerance: float = dev(
+        1e-6,
+        ge=0,
+        lt=1,
+        unit="-",
+        description="Gap to 1 allowed on the sum of shares, for shares written with few digits.",
+    )
+    surfaces: list[SurfaceLayer] | None = user(
+        None,
+        min_length=1,
+        unset="the layers follow n",
+        examples=[[{"name": "weathered", "thickness": "10 m"}, {"name": "fissured"}]],
+        description="Named layers from the top down, each with its base. The last one ends on the "
+        "bottom of the aquifer.",
+    )
+    pinch_out: Literal["pass_through", "keep_min_thickness"] = user(
+        "pass_through",
+        description="What a layer of surfaces becomes where it is thinner than its min_thickness: "
+        "it lets the water through, or it keeps min_thickness and pushes the layers under it down.",
+    )
+
+    @property
+    def count(self) -> int:
+        """The number of layers."""
+        return len(self.shares or self.surfaces or ()) or int(self.n)
+
+    @property
+    def map_names(self) -> tuple[str, ...]:
+        """The maps of [data.maps] the bases read."""
+        return tuple(layer.map for layer in self.surfaces or () if layer.map is not None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_layer_by_default(cls, value: Any) -> Any:
+        if isinstance(value, dict) and all(
+            value.get(k) is None for k in ("n", "shares", "surfaces")
+        ):
+            return {**value, "n": 1}
+        return value
+
+    @model_validator(mode="after")
+    def _shares_of_one_column(self) -> Layers:
+        """The shares are positive and sum to 1."""
+        value, gap = self.shares, self.shares_tolerance
+        if value is None:
+            return self
+        if any(v <= 0 for v in value) or not isclose(sum(value), 1.0, rel_tol=0.0, abs_tol=gap):
+            raise ValueError(
+                f"the shares must be positive and sum to 1, they sum to {sum(value):g}"
+            )
+        return self
+
+    @field_validator("surfaces")
+    @classmethod
+    def _each_base_but_the_last(cls, value: list[SurfaceLayer] | None) -> list[SurfaceLayer] | None:
+        """Each layer of surfaces has its own name and places its base, the last one excepted."""
+        if value is None:
+            return None
+        names = [layer.name for layer in value]
+        if len(set(names)) != len(names):
+            raise ValueError(f"two layers have the same name in {names}")
+        for layer in value[:-1]:
+            if not layer.has_base:
+                raise ValueError(
+                    f"layer {layer.name!r} needs a thickness, a depth, an altitude or a map"
+                )
+        if value[-1].has_base:
+            raise ValueError(f"layer {names[-1]!r} is the last one, it ends on the aquifer bottom")
+        return value
+
+
+# %% the layers
 @dataclass(frozen=True)
 class LayerStack:
     """Layer bottoms (m) and cell activity flags (`idomain`), both shaped (nlay, ...).
@@ -309,165 +467,7 @@ def check_interfaces(top: np.ndarray, botm: np.ndarray, idomain: np.ndarray) -> 
     )
 
 
-# %% options, traits and rules
-
-
-class SurfaceLayer(Options):
-    """One entry of `layers.surfaces`: a named layer and where its base lies.
-
-    The last layer has no base of its own, it ends on the aquifer bottom.
-    """
-
-    choices = ({"thickness": (), "depth": (), "altitude": (), "map": ()},)
-
-    name: str = user(
-        examples=["weathered"],
-        description="Name of the layer, the one its properties are given under.",
-    )
-    thickness: Length | None = user(
-        None,
-        gt=0,
-        unit="m",
-        unset="the base is placed another way",
-        examples=["10 m"],
-        description="Thickness of the layer, which puts its base under the layer above.",
-    )
-    depth: Length | None = user(
-        None,
-        gt=0,
-        unit="m",
-        unset="the base is placed another way",
-        examples=["15 m"],
-        description="Depth of the base of the layer under the ground.",
-    )
-    altitude: Length | None = user(
-        None,
-        unit="m",
-        unset="the base is placed another way",
-        examples=["40 m"],
-        description="Altitude of a flat base of the layer.",
-    )
-    map: str | None = user(
-        None,
-        unset="the base is placed another way",
-        examples=["fissured_base"],
-        description="Name of a map of [data.maps] that gives the altitude of the base, in m.",
-    )
-    min_thickness: Length = user(
-        0.1,
-        gt=0,
-        unit="m",
-        description="Thickness under which the layer pinches out on a cell, see pinch_out.",
-    )
-
-    @property
-    def has_base(self) -> bool:
-        """Whether the entry places its own base."""
-        return any(v is not None for v in (self.thickness, self.depth, self.altitude, self.map))
-
-
-class Layers(Options):
-    """[model.layers] how the column is cut in layers between the top and the aquifer bottom."""
-
-    shorthand = "n"
-    choices = ({"n": ("growth",), "shares": (), "surfaces": ("pinch_out",)},)
-
-    n: int | None = user(
-        None,
-        ge=1,
-        unit="-",
-        unset="1 layer, or as many as shares or surfaces give",
-        examples=[3],
-        description="Number of layers, of the same thickness unless growth is written.",
-    )
-    growth: float | None = user(
-        None,
-        gt=1,
-        unit="-",
-        unset="the layers have the same thickness",
-        examples=[1.5],
-        description="Ratio of the thickness of a layer to the one above, for thin layers near the "
-        "ground.",
-    )
-    shares: list[float] | None = user(
-        None,
-        min_length=1,
-        unit="-",
-        unset="the layers follow n",
-        examples=[[0.2, 0.3, 0.5]],
-        description="Share of the thickness each layer takes, from the top down. They sum to 1.",
-    )
-    shares_tolerance: float = dev(
-        1e-6,
-        ge=0,
-        lt=1,
-        unit="-",
-        description="Gap to 1 allowed on the sum of shares, for shares written with few digits.",
-    )
-    surfaces: list[SurfaceLayer] | None = user(
-        None,
-        min_length=1,
-        unset="the layers follow n",
-        examples=[[{"name": "weathered", "thickness": "10 m"}, {"name": "fissured"}]],
-        description="Named layers from the top down, each with its base. The last one ends on the "
-        "bottom of the aquifer.",
-    )
-    pinch_out: Literal["pass_through", "keep_min_thickness"] = user(
-        "pass_through",
-        description="What a layer of surfaces becomes where it is thinner than its min_thickness: "
-        "it lets the water through, or it keeps min_thickness and pushes the layers under it down.",
-    )
-
-    @property
-    def count(self) -> int:
-        """The number of layers."""
-        return len(self.shares or self.surfaces or ()) or int(self.n)
-
-    @property
-    def map_names(self) -> tuple[str, ...]:
-        """The maps of [data.maps] the bases read."""
-        return tuple(layer.map for layer in self.surfaces or () if layer.map is not None)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _one_layer_by_default(cls, value: Any) -> Any:
-        if isinstance(value, dict) and all(
-            value.get(k) is None for k in ("n", "shares", "surfaces")
-        ):
-            return {**value, "n": 1}
-        return value
-
-    @model_validator(mode="after")
-    def _shares_of_one_column(self) -> Layers:
-        """The shares are positive and sum to 1."""
-        value, gap = self.shares, self.shares_tolerance
-        if value is None:
-            return self
-        if any(v <= 0 for v in value) or not isclose(sum(value), 1.0, rel_tol=0.0, abs_tol=gap):
-            raise ValueError(
-                f"the shares must be positive and sum to 1, they sum to {sum(value):g}"
-            )
-        return self
-
-    @field_validator("surfaces")
-    @classmethod
-    def _each_base_but_the_last(cls, value: list[SurfaceLayer] | None) -> list[SurfaceLayer] | None:
-        """Each layer of surfaces has its own name and places its base, the last one excepted."""
-        if value is None:
-            return None
-        names = [layer.name for layer in value]
-        if len(set(names)) != len(names):
-            raise ValueError(f"two layers have the same name in {names}")
-        for layer in value[:-1]:
-            if not layer.has_base:
-                raise ValueError(
-                    f"layer {layer.name!r} needs a thickness, a depth, an altitude or a map"
-                )
-        if value[-1].has_base:
-            raise ValueError(f"layer {names[-1]!r} is the last one, it ends on the aquifer bottom")
-        return value
-
-
+# %% registry
 TRAITS = {
     "layers": ("model.layers", lambda layers: layers.surfaces is not None or layers.count > 1),
     "pass_through": (

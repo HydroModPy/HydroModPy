@@ -54,214 +54,6 @@ HUBEAU_SEARCH_PAGE = 10_000
 STATION_CODE = re.compile(r"^[A-Z]\d{7}(\d{2})?$")
 
 
-# %% the Hub'Eau products
-@dataclass(frozen=True)
-class Product:
-    """One Hub'Eau hydrometry product: a served value times `factor` reaches `unit` (SI).
-
-    Parameters
-    ----------
-    variable : str
-        Name of the measured variable.
-    unit : str
-        SI unit of the values.
-    factor : float
-        Factor from a served value to `unit`.
-    """
-
-    variable: str
-    unit: str
-    factor: float
-
-
-PRODUCTS: dict[str, Product] = {
-    **{
-        n: Product("discharge", "m3/s", 1e-3)
-        for n in ("QmnJ", "QmM", "QINnJ", "QINM", "QIXnJ", "QIXM")
-    },
-    **{n: Product("water_level", "m", 1e-3) for n in ("HIXnJ", "HIXM")},
-}
-
-FLOW_CODES: dict[str, int] = {
-    "1": 5,
-    "1a": 4,
-    "1f": 3,
-    "2": 2,
-    "3": 1,
-}  # ONDE code_ecoulement to flow state 1..5
-
-
-# %% options
-class DischargeHubeau(StationSearch):
-    """Hub'Eau hydrometry: discharge and stage of the gauging stations."""
-
-    source: Literal["hubeau"]
-    product: str = Field(
-        "QmnJ",
-        description="Hub'Eau code of the series, QmnJ for the daily mean discharge. Others are "
-        "QmM, QINnJ, QINM, QIXnJ, QIXM, and HIXnJ, HIXM for the stage.",
-    )
-    require_observations: bool = expert(
-        True, description="Leave out a station whose service dates miss the period."
-    )
-    max_stations: int | None = user(
-        None,
-        gt=0,
-        unset="every station found",
-        examples=[1],
-        description="Most stations kept, the ones without data not counted. A longer list of "
-        "stations is cut to it.",
-    )
-
-    @field_validator("product")
-    @classmethod
-    def _known_product(cls, product: str) -> str:
-        product = "QIXM" if product == "QixM" else product
-        if product not in PRODUCTS:
-            raise ValueError(
-                f"Hub'Eau product {product!r} is not supported. Use one of {', '.join(sorted(PRODUCTS))}."
-            )
-        return product
-
-    @model_validator(mode="after")
-    def _cap_named(self) -> DischargeHubeau:
-        """Only the first max_stations of the named stations are read."""
-        if self.stations and self.max_stations is not None:
-            self.stations = self.stations[: self.max_stations]
-        return self
-
-
-class GroundwaterLevelHubeau(StationSearch):
-    """Hub'Eau groundwater levels of the BSS piezometers."""
-
-    source: Literal["hubeau"]
-    product: Literal["level", "depth"] = Field(
-        examples=["level"],
-        description="'level' reads the water table altitude (m NGF), 'depth' its depth below "
-        "the ground (m).",
-    )
-    require_observations: bool = expert(
-        True, description="Leave out a piezometer whose measure dates miss the period."
-    )
-    nearest: bool = expert(
-        False, description="Keep only the piezometer nearest to the centre of the domain."
-    )
-
-
-class FlowStateHubeau(StationSearch):
-    """Hub'Eau ONDE flow-state campaigns."""
-
-    source: Literal["hubeau"]
-    departments: list[str] | None = user(
-        None,
-        unset="every department of the domain",
-        examples=[["35"]],
-        description="INSEE department codes that narrow the search.",
-    )
-    require_observations: bool = expert(
-        True, description="Leave out a station that Hub'Eau marks as frozen (gelee)."
-    )
-
-
-class WaterQualityHubeau(StationSearch):
-    """Hub'Eau water quality analyses, one record per station and parameter."""
-
-    source: Literal["hubeau"]
-    site_type: Literal["river", "piezometer"] = Field(
-        "river", description="Whether the analyses of river water or of groundwater are read."
-    )
-    parameters: list[str] | None = user(
-        None,
-        unset="every parameter",
-        examples=[["nitrates"]],
-        description="Names of the parameters to keep, as Hub'Eau writes them. Capitals do not "
-        "count.",
-    )
-    nearest: bool = expert(
-        False, description="Keep only the station nearest to the centre of the domain."
-    )
-    max_stations: int = expert(
-        50,
-        ge=1,
-        le=10_000,
-        description="Stations of a search over the domain that are read at most. A larger "
-        "number takes more requests.",
-    )
-
-
-class StationFile(FileOptions):
-    """A folder of chronicles with their location file, or one chronicle."""
-
-    source: Literal["file"]
-    path: Path = Field(
-        examples=["data:discharge"],
-        description="Folder of chronicles and its location file, or one .csv or .parquet.",
-    )
-
-
-DischargeSource = Annotated[DischargeHubeau | StationFile, Field(discriminator="source")]
-GroundwaterLevelSource = Annotated[
-    GroundwaterLevelHubeau | StationFile, Field(discriminator="source")
-]
-FlowStateSource = Annotated[FlowStateHubeau | StationFile, Field(discriminator="source")]
-WaterQualitySource = Annotated[WaterQualityHubeau | StationFile, Field(discriminator="source")]
-
-
-class DischargeData(Window):
-    """[data.discharge] the observed discharge of gauging stations."""
-
-    variable: ClassVar[str] = "discharge"
-
-    sources: list[DischargeSource] = Field(
-        min_length=1,
-        examples=[[{"source": "hubeau", "stations": ["J001401001"]}]],
-        description="Where the discharge records come from: Hub'Eau stations or files.",
-    )
-    area_warning_gap: float = expert(
-        0.2,
-        ge=0,
-        unit="-",
-        description="A warning is written when the delineated catchment area and the one "
-        "Hub'Eau publishes for the gauge differ by more than this share of the published one.",
-    )
-
-
-class GroundwaterLevelData(Window):
-    """[data.groundwater_level] the water table observed in piezometers."""
-
-    variable: ClassVar[str] = "groundwater_level"
-
-    sources: list[GroundwaterLevelSource] = Field(
-        min_length=1,
-        examples=[[{"source": "hubeau", "product": "level"}]],
-        description="Where the groundwater levels come from: Hub'Eau stations or files.",
-    )
-
-
-class FlowStateData(Window):
-    """[data.flow_state] whether the streams were seen flowing or dry."""
-
-    variable: ClassVar[str] = "flow_state"
-
-    sources: list[FlowStateSource] = Field(
-        min_length=1,
-        examples=[[{"source": "hubeau"}]],
-        description="Where the flow states of the streams come from: Hub'Eau stations or files.",
-    )
-
-
-class WaterQualityData(Window):
-    """[data.water_quality] analyses of river water or groundwater."""
-
-    variable: ClassVar[str] = "water_quality"
-
-    sources: list[WaterQualitySource] = Field(
-        min_length=1,
-        examples=[[{"source": "hubeau"}]],
-        description="Where the water analyses come from: Hub'Eau stations or files.",
-    )
-
-
 # %% the area of a search
 def _search_box(
     spec: StationSearch, request: Request, call: Call
@@ -924,7 +716,159 @@ def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind
     return wrap
 
 
-# %% source: Hub'Eau discharge
+# %% the file source of the four variables
+class StationFile(FileOptions):
+    """A folder of chronicles with their location file, or one chronicle."""
+
+    source: Literal["file"]
+    path: Path = Field(
+        examples=["data:discharge"],
+        description="Folder of chronicles and its location file, or one .csv or .parquet.",
+    )
+
+
+def _file_source(variable: str, record_variable: str, *, clamp=None, expand=True):
+    """The `<variable>_file` source: a folder of chronicles, or one chronicle.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data.
+    record_variable : str
+        Name given to the records.
+    clamp : tuple or None, optional
+        Bounds (low, high) passed on to the reader `data.chronicles.read_chronicles`.
+    expand : bool, optional
+        The `expand_constants` flag passed on to the reader `data.chronicles.read_chronicles`.
+
+    Returns
+    -------
+    Callable
+        Registered `file` source of the variable.
+    """
+
+    @source(variable, "file", kind="points")
+    def read(spec: StationFile, request: Request, call: Call) -> Loaded:
+        """Read the chronicles of the file entry.
+
+        Parameters
+        ----------
+        spec : StationFile
+            File entry of the section, a folder of chronicles or one file.
+        request : Request
+            Variable, cache folder, box, CRS, mask and period asked.
+        call : Call
+            Bounds, lock, data root and stop flag of the run.
+
+        Returns
+        -------
+        Loaded
+            Chronicles in the internal unit of the variable.
+        """
+        return read_chronicles(
+            spec,
+            request,
+            call,
+            variable=variable,
+            unit=INTERNAL_UNIT[variable],
+            record_variable=record_variable,
+            clamp=clamp,
+            expand_constants=expand,
+        )
+
+    return read
+
+
+# %% discharge
+@dataclass(frozen=True)
+class Product:
+    """One Hub'Eau hydrometry product: a served value times `factor` reaches `unit` (SI).
+
+    Parameters
+    ----------
+    variable : str
+        Name of the measured variable.
+    unit : str
+        SI unit of the values.
+    factor : float
+        Factor from a served value to `unit`.
+    """
+
+    variable: str
+    unit: str
+    factor: float
+
+
+PRODUCTS: dict[str, Product] = {
+    **{
+        n: Product("discharge", "m3/s", 1e-3)
+        for n in ("QmnJ", "QmM", "QINnJ", "QINM", "QIXnJ", "QIXM")
+    },
+    **{n: Product("water_level", "m", 1e-3) for n in ("HIXnJ", "HIXM")},
+}
+
+
+class DischargeHubeau(StationSearch):
+    """Hub'Eau hydrometry: discharge and stage of the gauging stations."""
+
+    source: Literal["hubeau"]
+    product: str = Field(
+        "QmnJ",
+        description="Hub'Eau code of the series, QmnJ for the daily mean discharge. Others are "
+        "QmM, QINnJ, QINM, QIXnJ, QIXM, and HIXnJ, HIXM for the stage.",
+    )
+    require_observations: bool = expert(
+        True, description="Leave out a station whose service dates miss the period."
+    )
+    max_stations: int | None = user(
+        None,
+        gt=0,
+        unset="every station found",
+        examples=[1],
+        description="Most stations kept, the ones without data not counted. A longer list of "
+        "stations is cut to it.",
+    )
+
+    @field_validator("product")
+    @classmethod
+    def _known_product(cls, product: str) -> str:
+        product = "QIXM" if product == "QixM" else product
+        if product not in PRODUCTS:
+            raise ValueError(
+                f"Hub'Eau product {product!r} is not supported. Use one of {', '.join(sorted(PRODUCTS))}."
+            )
+        return product
+
+    @model_validator(mode="after")
+    def _cap_named(self) -> DischargeHubeau:
+        """Only the first max_stations of the named stations are read."""
+        if self.stations and self.max_stations is not None:
+            self.stations = self.stations[: self.max_stations]
+        return self
+
+
+DischargeSource = Annotated[DischargeHubeau | StationFile, Field(discriminator="source")]
+
+
+class DischargeData(Window):
+    """[data.discharge] the observed discharge of gauging stations."""
+
+    variable: ClassVar[str] = "discharge"
+
+    sources: list[DischargeSource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau", "stations": ["J001401001"]}]],
+        description="Where the discharge records come from: Hub'Eau stations or files.",
+    )
+    area_warning_gap: float = expert(
+        0.2,
+        ge=0,
+        unit="-",
+        description="A warning is written when the delineated catchment area and the one "
+        "Hub'Eau publishes for the gauge differ by more than this share of the published one.",
+    )
+
+
 HYDRO_API = "v2/hydrometrie"
 
 
@@ -1097,7 +1041,186 @@ def discharge_hubeau(spec: DischargeHubeau, request: Request, call: Call) -> Loa
     )
 
 
-# %% source: Hub'Eau groundwater level
+# %% discharge: the area a gauge publishes
+def site_of_station(station_id: str) -> str:
+    """The site of a station, its code without the two-digit sensor number.
+
+    Parameters
+    ----------
+    station_id : str
+        Station or site code. Set in `data.stations.check_gauge_area`.
+
+    Returns
+    -------
+    str
+        Code in upper case without its last two characters when longer than 8.
+    """
+    cleaned = str(station_id).strip().upper()
+    return cleaned[:-2] if len(cleaned) > 8 else cleaned
+
+
+def published_area_km2(call: Call, station_id: str) -> float | None:
+    """Ask Hub'Eau for the drainage area of the site of a station.
+
+    None when it has none or is unreachable.
+
+    Parameters
+    ----------
+    call : Call
+        Run context of the request. Set in `pipeline.data.data_of`.
+    station_id : str
+        Station or site code. Set in `data.stations.check_gauge_area`.
+
+    Returns
+    -------
+    float | None
+        Drainage area in km2, None when Hub'Eau gives none or cannot be reached.
+    """
+    try:
+        payload = _get(
+            call,
+            f"{_api(call, HYDRO_API)}/referentiel/sites",
+            {"code_site": site_of_station(station_id), "size": 1, "format": "json"},
+        )
+    except (DataError, ConfigError):  # a refused host or a service that is down
+        return None
+    rows = (payload or {}).get("data") or []
+    try:
+        value = float(rows[0].get("surface_bv")) if rows else None
+    except (TypeError, ValueError):
+        return None
+    return value if value is not None and value > 0.0 else None
+
+
+def gauges_in(call: Call, box: tuple[float, float, float, float]):
+    """The discharge stations of a box, with the area the service publishes for their site.
+
+    Parameters
+    ----------
+    call : Call
+        Bounds and network numbers of the requests.
+    box : tuple[float, float, float, float]
+        Box (xmin, ymin, xmax, ymax) in degrees, WGS 84.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per station: `site` and `gauge` (its codes), `name`, `longitude`, `latitude`,
+        `opened`, `closed` (dates or NaT) and `area_km2` (nan when unknown).
+    """
+    import pandas as pd
+
+    asked = {
+        "bbox": ",".join(str(v) for v in box),
+        "size": HUBEAU_SEARCH_PAGE,
+        "format": "json",
+    }
+    api = f"{_api(call, HYDRO_API)}/referentiel"
+    areas = {
+        row.get("code_site"): row.get("surface_bv")
+        for row in (_get(call, f"{api}/sites", asked) or {}).get("data", [])
+    }
+    rows = []
+    for row in (_get(call, f"{api}/stations", asked) or {}).get("data", []):
+        gauge = str(row.get("code_station") or "").strip()
+        if not gauge:
+            continue
+        site = str(row.get("code_site") or site_of_station(gauge)).strip()
+        lon, lat = _place(row) or (math.nan, math.nan)
+        opened, closed = (
+            (row.get(key) or "")[:10] or None
+            for key in ("date_ouverture_station", "date_fermeture_station")
+        )
+        name = " ".join(str(row.get("libelle_station") or "").split())
+        rows.append((site, gauge, name, lon, lat, opened, closed, areas.get(site)))
+    columns = ["site", "gauge", "name", "longitude", "latitude", "opened", "closed", "area_km2"]
+    found = pd.DataFrame(rows, columns=columns)
+    for name in ("opened", "closed"):
+        found[name] = pd.to_datetime(found[name], errors="coerce")
+    found["area_km2"] = pd.to_numeric(found["area_km2"], errors="coerce")
+    return found
+
+
+def check_gauge_area(
+    call: Call,
+    gauge: str | None,
+    delineated_km2: float | None,
+    *,
+    warn_relative_gap: float = DischargeData.model_fields["area_warning_gap"].default,
+) -> float | None:
+    """Compare the delineated catchment to the area its gauge publishes; warn on a big gap.
+
+    Returns the signed relative gap (delineated against published), or None when there is
+    nothing to compare. It never refuses: an outlet on the wrong branch of a confluence
+    gives a gap that a distance to the station cannot show.
+
+    Parameters
+    ----------
+    call : Call
+        Run context of the request. Set in `pipeline.data.data_of`.
+    gauge : str | None
+        Station code of the gauge, None skips the check. Set in `pipeline.data._check_the_gauge`.
+    delineated_km2 : float | None
+        Area of the delineated catchment in km2, None skips the check. From `pipeline.data.area_of`.
+    warn_relative_gap : float, optional
+        Relative gap above which a warning is written, 0.2 for 20 %, set by the key area_warning_gap
+        in `[data.discharge]`.
+
+    Returns
+    -------
+    float | None
+        Signed gap (delineated minus published) divided by the published area, None without
+        comparison.
+    """
+    if gauge is None or not delineated_km2 or delineated_km2 <= 0.0:
+        return None
+    station = str(gauge).strip().upper()
+    published = published_area_km2(call, station) if STATION_CODE.match(station) else None
+    if published is None:
+        return None
+    gap = (float(delineated_km2) - published) / published
+    if abs(gap) > warn_relative_gap:
+        warn(
+            f"catchment area disagrees with the gauge: site {site_of_station(station)} has {delineated_km2:.2f} km2 delineated against {published:.2f} km2 published, {gap:+.1%}. Check site.outlet and site.snap_window",
+        )
+    return gap
+
+
+# %% groundwater_level
+class GroundwaterLevelHubeau(StationSearch):
+    """Hub'Eau groundwater levels of the BSS piezometers."""
+
+    source: Literal["hubeau"]
+    product: Literal["level", "depth"] = Field(
+        examples=["level"],
+        description="'level' reads the water table altitude (m NGF), 'depth' its depth below "
+        "the ground (m).",
+    )
+    require_observations: bool = expert(
+        True, description="Leave out a piezometer whose measure dates miss the period."
+    )
+    nearest: bool = expert(
+        False, description="Keep only the piezometer nearest to the centre of the domain."
+    )
+
+
+GroundwaterLevelSource = Annotated[
+    GroundwaterLevelHubeau | StationFile, Field(discriminator="source")
+]
+
+
+class GroundwaterLevelData(Window):
+    """[data.groundwater_level] the water table observed in piezometers."""
+
+    variable: ClassVar[str] = "groundwater_level"
+
+    sources: list[GroundwaterLevelSource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau", "product": "level"}]],
+        description="Where the groundwater levels come from: Hub'Eau stations or files.",
+    )
+
+
 PIEZO_API = "v1/niveaux_nappes"
 PIEZO_VARIABLE = {"level": "groundwater_level", "depth": "groundwater_depth"}
 
@@ -1214,7 +1337,46 @@ def groundwater_level_hubeau(spec: GroundwaterLevelHubeau, request: Request, cal
     )
 
 
-# %% source: Hub'Eau flow state
+# %% flow_state
+FLOW_CODES: dict[str, int] = {
+    "1": 5,
+    "1a": 4,
+    "1f": 3,
+    "2": 2,
+    "3": 1,
+}  # ONDE code_ecoulement to flow state 1..5
+
+
+class FlowStateHubeau(StationSearch):
+    """Hub'Eau ONDE flow-state campaigns."""
+
+    source: Literal["hubeau"]
+    departments: list[str] | None = user(
+        None,
+        unset="every department of the domain",
+        examples=[["35"]],
+        description="INSEE department codes that narrow the search.",
+    )
+    require_observations: bool = expert(
+        True, description="Leave out a station that Hub'Eau marks as frozen (gelee)."
+    )
+
+
+FlowStateSource = Annotated[FlowStateHubeau | StationFile, Field(discriminator="source")]
+
+
+class FlowStateData(Window):
+    """[data.flow_state] whether the streams were seen flowing or dry."""
+
+    variable: ClassVar[str] = "flow_state"
+
+    sources: list[FlowStateSource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau"}]],
+        description="Where the flow states of the streams come from: Hub'Eau stations or files.",
+    )
+
+
 ONDE_API = "v1/ecoulement"
 
 
@@ -1320,7 +1482,48 @@ def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Lo
     )
 
 
-# %% source: Hub'Eau water quality
+# %% water_quality
+class WaterQualityHubeau(StationSearch):
+    """Hub'Eau water quality analyses, one record per station and parameter."""
+
+    source: Literal["hubeau"]
+    site_type: Literal["river", "piezometer"] = Field(
+        "river", description="Whether the analyses of river water or of groundwater are read."
+    )
+    parameters: list[str] | None = user(
+        None,
+        unset="every parameter",
+        examples=[["nitrates"]],
+        description="Names of the parameters to keep, as Hub'Eau writes them. Capitals do not "
+        "count.",
+    )
+    nearest: bool = expert(
+        False, description="Keep only the station nearest to the centre of the domain."
+    )
+    max_stations: int = expert(
+        50,
+        ge=1,
+        le=10_000,
+        description="Stations of a search over the domain that are read at most. A larger "
+        "number takes more requests.",
+    )
+
+
+WaterQualitySource = Annotated[WaterQualityHubeau | StationFile, Field(discriminator="source")]
+
+
+class WaterQualityData(Window):
+    """[data.water_quality] analyses of river water or groundwater."""
+
+    variable: ClassVar[str] = "water_quality"
+
+    sources: list[WaterQualitySource] = Field(
+        min_length=1,
+        examples=[[{"source": "hubeau"}]],
+        description="Where the water analyses come from: Hub'Eau stations or files.",
+    )
+
+
 WQ_RIVER = "v2/qualite_rivieres"
 WQ_GROUND = "v1/qualite_nappes"
 
@@ -1524,204 +1727,6 @@ def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call)
             nearest=spec.nearest,
         ),
     )
-
-
-# %% the area a gauge publishes
-def site_of_station(station_id: str) -> str:
-    """The site of a station, its code without the two-digit sensor number.
-
-    Parameters
-    ----------
-    station_id : str
-        Station or site code. Set in `data.stations.check_gauge_area`.
-
-    Returns
-    -------
-    str
-        Code in upper case without its last two characters when longer than 8.
-    """
-    cleaned = str(station_id).strip().upper()
-    return cleaned[:-2] if len(cleaned) > 8 else cleaned
-
-
-def published_area_km2(call: Call, station_id: str) -> float | None:
-    """Ask Hub'Eau for the drainage area of the site of a station.
-
-    None when it has none or is unreachable.
-
-    Parameters
-    ----------
-    call : Call
-        Run context of the request. Set in `pipeline.data.data_of`.
-    station_id : str
-        Station or site code. Set in `data.stations.check_gauge_area`.
-
-    Returns
-    -------
-    float | None
-        Drainage area in km2, None when Hub'Eau gives none or cannot be reached.
-    """
-    try:
-        payload = _get(
-            call,
-            f"{_api(call, HYDRO_API)}/referentiel/sites",
-            {"code_site": site_of_station(station_id), "size": 1, "format": "json"},
-        )
-    except (DataError, ConfigError):  # a refused host or a service that is down
-        return None
-    rows = (payload or {}).get("data") or []
-    try:
-        value = float(rows[0].get("surface_bv")) if rows else None
-    except (TypeError, ValueError):
-        return None
-    return value if value is not None and value > 0.0 else None
-
-
-def gauges_in(call: Call, box: tuple[float, float, float, float]):
-    """The discharge stations of a box, with the area the service publishes for their site.
-
-    Parameters
-    ----------
-    call : Call
-        Bounds and network numbers of the requests.
-    box : tuple[float, float, float, float]
-        Box (xmin, ymin, xmax, ymax) in degrees, WGS 84.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per station: `site` and `gauge` (its codes), `name`, `longitude`, `latitude`,
-        `opened`, `closed` (dates or NaT) and `area_km2` (nan when unknown).
-    """
-    import pandas as pd
-
-    asked = {
-        "bbox": ",".join(str(v) for v in box),
-        "size": HUBEAU_SEARCH_PAGE,
-        "format": "json",
-    }
-    api = f"{_api(call, HYDRO_API)}/referentiel"
-    areas = {
-        row.get("code_site"): row.get("surface_bv")
-        for row in (_get(call, f"{api}/sites", asked) or {}).get("data", [])
-    }
-    rows = []
-    for row in (_get(call, f"{api}/stations", asked) or {}).get("data", []):
-        gauge = str(row.get("code_station") or "").strip()
-        if not gauge:
-            continue
-        site = str(row.get("code_site") or site_of_station(gauge)).strip()
-        lon, lat = _place(row) or (math.nan, math.nan)
-        opened, closed = (
-            (row.get(key) or "")[:10] or None
-            for key in ("date_ouverture_station", "date_fermeture_station")
-        )
-        name = " ".join(str(row.get("libelle_station") or "").split())
-        rows.append((site, gauge, name, lon, lat, opened, closed, areas.get(site)))
-    columns = ["site", "gauge", "name", "longitude", "latitude", "opened", "closed", "area_km2"]
-    found = pd.DataFrame(rows, columns=columns)
-    for name in ("opened", "closed"):
-        found[name] = pd.to_datetime(found[name], errors="coerce")
-    found["area_km2"] = pd.to_numeric(found["area_km2"], errors="coerce")
-    return found
-
-
-def check_gauge_area(
-    call: Call,
-    gauge: str | None,
-    delineated_km2: float | None,
-    *,
-    warn_relative_gap: float = DischargeData.model_fields["area_warning_gap"].default,
-) -> float | None:
-    """Compare the delineated catchment to the area its gauge publishes; warn on a big gap.
-
-    Returns the signed relative gap (delineated against published), or None when there is
-    nothing to compare. It never refuses: an outlet on the wrong branch of a confluence
-    gives a gap that a distance to the station cannot show.
-
-    Parameters
-    ----------
-    call : Call
-        Run context of the request. Set in `pipeline.data.data_of`.
-    gauge : str | None
-        Station code of the gauge, None skips the check. Set in `pipeline.data._check_the_gauge`.
-    delineated_km2 : float | None
-        Area of the delineated catchment in km2, None skips the check. From `pipeline.data.area_of`.
-    warn_relative_gap : float, optional
-        Relative gap above which a warning is written, 0.2 for 20 %, set by the key area_warning_gap
-        in `[data.discharge]`.
-
-    Returns
-    -------
-    float | None
-        Signed gap (delineated minus published) divided by the published area, None without
-        comparison.
-    """
-    if gauge is None or not delineated_km2 or delineated_km2 <= 0.0:
-        return None
-    station = str(gauge).strip().upper()
-    published = published_area_km2(call, station) if STATION_CODE.match(station) else None
-    if published is None:
-        return None
-    gap = (float(delineated_km2) - published) / published
-    if abs(gap) > warn_relative_gap:
-        warn(
-            f"catchment area disagrees with the gauge: site {site_of_station(station)} has {delineated_km2:.2f} km2 delineated against {published:.2f} km2 published, {gap:+.1%}. Check site.outlet and site.snap_window",
-        )
-    return gap
-
-
-# %% source: file
-def _file_source(variable: str, record_variable: str, *, clamp=None, expand=True):
-    """The `<variable>_file` source: a folder of chronicles, or one chronicle.
-
-    Parameters
-    ----------
-    variable : str
-        Kind of data.
-    record_variable : str
-        Name given to the records.
-    clamp : tuple or None, optional
-        Bounds (low, high) passed on to the reader `data.chronicles.read_chronicles`.
-    expand : bool, optional
-        The `expand_constants` flag passed on to the reader `data.chronicles.read_chronicles`.
-
-    Returns
-    -------
-    Callable
-        Registered `file` source of the variable.
-    """
-
-    @source(variable, "file", kind="points")
-    def read(spec: StationFile, request: Request, call: Call) -> Loaded:
-        """Read the chronicles of the file entry.
-
-        Parameters
-        ----------
-        spec : StationFile
-            File entry of the section, a folder of chronicles or one file.
-        request : Request
-            Variable, cache folder, box, CRS, mask and period asked.
-        call : Call
-            Bounds, lock, data root and stop flag of the run.
-
-        Returns
-        -------
-        Loaded
-            Chronicles in the internal unit of the variable.
-        """
-        return read_chronicles(
-            spec,
-            request,
-            call,
-            variable=variable,
-            unit=INTERNAL_UNIT[variable],
-            record_variable=record_variable,
-            clamp=clamp,
-            expand_constants=expand,
-        )
-
-    return read
 
 
 # %% registry

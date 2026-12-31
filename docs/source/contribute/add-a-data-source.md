@@ -9,7 +9,8 @@ The example adds a sea level that rises at a constant rate, to
 
 ## Three steps
 
-1. Write the options of the source. `source` is the word a project writes to pick it.
+1. Open a section `# %% source: rising` before the registry, and write the options of the source
+   there. `source` is the word a project writes to pick it.
 
    ```text
    class SeaLevelRising(Options):

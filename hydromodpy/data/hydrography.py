@@ -74,100 +74,6 @@ _VECTORS: Final = ("*.shp", "*.gpkg", "*.geojson")
 _RASTERS: Final = ("*.tif", "*.tiff")
 
 
-# %% options
-class _Network(Options):
-    """What every hydrography source reads: the column burned into the stream raster."""
-
-    burn_column: str = expert(
-        "FID",
-        description="Column burned into the stream raster. A missing or text column becomes a "
-        "number per feature.",
-    )
-
-
-class HydrographyFile(_Network):
-    """A network of the user: a vector file of lines, or a pre-rasterized tif."""
-
-    source: Literal["file"] = "file"
-    path: Path = Field(
-        examples=["data:hydrography/network.gpkg"],
-        description="File or folder, relative to the project file, or data:<path>.",
-    )
-
-
-class HydrographyUrl(UrlOptions, _Network):
-    """A network at a URL, downloaded once into the data cache."""
-
-    source: Literal["url"] = "url"
-
-
-class HydrographyBdtopage(WfsPaging, _Network):
-    """Every reach of the French BD Topage, from the Sandre WFS, with its permanence."""
-
-    source: Literal["bdtopage"] = "bdtopage"
-    page_size: int = dev(
-        50_000,
-        ge=1,
-        description="Features asked in one page of the service. Every page is read. A service "
-        "may refuse a page that is too large.",
-    )
-
-
-class HydrographyEuhydro(WfsPaging, _Network):
-    """The EU-Hydro river network, from the EEA ArcGIS REST service."""
-
-    source: Literal["euhydro"] = "euhydro"
-    group_name: str = expert(
-        "River_Net_lines",
-        min_length=1,
-        description="MapServer group whose feature layers are read. Else any layer named "
-        "after Strahler.",
-    )
-
-
-class HydrographyOsm(RefreshOptions, _Network):
-    """The OSM waterways of the box, from the Overpass service."""
-
-    source: Literal["osm"] = "osm"
-    waterway_types: list[str] = Field(
-        default_factory=lambda: ["river", "stream"],
-        min_length=1,
-        examples=[["river", "stream", "ditch"]],
-        description="Kinds of waterway of OpenStreetMap to read, as values of its waterway tag.",
-    )
-
-    @field_validator("waterway_types")
-    @classmethod
-    def _named(cls, values: list[str]) -> list[str]:
-        """Every waterway type has a name."""
-        if any(not v.strip() for v in values):
-            raise ValueError("a waterway type is empty. Name each type or drop it")
-        return values
-
-
-HydrographySource = Annotated[
-    HydrographyFile | HydrographyUrl | HydrographyBdtopage | HydrographyEuhydro | HydrographyOsm,
-    Field(discriminator="source"),
-]
-
-
-class HydrographyData(DataSection):
-    """[data.hydrography] the mapped streams. The sources are concatenated, then cut to the mask once."""
-
-    variable: ClassVar[str] = "hydrography"
-    sources: list[HydrographySource] = Field(
-        min_length=1,
-        examples=[[{"source": "bdtopage"}]],
-        description="Where the river network comes from. Several sources are put together.",
-    )
-    mask: Path | None = user(
-        None,
-        unset="the watershed",
-        examples=["data:masks/area.gpkg"],
-        description="SHP, GPKG or GeoJSON the network is cut to and the services asked over.",
-    )
-
-
 # %% the area asked
 def shape_of(request: Request) -> tuple[Any, str]:
     """The polygon a request is cut to and asked over, and its CRS (the mask, else the box).
@@ -233,6 +139,16 @@ def box_in(request: Request, crs: str) -> tuple[float, float, float, float]:
 
 
 # %% reading, burning and merging networks
+class _Network(Options):
+    """What every hydrography source reads: the column burned into the stream raster."""
+
+    burn_column: str = expert(
+        "FID",
+        description="Column burned into the stream raster. A missing or text column becomes a "
+        "number per feature.",
+    )
+
+
 def _scaffold(path: Path) -> bool:
     """Whether a file is an EXAMPLE scaffold, which is never read.
 
@@ -431,6 +347,22 @@ def _loaded(
 
 
 # %% source: file
+class HydrographyFile(_Network):
+    """A network of the user: a vector file of lines, or a pre-rasterized tif."""
+
+    source: Literal["file"] = "file"
+    path: Path = Field(
+        examples=["data:hydrography/network.gpkg"],
+        description="File or folder, relative to the project file, or data:<path>.",
+    )
+
+
+class HydrographyUrl(UrlOptions, _Network):
+    """A network at a URL, downloaded once into the data cache."""
+
+    source: Literal["url"] = "url"
+
+
 def _read(spec: Any, request: Request, call: Call) -> Loaded:
     """The network of a file: a vector read as lines, a raster cut to the mask as it is.
 
@@ -748,6 +680,18 @@ def wfs_pages(
 
 
 # %% source: BD Topage
+class HydrographyBdtopage(WfsPaging, _Network):
+    """Every reach of the French BD Topage, from the Sandre WFS, with its permanence."""
+
+    source: Literal["bdtopage"] = "bdtopage"
+    page_size: int = dev(
+        50_000,
+        ge=1,
+        description="Features asked in one page of the service. Every page is read. A service "
+        "may refuse a page that is too large.",
+    )
+
+
 def _topage_page(body: bytes) -> list[dict]:
     """One GeoJSON page as plain rows, in Lambert-93 as asked.
 
@@ -941,6 +885,18 @@ def hydrography_bdtopage(spec: HydrographyBdtopage, request: Request, call: Call
 
 
 # %% source: EU-Hydro
+class HydrographyEuhydro(WfsPaging, _Network):
+    """The EU-Hydro river network, from the EEA ArcGIS REST service."""
+
+    source: Literal["euhydro"] = "euhydro"
+    group_name: str = expert(
+        "River_Net_lines",
+        min_length=1,
+        description="MapServer group whose feature layers are read. Else any layer named "
+        "after Strahler.",
+    )
+
+
 def _arcgis(call: Call, url: str, params: dict) -> dict:
     """One ArcGIS REST answer as a dict, refused when the service reports an error.
 
@@ -1117,6 +1073,26 @@ def hydrography_euhydro(spec: HydrographyEuhydro, request: Request, call: Call) 
 
 
 # %% source: OpenStreetMap
+class HydrographyOsm(RefreshOptions, _Network):
+    """The OSM waterways of the box, from the Overpass service."""
+
+    source: Literal["osm"] = "osm"
+    waterway_types: list[str] = Field(
+        default_factory=lambda: ["river", "stream"],
+        min_length=1,
+        examples=[["river", "stream", "ditch"]],
+        description="Kinds of waterway of OpenStreetMap to read, as values of its waterway tag.",
+    )
+
+    @field_validator("waterway_types")
+    @classmethod
+    def _named(cls, values: list[str]) -> list[str]:
+        """Every waterway type has a name."""
+        if any(not v.strip() for v in values):
+            raise ValueError("a waterway type is empty. Name each type or drop it")
+        return values
+
+
 def _osm_features(call: Call, box, types: list[str]):
     """The OSM waterways of `types` touching `box` (WGS84) as lines with their intermittence.
 
@@ -1206,6 +1182,29 @@ def hydrography_osm(spec: HydrographyOsm, request: Request, call: Call) -> Loade
 
 
 # %% registry
+HydrographySource = Annotated[
+    HydrographyFile | HydrographyUrl | HydrographyBdtopage | HydrographyEuhydro | HydrographyOsm,
+    Field(discriminator="source"),
+]
+
+
+class HydrographyData(DataSection):
+    """[data.hydrography] the mapped streams. The sources are concatenated, then cut to the mask once."""
+
+    variable: ClassVar[str] = "hydrography"
+    sources: list[HydrographySource] = Field(
+        min_length=1,
+        examples=[[{"source": "bdtopage"}]],
+        description="Where the river network comes from. Several sources are put together.",
+    )
+    mask: Path | None = user(
+        None,
+        unset="the watershed",
+        examples=["data:masks/area.gpkg"],
+        description="SHP, GPKG or GeoJSON the network is cut to and the services asked over.",
+    )
+
+
 SOURCES = {
     "hydrography_file": hydrography_file,
     "hydrography_url": url_source(VARIABLE, _read),

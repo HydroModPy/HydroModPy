@@ -44,6 +44,7 @@ from hydromodpy.options import Numbers, Options, dev, expert, needs, rises, user
 from hydromodpy.scoring import wallingford
 from hydromodpy.units import Length
 
+# %% constants
 KESSLER_MAX_CORRECTION = 15.0  # % correction when |CPR| >= 0.70 (Kessler 1967)
 M_TO_MM = 1000.0  # metres to millimetres
 
@@ -60,6 +61,7 @@ KESSLER_STEPS = (
 )  # upper |CPR| bounds and Kessler (1967) correction increments (%)
 
 
+# %% options
 class GapRules(Numbers):
     """[model.recharge_estimates.gaps] how much of a record an estimate asks for."""
 
@@ -125,9 +127,185 @@ class RecessionSearch(Numbers):
     )
 
 
+class ChapmanMaxwellOptions(Options):
+    """[model.recharge_estimates.chapman_maxwell] daily recession constant k (estimated if unset)."""
+
+    ties = (rises("skipped_days", "shortest_fall"),)
+
+    k: float | None = expert(
+        None,
+        gt=0.0,
+        lt=1.0,
+        unit="-",
+        unset="read from the falls of the gauged discharge",
+        examples=[0.97],
+        description="Recession constant: share of its discharge a stream without rain keeps from "
+        "one day to the next.",
+    )
+    shortest_fall: int = expert(
+        5,
+        ge=2,
+        unit="days",
+        description="Fewest days of a fall of the discharge for k to be read on it. Read when k is "
+        "unset.",
+    )
+    skipped_days: int = expert(
+        2,
+        ge=0,
+        unit="days",
+        description="First days of each fall left out when k is read, because the runoff has not "
+        "ended yet.",
+    )
+    first_days: int = dev(
+        5,
+        ge=1,
+        unit="days",
+        description="The baseflow starts from the lowest discharge of these first days.",
+    )
+
+
+class EckhardtOptions(ChapmanMaxwellOptions):
+    """[model.recharge_estimates.eckhardt] recession constant k and BFI_max (estimated if unset)."""
+
+    bfi_max: float | None = expert(
+        None,
+        gt=0.0,
+        lt=1.0,
+        unit="-",
+        unset="the largest yearly baseflow index of the Wallingford method",
+        examples=[0.25],
+        description="Largest baseflow index the filter may give. Eckhardt (2005) gives 0.80 for "
+        "porous aquifers and 0.25 for hard rock.",
+    )
+
+
+class WtfOptions(Options):
+    """[model.recharge_estimates.wtf] water-table fluctuation parameters."""
+
+    ties = (needs("recession", ("correction", "recession")),)
+
+    specific_yield: float = user(
+        ...,
+        gt=0.0,
+        le=0.5,
+        unit="-",
+        examples=[0.02],
+        description="Specific yield at the piezometers. The recharge is in proportion to it.",
+    )
+    correction: Literal["recession", "none"] = expert(
+        "recession",
+        description="recession adds the fall the water table would have had without the rain, none "
+        "counts the rises only.",
+    )
+    recession: RecessionSearch = expert(
+        RecessionSearch(), description="How the falls of the water table are found."
+    )
+
+
+class RechargeEstimatesOptions(Options):
+    """[model.recharge_estimates] independent recharge estimation settings."""
+
+    ties = (needs("soil", "soil_methods"),)
+
+    methods: list[str] | Literal["all"] = user(
+        "all",
+        examples=[["turc", "wallingford"]],
+        description="Estimates to make from the records: turc, guttman_zuckerman, kessler, "
+        "wallingford, chapman_maxwell, eckhardt, wtf and closing_factor. all leaves wtf out when "
+        "its table is not written.",
+    )
+    chapman_maxwell: ChapmanMaxwellOptions = expert(
+        default_factory=ChapmanMaxwellOptions,
+        description="Numbers of the baseflow filter of Chapman and Maxwell (1996).",
+    )
+    eckhardt: EckhardtOptions = expert(
+        default_factory=EckhardtOptions,
+        description="Numbers of the baseflow filter of Eckhardt (2005).",
+    )
+    wtf: WtfOptions | None = user(
+        None,
+        unset="no estimate from the groundwater levels",
+        examples=[{"specific_yield": 0.02}],
+        description="Estimate from the rises of the water table, which needs a specific yield.",
+    )
+    gaps: GapRules = expert(
+        GapRules(), description="How much of a record an estimate asks for, and the gaps it fills."
+    )
+    soil_methods: list[str] | Literal["all"] = user(
+        default_factory=list,
+        examples=[["thornthwaite", "dingman"]],
+        description="Storage laws of the soil to compare with the recharge of the run, or all.",
+    )
+    soil: SoilOptions | None = user(
+        None,
+        unset="the soil of [model.soil]",
+        examples=[{"capacity": "150 mm"}],
+        description="Soil that soil_methods read, in a run without [model.soil].",
+    )
+    compare_loaded: bool = user(
+        False,
+        description="Load [data.recharge] beside the soil balance of the run, to compare them.",
+    )
+
+    @field_validator("methods")
+    @classmethod
+    def _methods_are_known(cls, methods: list[str] | str) -> list[str] | str:
+        """methods holds names of estimates, one at least."""
+        if methods == "all":
+            return methods
+        if not methods or any(name not in ESTIMATORS for name in methods):
+            raise ValueError(f"methods={methods!r}; pick from {', '.join(ESTIMATORS)} or 'all'.")
+        return list(dict.fromkeys(methods))
+
+    @field_validator("soil_methods")
+    @classmethod
+    def _soil_methods_are_known(cls, laws: list[str] | str) -> list[str] | str:
+        """soil_methods holds names of storage laws of the soil."""
+        if laws == "all":
+            return laws
+        if any(name not in LAWS for name in laws):
+            raise ValueError(f"soil_methods={laws!r}; pick from {', '.join(LAWS)} or 'all'.")
+        return list(dict.fromkeys(laws))
+
+    def selected(self) -> tuple[str, ...]:
+        """The methods to run; "all" leaves wtf out when no specific yield is given.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Names of the methods to run.
+        """
+        if self.methods == "all":
+            return tuple(n for n in ESTIMATORS if n != "wtf" or self.wtf is not None)
+        return tuple(n for n in ESTIMATORS if n in self.methods)
+
+    def laws(self) -> tuple[str, ...]:
+        """The soil laws to compare with the run.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Names of the soil laws.
+        """
+        if self.soil_methods == "all":
+            return tuple(LAWS)
+        return tuple(n for n in LAWS if n in self.soil_methods)
+
+    @model_validator(mode="after")
+    def _cross_checks(self) -> RechargeEstimatesOptions:
+        """soil writes no method, because soil_methods gives it, and wtf in methods needs its table."""
+        if self.soil is not None and "method" in self.soil.model_fields_set:
+            raise ValueError(
+                "[model.recharge_estimates.soil] method is overridden by soil_methods."
+            )
+        if isinstance(self.methods, list) and "wtf" in self.methods and self.wtf is None:
+            raise ValueError(
+                "methods includes 'wtf'; provide [model.recharge_estimates.wtf] specific_yield."
+            )
+        return self
+
+
 # %% time-series preparation
-
-
 def daily_pieces(series: pd.Series, max_gap_days: int, shortest: int) -> list[pd.Series]:
     """Split a daily series at gaps > `max_gap_days`, linearly filling shorter internal gaps.
 
@@ -207,8 +385,6 @@ def annual_totals(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
 
 
 # %% meteorological estimators
-
-
 def turc(precipitation_mm: np.ndarray, temperature_c: np.ndarray) -> np.ndarray:
     """Annual effective rainfall (mm) from precipitation (mm) and temperature (degC, Turc 1954).
 
@@ -451,8 +627,6 @@ def computed_recharge(
 
 
 # %% hydrograph baseflow filters and closing factor
-
-
 def chapman_maxwell(discharge: np.ndarray, k: float, first_days: int) -> np.ndarray:
     """Baseflow (mm/day) by the one-parameter recursive filter of Chapman and Maxwell (1996).
 
@@ -656,8 +830,6 @@ def closing_factor(gauge: pd.Series, water: pd.Series, common_days: int) -> floa
 
 
 # %% water-table fluctuation (piezometry)
-
-
 def _recessions(h: np.ndarray, tolerance: float) -> list[tuple[int, int]]:
     """Find the falls of a daily head series.
 
@@ -745,8 +917,6 @@ def wtf(
 
 
 # %% the comparison of the methods
-
-
 def monthly_sums(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
     """Monthly sums (mm) of the months covered on `covered_share` of their days.
 
@@ -1117,187 +1287,7 @@ def estimate_recharge(
     return rows, skipped
 
 
-# %% options and registries
-
-
-class ChapmanMaxwellOptions(Options):
-    """[model.recharge_estimates.chapman_maxwell] daily recession constant k (estimated if unset)."""
-
-    ties = (rises("skipped_days", "shortest_fall"),)
-
-    k: float | None = expert(
-        None,
-        gt=0.0,
-        lt=1.0,
-        unit="-",
-        unset="read from the falls of the gauged discharge",
-        examples=[0.97],
-        description="Recession constant: share of its discharge a stream without rain keeps from "
-        "one day to the next.",
-    )
-    shortest_fall: int = expert(
-        5,
-        ge=2,
-        unit="days",
-        description="Fewest days of a fall of the discharge for k to be read on it. Read when k is "
-        "unset.",
-    )
-    skipped_days: int = expert(
-        2,
-        ge=0,
-        unit="days",
-        description="First days of each fall left out when k is read, because the runoff has not "
-        "ended yet.",
-    )
-    first_days: int = dev(
-        5,
-        ge=1,
-        unit="days",
-        description="The baseflow starts from the lowest discharge of these first days.",
-    )
-
-
-class EckhardtOptions(ChapmanMaxwellOptions):
-    """[model.recharge_estimates.eckhardt] recession constant k and BFI_max (estimated if unset)."""
-
-    bfi_max: float | None = expert(
-        None,
-        gt=0.0,
-        lt=1.0,
-        unit="-",
-        unset="the largest yearly baseflow index of the Wallingford method",
-        examples=[0.25],
-        description="Largest baseflow index the filter may give. Eckhardt (2005) gives 0.80 for "
-        "porous aquifers and 0.25 for hard rock.",
-    )
-
-
-class WtfOptions(Options):
-    """[model.recharge_estimates.wtf] water-table fluctuation parameters."""
-
-    ties = (needs("recession", ("correction", "recession")),)
-
-    specific_yield: float = user(
-        ...,
-        gt=0.0,
-        le=0.5,
-        unit="-",
-        examples=[0.02],
-        description="Specific yield at the piezometers. The recharge is in proportion to it.",
-    )
-    correction: Literal["recession", "none"] = expert(
-        "recession",
-        description="recession adds the fall the water table would have had without the rain, none "
-        "counts the rises only.",
-    )
-    recession: RecessionSearch = expert(
-        RecessionSearch(), description="How the falls of the water table are found."
-    )
-
-
-class RechargeEstimatesOptions(Options):
-    """[model.recharge_estimates] independent recharge estimation settings."""
-
-    ties = (needs("soil", "soil_methods"),)
-
-    methods: list[str] | Literal["all"] = user(
-        "all",
-        examples=[["turc", "wallingford"]],
-        description="Estimates to make from the records: turc, guttman_zuckerman, kessler, "
-        "wallingford, chapman_maxwell, eckhardt, wtf and closing_factor. all leaves wtf out when "
-        "its table is not written.",
-    )
-    chapman_maxwell: ChapmanMaxwellOptions = expert(
-        default_factory=ChapmanMaxwellOptions,
-        description="Numbers of the baseflow filter of Chapman and Maxwell (1996).",
-    )
-    eckhardt: EckhardtOptions = expert(
-        default_factory=EckhardtOptions,
-        description="Numbers of the baseflow filter of Eckhardt (2005).",
-    )
-    wtf: WtfOptions | None = user(
-        None,
-        unset="no estimate from the groundwater levels",
-        examples=[{"specific_yield": 0.02}],
-        description="Estimate from the rises of the water table, which needs a specific yield.",
-    )
-    gaps: GapRules = expert(
-        GapRules(), description="How much of a record an estimate asks for, and the gaps it fills."
-    )
-    soil_methods: list[str] | Literal["all"] = user(
-        default_factory=list,
-        examples=[["thornthwaite", "dingman"]],
-        description="Storage laws of the soil to compare with the recharge of the run, or all.",
-    )
-    soil: SoilOptions | None = user(
-        None,
-        unset="the soil of [model.soil]",
-        examples=[{"capacity": "150 mm"}],
-        description="Soil that soil_methods read, in a run without [model.soil].",
-    )
-    compare_loaded: bool = user(
-        False,
-        description="Load [data.recharge] beside the soil balance of the run, to compare them.",
-    )
-
-    @field_validator("methods")
-    @classmethod
-    def _methods_are_known(cls, methods: list[str] | str) -> list[str] | str:
-        """methods holds names of estimates, one at least."""
-        if methods == "all":
-            return methods
-        if not methods or any(name not in ESTIMATORS for name in methods):
-            raise ValueError(f"methods={methods!r}; pick from {', '.join(ESTIMATORS)} or 'all'.")
-        return list(dict.fromkeys(methods))
-
-    @field_validator("soil_methods")
-    @classmethod
-    def _soil_methods_are_known(cls, laws: list[str] | str) -> list[str] | str:
-        """soil_methods holds names of storage laws of the soil."""
-        if laws == "all":
-            return laws
-        if any(name not in LAWS for name in laws):
-            raise ValueError(f"soil_methods={laws!r}; pick from {', '.join(LAWS)} or 'all'.")
-        return list(dict.fromkeys(laws))
-
-    def selected(self) -> tuple[str, ...]:
-        """The methods to run; "all" leaves wtf out when no specific yield is given.
-
-        Returns
-        -------
-        tuple[str, ...]
-            Names of the methods to run.
-        """
-        if self.methods == "all":
-            return tuple(n for n in ESTIMATORS if n != "wtf" or self.wtf is not None)
-        return tuple(n for n in ESTIMATORS if n in self.methods)
-
-    def laws(self) -> tuple[str, ...]:
-        """The soil laws to compare with the run.
-
-        Returns
-        -------
-        tuple[str, ...]
-            Names of the soil laws.
-        """
-        if self.soil_methods == "all":
-            return tuple(LAWS)
-        return tuple(n for n in LAWS if n in self.soil_methods)
-
-    @model_validator(mode="after")
-    def _cross_checks(self) -> RechargeEstimatesOptions:
-        """soil writes no method, because soil_methods gives it, and wtf in methods needs its table."""
-        if self.soil is not None and "method" in self.soil.model_fields_set:
-            raise ValueError(
-                "[model.recharge_estimates.soil] method is overridden by soil_methods."
-            )
-        if isinstance(self.methods, list) and "wtf" in self.methods and self.wtf is None:
-            raise ValueError(
-                "methods includes 'wtf'; provide [model.recharge_estimates.wtf] specific_yield."
-            )
-        return self
-
-
+# %% registry
 ESTIMATORS = {
     "turc": (("precipitation", "temperature"), "effective_rainfall", "Turc (1954)", turc),
     "guttman_zuckerman": (

@@ -99,72 +99,7 @@ _BDALTI_OTHER = (
 )
 
 
-# %% options
-def bdalti_archives() -> dict[str, str]:
-    """Department code to archive name (no `.7z`) of the static BD ALTI 25 m ASC index.
-
-    Returns
-    -------
-    dict[str, str]
-        Archive name of each department code.
-    """
-    names = {
-        code: f"BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D{code}_{date}"
-        for code, date in (w.split(":") for w in _BDALTI_MAINLAND.split())
-    }
-    for code, crs, date in _BDALTI_OTHER:
-        names[code] = f"BDALTIV2_2-0_25M_ASC_{crs}_D{code}_{date}"
-    return names
-
-
-class WaterMaskNumbers(Numbers):
-    """[data.dem.water_mask] which RGE ALTI pixels around flat water are removed."""
-
-    blend_reach: int = dev(
-        3,
-        ge=1,
-        le=50,
-        unit="pixels",
-        description="Distance from the water or from no-data within which a pixel below the "
-        "water level is a blend of the two.",
-    )
-    rim: int = dev(
-        1,
-        ge=1,
-        le=10,
-        unit="pixels",
-        description="Width removed around the blended pixels.",
-    )
-    water_tolerance: Length = dev(
-        0.005,
-        ge=0,
-        description="A pixel this close to -5 m is flat water.",
-    )
-    blend_depth: Length = dev(
-        0.01,
-        ge=0,
-        description="A pixel near water is a blend when it lies this much below the water level.",
-    )
-
-
-class BorderNumbers(Numbers):
-    """[data.dem.border] the RGE ALTI outside France, where the layer draws another source."""
-
-    buffer: Length = dev(
-        1000.0,
-        ge=0,
-        description="The department outlines are widened by this before a pixel outside them "
-        "counts as foreign.",
-    )
-    warning_share: float = dev(
-        0.01,
-        ge=0,
-        le=1,
-        unit="-",
-        description="A warning is written when more than this share of the pixels is foreign.",
-    )
-
-
+# %% reading a DEM
 class _Base(MaskedOptions, RefreshOptions):
     """What every DEM source entry reads: the mask and the cache refresh."""
 
@@ -176,113 +111,6 @@ _STATE = (
 )
 
 
-class DemFile(_Base):
-    """A DEM file of the user, read where it lies."""
-
-    source: Literal["file"] = "file"
-    path: Path = Field(
-        examples=["data:dem/dem_25m.tif"],
-        description="DEM file or folder, relative to the project file, or data:<path>.",
-    )
-    state: State = Field("raw", description=_STATE)
-
-
-class DemUrl(UrlOptions, _Base):
-    """A DEM file at a URL, downloaded once into the data cache."""
-
-    source: Literal["url"] = "url"
-    state: State = Field("raw", description=_STATE)
-
-
-class DemBdAlti(_Base, CrsOptions):
-    """The IGN BD ALTI at 25 m, from the department archives of the Geoplateforme."""
-
-    source: Literal["bdalti"] = "bdalti"
-    departments: list[str] = Field(
-        default_factory=list,
-        examples=[["35", "22"]],
-        description="Department codes (35, 2A). Else those of regions, else those the box meets.",
-    )
-    country: str = expert(
-        "FR",
-        description="Country code of the administrative names. Only FR has a list of regions.",
-    )
-    regions: list[str] = Field(
-        default_factory=list,
-        examples=[["Bretagne"]],
-        description="Names of French regions, whose departments are read.",
-    )
-
-    @model_validator(mode="after")
-    def _regions(self) -> DemBdAlti:
-        """With country FR, regions are the names of French regions."""
-        if self.country.upper() == "FR" and self.regions:
-            try:
-                labels = france.validate_regions(self.regions)
-            except ConfigError as error:
-                raise ValueError(error.message) from error
-            object.__setattr__(self, "regions", labels)
-        return self
-
-
-class DemRgeAlti(_Base):
-    """The IGN RGE ALTI at 1 m or 5 m, drawn tile by tile from the Geoplateforme WMS-Raster."""
-
-    source: Literal["rgealti"] = "rgealti"
-    resolution: Length | None = user(
-        None,
-        unset="5 m",
-        examples=["1 m"],
-        description="Pixel size of the RGE ALTI, 1 m or 5 m.",
-    )
-    largest_raster: int = expert(
-        150_000_000,
-        ge=1,
-        le=1_000_000_000,
-        unit="pixels",
-        description="A request of more pixels is refused. 150 million pixels take 600 MB, and a "
-        "box of about 12 km at 1 m.",
-    )
-    water_mask: WaterMaskNumbers = dev(
-        WaterMaskNumbers(), description="Which pixels around flat water are removed."
-    )
-    border: BorderNumbers = dev(
-        BorderNumbers(), description="When a warning says that pixels lie outside France."
-    )
-
-    @model_validator(mode="after")
-    def _resolution(self) -> DemRgeAlti:
-        """The RGE ALTI is served at 1 m or 5 m only."""
-        if self.resolution not in (None, *RGE_ALTI_RESOLUTIONS_M):
-            raise ValueError("source 'rgealti' is served at 1 m or 5 m only.")
-        return self
-
-
-RETIRED_SOURCES = {
-    "ign_geoplateforme_dem": (
-        'source = "ign_geoplateforme_dem" is not accepted any more. Write source = "bdalti" for '
-        'the 25 m BD ALTI, or source = "rgealti" with resolution = "5 m" or "1 m" for the RGE ALTI, '
-        "and delete dataset."
-    ),
-}
-
-
-class DemData(DataSection):
-    """[data.dem]: the source of the DEM."""
-
-    variable: ClassVar[str] = "dem"
-    retired_sources: ClassVar[Mapping[str, str]] = RETIRED_SOURCES
-    sources: list[
-        Annotated[DemFile | DemUrl | DemBdAlti | DemRgeAlti, Field(discriminator="source")]
-    ] = Field(
-        min_length=1,
-        max_length=1,
-        examples=[[{"source": "bdalti"}]],
-        description="The one source of the DEM.",
-    )
-
-
-# %% reading a DEM
 @dataclass(frozen=True)
 class DemLoaded(Loaded):
     """A loaded DEM: one raster, its conditioning state and the digest of its file.
@@ -387,6 +215,24 @@ def _file_at(path: Path) -> Path:
 
 
 # %% source: file
+class DemFile(_Base):
+    """A DEM file of the user, read where it lies."""
+
+    source: Literal["file"] = "file"
+    path: Path = Field(
+        examples=["data:dem/dem_25m.tif"],
+        description="DEM file or folder, relative to the project file, or data:<path>.",
+    )
+    state: State = Field("raw", description=_STATE)
+
+
+class DemUrl(UrlOptions, _Base):
+    """A DEM file at a URL, downloaded once into the data cache."""
+
+    source: Literal["url"] = "url"
+    state: State = Field("raw", description=_STATE)
+
+
 def read_file(spec: Any, request: Request, call: Call) -> DemLoaded:
     """The DEM of `spec.path`, where it lies. A folder gives its first DEM file.
 
@@ -560,6 +406,54 @@ def _record(tif: Path, name: str, bbox, call: Call, source_unit: str, **provenan
 
 
 # %% source: BD ALTI
+def bdalti_archives() -> dict[str, str]:
+    """Department code to archive name (no `.7z`) of the static BD ALTI 25 m ASC index.
+
+    Returns
+    -------
+    dict[str, str]
+        Archive name of each department code.
+    """
+    names = {
+        code: f"BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D{code}_{date}"
+        for code, date in (w.split(":") for w in _BDALTI_MAINLAND.split())
+    }
+    for code, crs, date in _BDALTI_OTHER:
+        names[code] = f"BDALTIV2_2-0_25M_ASC_{crs}_D{code}_{date}"
+    return names
+
+
+class DemBdAlti(_Base, CrsOptions):
+    """The IGN BD ALTI at 25 m, from the department archives of the Geoplateforme."""
+
+    source: Literal["bdalti"] = "bdalti"
+    departments: list[str] = Field(
+        default_factory=list,
+        examples=[["35", "22"]],
+        description="Department codes (35, 2A). Else those of regions, else those the box meets.",
+    )
+    country: str = expert(
+        "FR",
+        description="Country code of the administrative names. Only FR has a list of regions.",
+    )
+    regions: list[str] = Field(
+        default_factory=list,
+        examples=[["Bretagne"]],
+        description="Names of French regions, whose departments are read.",
+    )
+
+    @model_validator(mode="after")
+    def _regions(self) -> DemBdAlti:
+        """With country FR, regions are the names of French regions."""
+        if self.country.upper() == "FR" and self.regions:
+            try:
+                labels = france.validate_regions(self.regions)
+            except ConfigError as error:
+                raise ValueError(error.message) from error
+            object.__setattr__(self, "regions", labels)
+        return self
+
+
 def bdalti_departments(spec: DemBdAlti, bbox) -> list[str]:
     """List the department codes the BD ALTI is asked for.
 
@@ -834,6 +728,87 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
 
 
 # %% source: RGE ALTI
+class WaterMaskNumbers(Numbers):
+    """[data.dem.water_mask] which RGE ALTI pixels around flat water are removed."""
+
+    blend_reach: int = dev(
+        3,
+        ge=1,
+        le=50,
+        unit="pixels",
+        description="Distance from the water or from no-data within which a pixel below the "
+        "water level is a blend of the two.",
+    )
+    rim: int = dev(
+        1,
+        ge=1,
+        le=10,
+        unit="pixels",
+        description="Width removed around the blended pixels.",
+    )
+    water_tolerance: Length = dev(
+        0.005,
+        ge=0,
+        description="A pixel this close to -5 m is flat water.",
+    )
+    blend_depth: Length = dev(
+        0.01,
+        ge=0,
+        description="A pixel near water is a blend when it lies this much below the water level.",
+    )
+
+
+class BorderNumbers(Numbers):
+    """[data.dem.border] the RGE ALTI outside France, where the layer draws another source."""
+
+    buffer: Length = dev(
+        1000.0,
+        ge=0,
+        description="The department outlines are widened by this before a pixel outside them "
+        "counts as foreign.",
+    )
+    warning_share: float = dev(
+        0.01,
+        ge=0,
+        le=1,
+        unit="-",
+        description="A warning is written when more than this share of the pixels is foreign.",
+    )
+
+
+class DemRgeAlti(_Base):
+    """The IGN RGE ALTI at 1 m or 5 m, drawn tile by tile from the Geoplateforme WMS-Raster."""
+
+    source: Literal["rgealti"] = "rgealti"
+    resolution: Length | None = user(
+        None,
+        unset="5 m",
+        examples=["1 m"],
+        description="Pixel size of the RGE ALTI, 1 m or 5 m.",
+    )
+    largest_raster: int = expert(
+        150_000_000,
+        ge=1,
+        le=1_000_000_000,
+        unit="pixels",
+        description="A request of more pixels is refused. 150 million pixels take 600 MB, and a "
+        "box of about 12 km at 1 m.",
+    )
+    water_mask: WaterMaskNumbers = dev(
+        WaterMaskNumbers(), description="Which pixels around flat water are removed."
+    )
+    border: BorderNumbers = dev(
+        BorderNumbers(), description="When a warning says that pixels lie outside France."
+    )
+
+    @model_validator(mode="after")
+    def _resolution(self) -> DemRgeAlti:
+        """The RGE ALTI is served at 1 m or 5 m only."""
+        if self.resolution not in (None, *RGE_ALTI_RESOLUTIONS_M):
+            raise ValueError("source 'rgealti' is served at 1 m or 5 m only.")
+        return self
+
+
 def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float]:
     """The box grown outward to whole pixels of `res` metres.
 
@@ -1251,6 +1226,30 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
 
 
 # %% registry
+RETIRED_SOURCES = {
+    "ign_geoplateforme_dem": (
+        'source = "ign_geoplateforme_dem" is not accepted any more. Write source = "bdalti" for '
+        'the 25 m BD ALTI, or source = "rgealti" with resolution = "5 m" or "1 m" for the RGE ALTI, '
+        "and delete dataset."
+    ),
+}
+
+
+class DemData(DataSection):
+    """[data.dem]: the source of the DEM."""
+
+    variable: ClassVar[str] = "dem"
+    retired_sources: ClassVar[Mapping[str, str]] = RETIRED_SOURCES
+    sources: list[
+        Annotated[DemFile | DemUrl | DemBdAlti | DemRgeAlti, Field(discriminator="source")]
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "bdalti"}]],
+        description="The one source of the DEM.",
+    )
+
+
 SOURCES = {
     "dem_file": dem_file,
     "dem_url": url_source("dem", read_file),

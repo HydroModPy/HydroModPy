@@ -718,7 +718,7 @@ def worldcover_classes(call: Call, bbox, year: int):
     return classes[0], transform
 
 
-# %% options
+# %% shared by the sources
 _CC_YEAR = Field(2021, description="WorldCover map read, of 2020 (v100) or of 2021 (v200).")
 _OCSGE_YEAR = Field(
     ge=2000,
@@ -740,200 +740,6 @@ class _OcsgePixel(Options):
     )
 
 
-class MapFile(CrsOptions):
-    """A raster of the user, read as it is."""
-
-    source: Literal["file"] = "file"
-    path: Path = Field(
-        examples=["data:maps/cover.tif"],
-        description="Raster file, relative to the project file, or data:<path>.",
-    )
-
-
-class MapUrl(UrlOptions, CrsOptions):
-    """A raster at a URL, downloaded once into the data cache."""
-
-    source: Literal["url"] = "url"
-
-
-class _FromCover(MaskedOptions, RefreshOptions):
-    """What every source that builds the curve number from a land cover reads."""
-
-    choices = ({"hsg": (), "hsg_path": ()},)
-    ties = (needs_one(None, "hsg", "hsg_path", why="the curve number needs a soil group"),)
-
-    hsg: Literal["A", "B", "C", "D"] | None = user(
-        None,
-        unset="hsg_path gives the groups",
-        examples=["C"],
-        description="Hydrologic soil group of the whole area, A (sandy) to D (clayey).",
-    )
-    hsg_path: Path | None = user(
-        None,
-        unset="hsg holds for the whole area",
-        examples=["data:soil/hysogs.tif"],
-        description="HYSOGs250m raster of soil groups: codes 1 to 4 are A to D, 11 to 14 the "
-        "dual groups, no-data unknown.",
-    )
-    dual_soil_groups: Literal["undrained", "drained"] = expert(
-        "undrained",
-        description="How a dual group of HYSOGs (A/D, B/D, C/D) is read: D in its natural wet "
-        "state, or A, B, C when these soils are drained.",
-    )
-    classes: dict[str, int] = expert(
-        default_factory=dict,
-        examples=[{"30": 11}],
-        description="Classes of the land cover sent to another CCI class than the built-in "
-        "correspondence. 0 leaves a class out.",
-    )
-    curve_number_table: Path | None = expert(
-        None,
-        unset="the GCN250 table (Jaafar et al. 2019)",
-        examples=["data:soil/curve_numbers.csv"],
-        description="CSV file of curve numbers, columns cci, A, B, C, D, that replaces the whole "
-        "built-in table.",
-    )
-
-    @model_validator(mode="after")
-    def _classes_point_to_the_pivot(self) -> _FromCover:
-        """classes sends a code to 0 or to an ESA CCI class of the curve number table."""
-        if self.curve_number_table is not None:
-            return self  # the classes are those of the file, checked when the map is built
-        unknown = {
-            k: v for k, v in self.classes.items() if v != LEFT_OUT and v not in CCI_CURVE_NUMBERS
-        }
-        if unknown:
-            raise ValueError(
-                f"classes sends {unknown} to no ESA CCI class: write a CCI code, or 0 to leave it out"
-            )
-        return self
-
-
-class CurveNumberLandCover(_FromCover, CrsOptions):
-    """A land cover raster of the user, read through its legend `nomenclature`."""
-
-    source: Literal["land_cover"] = "land_cover"
-    path: Path = Field(
-        examples=["data:maps/land_cover.tif"],
-        description="Land cover raster, one class code per pixel.",
-    )
-    nomenclature: Literal["cci", "worldcover", "clc", "custom"] = Field(
-        examples=["clc"],
-        description="Legend of the raster. With custom, classes maps every class.",
-    )
-
-
-class CurveNumberWorldcover(_FromCover):
-    """ESA WorldCover, its classes sent to the ESA CCI pivot, 10 m."""
-
-    source: Literal["worldcover"] = "worldcover"
-    year: Literal[2020, 2021] = _CC_YEAR
-
-
-class CurveNumberOcsge(_FromCover, _OcsgePixel):
-    """OCS GE of the IGN, its covers sent to the ESA CCI pivot, France."""
-
-    source: Literal["ocsge"] = "ocsge"
-    year: int = _OCSGE_YEAR
-
-
-class CurveNumberData(DataSection):
-    """[data.curve_number]: exactly one source of the curve number."""
-
-    variable: ClassVar[str] = "curve_number"
-    sources: list[
-        Annotated[
-            MapFile | MapUrl | CurveNumberLandCover | CurveNumberWorldcover | CurveNumberOcsge,
-            Field(discriminator="source"),
-        ]
-    ] = Field(
-        min_length=1,
-        max_length=1,
-        examples=[[{"source": "worldcover", "hsg": "C"}]],
-        description="The one source of the curve number map.",
-    )
-
-
-class ImperviousOcsge(MaskedOptions, RefreshOptions, _OcsgePixel):
-    """OCS GE of the IGN, its sealed covers drawn on a grid."""
-
-    source: Literal["ocsge"] = "ocsge"
-    year: int = _OCSGE_YEAR
-
-
-class ImperviousWorldcover(MaskedOptions, RefreshOptions):
-    """ESA WorldCover, its built-up class read as sealed, 10 m."""
-
-    source: Literal["worldcover"] = "worldcover"
-    year: Literal[2020, 2021] = _CC_YEAR
-
-
-class ImperviousData(DataSection):
-    """[data.impervious]: exactly one source of the sealed share, 0 to 1 per pixel."""
-
-    variable: ClassVar[str] = "impervious"
-    sources: list[
-        Annotated[
-            MapFile | MapUrl | ImperviousOcsge | ImperviousWorldcover, Field(discriminator="source")
-        ]
-    ] = Field(
-        min_length=1,
-        max_length=1,
-        examples=[[{"source": "worldcover"}]],
-        description="The one source of the sealed share map.",
-    )
-
-
-COVER_KEY = re.compile(r"^CS(\d+(\.\d+)*)?$")
-
-
-class InfiltrationRatioOcsge(MaskedOptions, RefreshOptions, _OcsgePixel):
-    """OCS GE of the IGN, each cover given the ratio the section writes for it."""
-
-    source: Literal["ocsge"] = "ocsge"
-    year: int = _OCSGE_YEAR
-    ratios: dict[str, float] = Field(
-        min_length=1,
-        examples=[{"CS2": 0.9, "CS1": 0.3}],
-        description="Ratio, 0 to 1, of each OCS GE cover by its code or the start of one. The "
-        'longest key that starts a code wins, "CS" gives every cover left.',
-    )
-
-    @field_validator("ratios")
-    @classmethod
-    def _ratios_name_covers_between_0_and_1(cls, ratios: dict[str, float]) -> dict[str, float]:
-        """ratios names OCS GE covers, never a sealed one, each with a share from 0 to 1."""
-        bad = [k for k in ratios if not COVER_KEY.match(k)]
-        if bad:
-            raise ValueError(
-                f"ratios names {bad}, which start no OCS GE cover code: write keys such as 'CS2.1.1.1' or 'CS'"
-            )
-        sealed = [k for k in ratios if k.startswith("CS1.1.1")]
-        if sealed:
-            raise ValueError(
-                f"ratios names {sealed}, the sealed covers {list(SEALED_COVERS)}: left to [data.impervious]"
-            )
-        outside = {k: v for k, v in ratios.items() if not 0.0 <= v <= 1.0}
-        if outside:
-            raise ValueError(f"ratios {outside} leave 0 to 1: a ratio is a share.")
-        return ratios
-
-
-class InfiltrationRatioData(DataSection):
-    """[data.infiltration_ratio]: exactly one source of the ratio, 0 to 1 per pixel."""
-
-    variable: ClassVar[str] = "infiltration_ratio"
-    sources: list[
-        Annotated[MapFile | MapUrl | InfiltrationRatioOcsge, Field(discriminator="source")]
-    ] = Field(
-        min_length=1,
-        max_length=1,
-        examples=[[{"source": "ocsge", "year": 2021, "ratios": {"CS": 0.8}}]],
-        description="The one source of the infiltration ratio map.",
-    )
-
-
-# %% the cached map of a source
 def _box(request: Request, crs: str) -> tuple[float, float, float, float]:
     """The box of the request in `crs`.
 
@@ -1144,43 +950,6 @@ def _version_editions(variable: str, name: str, target: Path, call: Call) -> Non
     )
 
 
-# %% source: file
-def _user_file(variable: str):
-    """The `file` source of one raster variable, and the read behind its `url` source.
-
-    Parameters
-    ----------
-    variable : str
-        Kind of data of the raster source.
-
-    Returns
-    -------
-    tuple
-        The registered `file` source and the plain read function behind the `url` source.
-    """
-
-    def read(spec: Any, request: Request, call: Call) -> RasterLoaded:
-        """Read the raster of the file entry as a user raster.
-
-        Parameters
-        ----------
-        spec : Any
-            Source entry of the raster, a file or a URL already downloaded.
-        request : Request
-            Variable, cache folder, box, CRS, mask and period asked.
-        call : Call
-            Run context that gives the root.
-
-        Returns
-        -------
-        RasterLoaded
-            One raster with the digest of its file.
-        """
-        return read_user_raster(variable, spec, call)
-
-    return source(variable, "file", kind="files")(read), read
-
-
 LICENCE = {"ocsge": "etalab-2.0", "worldcover": "CC-BY-4.0"}
 """The SPDX licence each downloading provider states; `land_cover` reads a local file and states none."""
 
@@ -1251,12 +1020,163 @@ def _land_source(variable: str, name: str):
     return wrap
 
 
+# %% the file source of the three variables
+class MapFile(CrsOptions):
+    """A raster of the user, read as it is."""
+
+    source: Literal["file"] = "file"
+    path: Path = Field(
+        examples=["data:maps/cover.tif"],
+        description="Raster file, relative to the project file, or data:<path>.",
+    )
+
+
+class MapUrl(UrlOptions, CrsOptions):
+    """A raster at a URL, downloaded once into the data cache."""
+
+    source: Literal["url"] = "url"
+
+
+def _user_file(variable: str):
+    """The `file` source of one raster variable, and the read behind its `url` source.
+
+    Parameters
+    ----------
+    variable : str
+        Kind of data of the raster source.
+
+    Returns
+    -------
+    tuple
+        The registered `file` source and the plain read function behind the `url` source.
+    """
+
+    def read(spec: Any, request: Request, call: Call) -> RasterLoaded:
+        """Read the raster of the file entry as a user raster.
+
+        Parameters
+        ----------
+        spec : Any
+            Source entry of the raster, a file or a URL already downloaded.
+        request : Request
+            Variable, cache folder, box, CRS, mask and period asked.
+        call : Call
+            Run context that gives the root.
+
+        Returns
+        -------
+        RasterLoaded
+            One raster with the digest of its file.
+        """
+        return read_user_raster(variable, spec, call)
+
+    return source(variable, "file", kind="files")(read), read
+
+
 curve_number_file, _read_curve_number = _user_file("curve_number")
 impervious_file, _read_impervious = _user_file("impervious")
 infiltration_ratio_file, _read_infiltration_ratio = _user_file("infiltration_ratio")
 
 
-# %% curve_number: the sources
+# %% curve_number
+class _FromCover(MaskedOptions, RefreshOptions):
+    """What every source that builds the curve number from a land cover reads."""
+
+    choices = ({"hsg": (), "hsg_path": ()},)
+    ties = (needs_one(None, "hsg", "hsg_path", why="the curve number needs a soil group"),)
+
+    hsg: Literal["A", "B", "C", "D"] | None = user(
+        None,
+        unset="hsg_path gives the groups",
+        examples=["C"],
+        description="Hydrologic soil group of the whole area, A (sandy) to D (clayey).",
+    )
+    hsg_path: Path | None = user(
+        None,
+        unset="hsg holds for the whole area",
+        examples=["data:soil/hysogs.tif"],
+        description="HYSOGs250m raster of soil groups: codes 1 to 4 are A to D, 11 to 14 the "
+        "dual groups, no-data unknown.",
+    )
+    dual_soil_groups: Literal["undrained", "drained"] = expert(
+        "undrained",
+        description="How a dual group of HYSOGs (A/D, B/D, C/D) is read: D in its natural wet "
+        "state, or A, B, C when these soils are drained.",
+    )
+    classes: dict[str, int] = expert(
+        default_factory=dict,
+        examples=[{"30": 11}],
+        description="Classes of the land cover sent to another CCI class than the built-in "
+        "correspondence. 0 leaves a class out.",
+    )
+    curve_number_table: Path | None = expert(
+        None,
+        unset="the GCN250 table (Jaafar et al. 2019)",
+        examples=["data:soil/curve_numbers.csv"],
+        description="CSV file of curve numbers, columns cci, A, B, C, D, that replaces the whole "
+        "built-in table.",
+    )
+
+    @model_validator(mode="after")
+    def _classes_point_to_the_pivot(self) -> _FromCover:
+        """classes sends a code to 0 or to an ESA CCI class of the curve number table."""
+        if self.curve_number_table is not None:
+            return self  # the classes are those of the file, checked when the map is built
+        unknown = {
+            k: v for k, v in self.classes.items() if v != LEFT_OUT and v not in CCI_CURVE_NUMBERS
+        }
+        if unknown:
+            raise ValueError(
+                f"classes sends {unknown} to no ESA CCI class: write a CCI code, or 0 to leave it out"
+            )
+        return self
+
+
+class CurveNumberLandCover(_FromCover, CrsOptions):
+    """A land cover raster of the user, read through its legend `nomenclature`."""
+
+    source: Literal["land_cover"] = "land_cover"
+    path: Path = Field(
+        examples=["data:maps/land_cover.tif"],
+        description="Land cover raster, one class code per pixel.",
+    )
+    nomenclature: Literal["cci", "worldcover", "clc", "custom"] = Field(
+        examples=["clc"],
+        description="Legend of the raster. With custom, classes maps every class.",
+    )
+
+
+class CurveNumberWorldcover(_FromCover):
+    """ESA WorldCover, its classes sent to the ESA CCI pivot, 10 m."""
+
+    source: Literal["worldcover"] = "worldcover"
+    year: Literal[2020, 2021] = _CC_YEAR
+
+
+class CurveNumberOcsge(_FromCover, _OcsgePixel):
+    """OCS GE of the IGN, its covers sent to the ESA CCI pivot, France."""
+
+    source: Literal["ocsge"] = "ocsge"
+    year: int = _OCSGE_YEAR
+
+
+class CurveNumberData(DataSection):
+    """[data.curve_number]: exactly one source of the curve number."""
+
+    variable: ClassVar[str] = "curve_number"
+    sources: list[
+        Annotated[
+            MapFile | MapUrl | CurveNumberLandCover | CurveNumberWorldcover | CurveNumberOcsge,
+            Field(discriminator="source"),
+        ]
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "worldcover", "hsg": "C"}]],
+        description="The one source of the curve number map.",
+    )
+
+
 def _curve_map(
     name: str, legend: str, spec, request: Request, call: Call, target: Path, covers, tags=None
 ):
@@ -1462,7 +1382,37 @@ def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> 
     return _curve_map("ocsge", "ocsge", spec, request, call, target, covers)
 
 
-# %% impervious: the sources
+# %% impervious
+class ImperviousOcsge(MaskedOptions, RefreshOptions, _OcsgePixel):
+    """OCS GE of the IGN, its sealed covers drawn on a grid."""
+
+    source: Literal["ocsge"] = "ocsge"
+    year: int = _OCSGE_YEAR
+
+
+class ImperviousWorldcover(MaskedOptions, RefreshOptions):
+    """ESA WorldCover, its built-up class read as sealed, 10 m."""
+
+    source: Literal["worldcover"] = "worldcover"
+    year: Literal[2020, 2021] = _CC_YEAR
+
+
+class ImperviousData(DataSection):
+    """[data.impervious]: exactly one source of the sealed share, 0 to 1 per pixel."""
+
+    variable: ClassVar[str] = "impervious"
+    sources: list[
+        Annotated[
+            MapFile | MapUrl | ImperviousOcsge | ImperviousWorldcover, Field(discriminator="source")
+        ]
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "worldcover"}]],
+        description="The one source of the sealed share map.",
+    )
+
+
 @_land_source("impervious", "ocsge")
 def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loaded:
     """The sealed share of OCS GE: 1 on a sealed pixel, 0 elsewhere, at 10 m.
@@ -1539,7 +1489,56 @@ def impervious_worldcover(spec: ImperviousWorldcover, request: Request, call: Ca
     return _answer("impervious", "worldcover", target, call, build, spec.refresh)
 
 
-# %% infiltration_ratio: the source
+# %% infiltration_ratio
+COVER_KEY = re.compile(r"^CS(\d+(\.\d+)*)?$")
+
+
+class InfiltrationRatioOcsge(MaskedOptions, RefreshOptions, _OcsgePixel):
+    """OCS GE of the IGN, each cover given the ratio the section writes for it."""
+
+    source: Literal["ocsge"] = "ocsge"
+    year: int = _OCSGE_YEAR
+    ratios: dict[str, float] = Field(
+        min_length=1,
+        examples=[{"CS2": 0.9, "CS1": 0.3}],
+        description="Ratio, 0 to 1, of each OCS GE cover by its code or the start of one. The "
+        'longest key that starts a code wins, "CS" gives every cover left.',
+    )
+
+    @field_validator("ratios")
+    @classmethod
+    def _ratios_name_covers_between_0_and_1(cls, ratios: dict[str, float]) -> dict[str, float]:
+        """ratios names OCS GE covers, never a sealed one, each with a share from 0 to 1."""
+        bad = [k for k in ratios if not COVER_KEY.match(k)]
+        if bad:
+            raise ValueError(
+                f"ratios names {bad}, which start no OCS GE cover code: write keys such as 'CS2.1.1.1' or 'CS'"
+            )
+        sealed = [k for k in ratios if k.startswith("CS1.1.1")]
+        if sealed:
+            raise ValueError(
+                f"ratios names {sealed}, the sealed covers {list(SEALED_COVERS)}: left to [data.impervious]"
+            )
+        outside = {k: v for k, v in ratios.items() if not 0.0 <= v <= 1.0}
+        if outside:
+            raise ValueError(f"ratios {outside} leave 0 to 1: a ratio is a share.")
+        return ratios
+
+
+class InfiltrationRatioData(DataSection):
+    """[data.infiltration_ratio]: exactly one source of the ratio, 0 to 1 per pixel."""
+
+    variable: ClassVar[str] = "infiltration_ratio"
+    sources: list[
+        Annotated[MapFile | MapUrl | InfiltrationRatioOcsge, Field(discriminator="source")]
+    ] = Field(
+        min_length=1,
+        max_length=1,
+        examples=[[{"source": "ocsge", "year": 2021, "ratios": {"CS": 0.8}}]],
+        description="The one source of the infiltration ratio map.",
+    )
+
+
 @_land_source("infiltration_ratio", "ocsge")
 def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, call: Call) -> Loaded:
     """The ratio of each OCS GE cover by its longest key. Sealed covers stay no data.

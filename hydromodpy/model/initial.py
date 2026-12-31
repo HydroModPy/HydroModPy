@@ -31,13 +31,157 @@ from hydromodpy.units import Length, Rate
 if TYPE_CHECKING:
     from hydromodpy.model.model import Model
 
+
+# %% constants
 HEAD_RULE_KINDS: tuple[str, ...] = ("top", "top_offset", "bottom", "custom")
 _VALUE_KINDS = ("top_offset", "custom")
 
 
+# %% options
+class SteadyOptions(Options):
+    """`initial.steady`: the steady solve a run starts from."""
+
+    rate: Rate | None = user(
+        None,
+        unset="the mean recharge of the run",
+        examples=["200 mm/year"],
+        description="Recharge of the steady solve.",
+    )
+    boundaries: Literal["mean", "first_period"] = expert(
+        "mean",
+        description="Fixed heads and drains of the steady solve: their mean over the run (mean), "
+        "or the values of its first period (first_period).",
+    )
+
+
+class CyclesOptions(Options):
+    """`initial.cycles`: the periods of the run played again until the head stops moving."""
+
+    max: int = expert(
+        4,
+        ge=1,
+        le=50,
+        unit="cycles",
+        description="Most times the run is played before the run itself. A slow aquifer needs more.",
+    )
+    tol_head: Length = expert(
+        0.01,
+        gt=0,
+        description="The cycles end when no head and no lake stage moved more than this from one "
+        "cycle to the next.",
+    )
+    start: Literal["top", "steady"] = expert(
+        "top",
+        description="Head the first cycle starts from: the top of the cells (top), or a steady "
+        "solve (steady), which often needs fewer cycles.",
+    )
+
+
+class InitialOptions(Options):
+    """[model.initial] the head a run starts from.
+
+    `"top"`, `"bottom"`, `"steady"` and `"cycles"` are the short forms.
+    """
+
+    choices = ({"at": (), "head": (), "depth": (), "steady": (), "cycles": (), "run": ()},)
+    ties = (needs_one(None, "at", "head", "depth", "steady", "cycles", "run"),)
+
+    at: Literal["top", "bottom"] | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=["top"],
+        description="Start with the head at the ground (top), or at the base of the model "
+        "(bottom).",
+    )
+    head: Length | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=[75.0],
+        description="Start with this one head everywhere.",
+    )
+    depth: Length | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=["3 m"],
+        description="Start with the water table at this depth under the ground.",
+    )
+    steady: SteadyOptions | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=[{"rate": "200 mm/year"}],
+        description="Start from the head of a steady solve with a mean recharge.",
+    )
+    cycles: CyclesOptions | None = user(
+        None,
+        unset="the first head is given another way",
+        examples=[{"max": 10}],
+        description="Play the run several times and start from the head it settles on.",
+    )
+    run: str | None = user(
+        None,
+        min_length=1,
+        unset="the first head is given another way",
+        examples=["warmup"],
+        description="Start from the last head of a finished run, by its name, its id or its "
+        "folder.",
+    )
+
+    short_form = {"enum": ["top", "bottom", "steady", "cycles"]}
+
+    @classmethod
+    def expand(cls, value: Any) -> Any:
+        """A word is a rule of its own, with its default options.
+
+        Parameters
+        ----------
+        value : Any
+            Value of `[model] initial` as written, a word or a table.
+
+        Returns
+        -------
+        Any
+            Table of options, or the value unchanged.
+        """
+        if value in ("top", "bottom"):
+            return {"at": value}
+        return {value: {}} if value in ("steady", "cycles") else value
+
+
+class SpinupOptions(Options):
+    """[run.spinup] the run played again from its own end until head and lake stage stop moving."""
+
+    max_cycles: int = expert(
+        10,
+        ge=1,
+        unit="cycles",
+        description="Most times the window is played. A slow aquifer needs more.",
+    )
+    tol_head: Length = expert(
+        0.01,
+        gt=0,
+        description="The loop ends when no head moved more than this from one time to the next.",
+    )
+    tol_stage: Length = expert(
+        0.01,
+        gt=0,
+        description="The loop ends when no lake stage moved more than this from one time to the "
+        "next.",
+    )
+    start: str | None = user(
+        None,
+        unset="the first day of the run",
+        examples=["2010-08-01"],
+        description="First day of the window that is played again.",
+    )
+    end: str | None = user(
+        None,
+        unset="the last day of the run",
+        examples=["2015-07-31"],
+        description="Last day of the window that is played again.",
+    )
+
+
 # %% state dataclasses
-
-
 @dataclass(frozen=True)
 class SteadyStateStrategy:
     """The forcing of a `SteadyStart` auxiliary solve.
@@ -206,8 +350,6 @@ class SolvedState:
 
 
 # %% head construction, spin-up convergence, and steady forcing
-
-
 def start_heads(
     rule: HeadRule | SteadyStart | CyclicStart, top: np.ndarray, botm: np.ndarray
 ) -> np.ndarray:
@@ -543,152 +685,7 @@ def first_period(model: Model) -> Model:
     return dataclasses.replace(one, time=_steady_axis(one.time), recharge_native=None)
 
 
-# %% options, builders and traits
-
-
-class SteadyOptions(Options):
-    """`initial.steady`: the steady solve a run starts from."""
-
-    rate: Rate | None = user(
-        None,
-        unset="the mean recharge of the run",
-        examples=["200 mm/year"],
-        description="Recharge of the steady solve.",
-    )
-    boundaries: Literal["mean", "first_period"] = expert(
-        "mean",
-        description="Fixed heads and drains of the steady solve: their mean over the run (mean), "
-        "or the values of its first period (first_period).",
-    )
-
-
-class CyclesOptions(Options):
-    """`initial.cycles`: the periods of the run played again until the head stops moving."""
-
-    max: int = expert(
-        4,
-        ge=1,
-        le=50,
-        unit="cycles",
-        description="Most times the run is played before the run itself. A slow aquifer needs more.",
-    )
-    tol_head: Length = expert(
-        0.01,
-        gt=0,
-        description="The cycles end when no head and no lake stage moved more than this from one "
-        "cycle to the next.",
-    )
-    start: Literal["top", "steady"] = expert(
-        "top",
-        description="Head the first cycle starts from: the top of the cells (top), or a steady "
-        "solve (steady), which often needs fewer cycles.",
-    )
-
-
-class InitialOptions(Options):
-    """[model.initial] the head a run starts from.
-
-    `"top"`, `"bottom"`, `"steady"` and `"cycles"` are the short forms.
-    """
-
-    choices = ({"at": (), "head": (), "depth": (), "steady": (), "cycles": (), "run": ()},)
-    ties = (needs_one(None, "at", "head", "depth", "steady", "cycles", "run"),)
-
-    at: Literal["top", "bottom"] | None = user(
-        None,
-        unset="the first head is given another way",
-        examples=["top"],
-        description="Start with the head at the ground (top), or at the base of the model "
-        "(bottom).",
-    )
-    head: Length | None = user(
-        None,
-        unset="the first head is given another way",
-        examples=[75.0],
-        description="Start with this one head everywhere.",
-    )
-    depth: Length | None = user(
-        None,
-        unset="the first head is given another way",
-        examples=["3 m"],
-        description="Start with the water table at this depth under the ground.",
-    )
-    steady: SteadyOptions | None = user(
-        None,
-        unset="the first head is given another way",
-        examples=[{"rate": "200 mm/year"}],
-        description="Start from the head of a steady solve with a mean recharge.",
-    )
-    cycles: CyclesOptions | None = user(
-        None,
-        unset="the first head is given another way",
-        examples=[{"max": 10}],
-        description="Play the run several times and start from the head it settles on.",
-    )
-    run: str | None = user(
-        None,
-        min_length=1,
-        unset="the first head is given another way",
-        examples=["warmup"],
-        description="Start from the last head of a finished run, by its name, its id or its "
-        "folder.",
-    )
-
-    short_form = {"enum": ["top", "bottom", "steady", "cycles"]}
-
-    @classmethod
-    def expand(cls, value: Any) -> Any:
-        """A word is a rule of its own, with its default options.
-
-        Parameters
-        ----------
-        value : Any
-            Value of `[model] initial` as written, a word or a table.
-
-        Returns
-        -------
-        Any
-            Table of options, or the value unchanged.
-        """
-        if value in ("top", "bottom"):
-            return {"at": value}
-        return {value: {}} if value in ("steady", "cycles") else value
-
-
-class SpinupOptions(Options):
-    """[run.spinup] the run played again from its own end until head and lake stage stop moving."""
-
-    max_cycles: int = expert(
-        10,
-        ge=1,
-        unit="cycles",
-        description="Most times the window is played. A slow aquifer needs more.",
-    )
-    tol_head: Length = expert(
-        0.01,
-        gt=0,
-        description="The loop ends when no head moved more than this from one time to the next.",
-    )
-    tol_stage: Length = expert(
-        0.01,
-        gt=0,
-        description="The loop ends when no lake stage moved more than this from one time to the "
-        "next.",
-    )
-    start: str | None = user(
-        None,
-        unset="the first day of the run",
-        examples=["2010-08-01"],
-        description="First day of the window that is played again.",
-    )
-    end: str | None = user(
-        None,
-        unset="the last day of the run",
-        examples=["2015-07-31"],
-        description="Last day of the window that is played again.",
-    )
-
-
+# %% the start of a run
 def initial_of(
     options: InitialOptions, restart: PriorState | None = None
 ) -> HeadRule | SteadyStart | CyclicStart | PriorState:
@@ -723,6 +720,7 @@ def initial_of(
     return HeadRule(options.at)
 
 
+# %% registry
 INITIALS = {
     "at": HeadRule,
     "head": HeadRule,

@@ -50,6 +50,125 @@ Conductivity = Annotated[
 """A conductivity [m/s]: a number in m/s or a text such as "1 m/day"."""
 
 
+# %% options
+class WallOptions(Options):
+    """Trace, vertical extent and resistance shared by flow barriers and lake cutoff walls.
+
+    The resistance is `leakance` (1/s) alone, or `K` (m/s) with `thickness` (m). The foot is
+    `depth` below the top (or `crest`), or the altitude `base`.
+    """
+
+    choices = (
+        {"leakance": (), "K": ("thickness",)},
+        {"depth": (), "base": ()},
+    )
+    ties = (
+        needs_one(None, "depth", "base"),
+        needs_one(None, "leakance", "K"),
+        needs("K", "thickness"),
+    )
+
+    line: Path | list[tuple[float, float]] | None = user(
+        None,
+        unset="the wall is drawn by itself, with auto",
+        examples=["dam.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
+        description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
+        "CRS of the project.",
+    )
+    depth: list[Length] | None = user(
+        None,
+        unset="the foot of the wall is at base",
+        examples=[[20.0], [15.0, 25.0]],
+        description="Depth of the foot of the wall under its crest: one value, or one for each "
+        "point of the trace.",
+    )
+    crest: Length | None = user(
+        None,
+        unset="the ground, on the higher of the two cells the wall parts",
+        examples=[86.0],
+        description="Altitude of the top of the wall.",
+    )
+    base: Length | None = user(
+        None,
+        unset="the foot of the wall follows depth",
+        examples=[55.0],
+        description="Altitude of the foot of the wall.",
+    )
+    leakance: Leakance | None = user(
+        None,
+        ge=0.0,
+        unit="1/s",
+        unset="K over thickness",
+        examples=["1e-9 1/s"],
+        description="Conductivity of the wall over its thickness. 0 lets no water through.",
+        fit="log",
+    )
+    K: Conductivity | None = user(
+        None,
+        gt=0.0,
+        unit="m/s",
+        unset="the wall is given by leakance",
+        examples=["1e-9 m/s"],
+        description="Hydraulic conductivity of the wall.",
+        fit="log",
+    )
+    thickness: Length | None = user(
+        None,
+        gt=0.0,
+        unset="the wall is given by leakance",
+        examples=["1 m"],
+        description="Thickness of the wall, along the flow.",
+    )
+
+    @field_validator("line")
+    @classmethod
+    def _two_points(cls, value):
+        """line has two points at least."""
+        if isinstance(value, list) and len(value) < 2:
+            raise ValueError("line needs at least two [x, y] points")
+        return value
+
+    @field_validator("depth", mode="before")
+    @classmethod
+    def _one_or_per_vertex(cls, value):
+        return value if value is None or isinstance(value, list) else [value]
+
+    @field_validator("depth")
+    @classmethod
+    def _positive_depth(cls, value):
+        """depth is a distance under the crest, written positive."""
+        if value is not None and (not value or min(value) <= 0.0):
+            raise ValueError("depth is a distance below the top or crest, write it positive")
+        return value
+
+    def effective_leakance(self) -> float:
+        """Hydraulic characteristic in 1/s: `leakance`, or `K / thickness`.
+
+        Returns
+        -------
+        float
+            Hydraulic characteristic in 1/s.
+        """
+        return self.leakance if self.leakance is not None else self.K / self.thickness
+
+
+class BarrierOptions(WallOptions):
+    """[model.barriers.<name>] one horizontal flow barrier on a polyline."""
+
+    line: Path | list[tuple[float, float]] = user(
+        examples=["fault.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
+        description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
+        "CRS of the project.",
+    )
+    near_edge: float = dev(
+        0.1,
+        ge=0.0,
+        unit="-",
+        description="A warning says when the wall ends inside the model, closer to its edge than "
+        "this share of the length of the trace. One that ends further inside is taken as wanted.",
+    )
+
+
 # %% the band and the layers of a wall
 @dataclass(frozen=True)
 class Barrier:
@@ -582,125 +701,5 @@ def barrier_line(
     raise ValueError(f"{where} has no line.")
 
 
-# %% options and traits
-
-
-class WallOptions(Options):
-    """Trace, vertical extent and resistance shared by flow barriers and lake cutoff walls.
-
-    The resistance is `leakance` (1/s) alone, or `K` (m/s) with `thickness` (m). The foot is
-    `depth` below the top (or `crest`), or the altitude `base`.
-    """
-
-    choices = (
-        {"leakance": (), "K": ("thickness",)},
-        {"depth": (), "base": ()},
-    )
-    ties = (
-        needs_one(None, "depth", "base"),
-        needs_one(None, "leakance", "K"),
-        needs("K", "thickness"),
-    )
-
-    line: Path | list[tuple[float, float]] | None = user(
-        None,
-        unset="the wall is drawn by itself, with auto",
-        examples=["dam.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
-        description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
-        "CRS of the project.",
-    )
-    depth: list[Length] | None = user(
-        None,
-        unset="the foot of the wall is at base",
-        examples=[[20.0], [15.0, 25.0]],
-        description="Depth of the foot of the wall under its crest: one value, or one for each "
-        "point of the trace.",
-    )
-    crest: Length | None = user(
-        None,
-        unset="the ground, on the higher of the two cells the wall parts",
-        examples=[86.0],
-        description="Altitude of the top of the wall.",
-    )
-    base: Length | None = user(
-        None,
-        unset="the foot of the wall follows depth",
-        examples=[55.0],
-        description="Altitude of the foot of the wall.",
-    )
-    leakance: Leakance | None = user(
-        None,
-        ge=0.0,
-        unit="1/s",
-        unset="K over thickness",
-        examples=["1e-9 1/s"],
-        description="Conductivity of the wall over its thickness. 0 lets no water through.",
-        fit="log",
-    )
-    K: Conductivity | None = user(
-        None,
-        gt=0.0,
-        unit="m/s",
-        unset="the wall is given by leakance",
-        examples=["1e-9 m/s"],
-        description="Hydraulic conductivity of the wall.",
-        fit="log",
-    )
-    thickness: Length | None = user(
-        None,
-        gt=0.0,
-        unset="the wall is given by leakance",
-        examples=["1 m"],
-        description="Thickness of the wall, along the flow.",
-    )
-
-    @field_validator("line")
-    @classmethod
-    def _two_points(cls, value):
-        """line has two points at least."""
-        if isinstance(value, list) and len(value) < 2:
-            raise ValueError("line needs at least two [x, y] points")
-        return value
-
-    @field_validator("depth", mode="before")
-    @classmethod
-    def _one_or_per_vertex(cls, value):
-        return value if value is None or isinstance(value, list) else [value]
-
-    @field_validator("depth")
-    @classmethod
-    def _positive_depth(cls, value):
-        """depth is a distance under the crest, written positive."""
-        if value is not None and (not value or min(value) <= 0.0):
-            raise ValueError("depth is a distance below the top or crest, write it positive")
-        return value
-
-    def effective_leakance(self) -> float:
-        """Hydraulic characteristic in 1/s: `leakance`, or `K / thickness`.
-
-        Returns
-        -------
-        float
-            Hydraulic characteristic in 1/s.
-        """
-        return self.leakance if self.leakance is not None else self.K / self.thickness
-
-
-class BarrierOptions(WallOptions):
-    """[model.barriers.<name>] one horizontal flow barrier on a polyline."""
-
-    line: Path | list[tuple[float, float]] = user(
-        examples=["fault.gpkg", [[331200.0, 6785300.0], [331400.0, 6785450.0]]],
-        description="Trace of the wall: a vector or CSV file, or a list of points [x, y] in the "
-        "CRS of the project.",
-    )
-    near_edge: float = dev(
-        0.1,
-        ge=0.0,
-        unit="-",
-        description="A warning says when the wall ends inside the model, closer to its edge than "
-        "this share of the length of the trace. One that ends further inside is taken as wanted.",
-    )
-
-
+# %% registry
 TRAITS = {"flow_barriers": ("model.barriers", bool)}

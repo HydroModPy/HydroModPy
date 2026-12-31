@@ -42,16 +42,7 @@ from .stations import haversine_km
 from .tables import naive_utc
 
 
-class SeaLevelFile(FileOptions):
-    """A folder of sea level chronicles with their location file, or one chronicle."""
-
-    source: Literal["file"] = "file"
-    path: Path = Field(
-        examples=["data:sea_level"],
-        description="Folder of chronicles and its location file, or one .csv or .parquet.",
-    )
-
-
+# %% source: constant
 class SeaLevelConstant(Options):
     """A fixed mean sea level over the whole run."""
 
@@ -60,32 +51,6 @@ class SeaLevelConstant(Options):
         examples=[0.0],
         description="Mean sea level above the vertical reference, the same every day.",
     )
-
-
-class SeaLevelShom(StationSearch):
-    """The hourly sea level of a SHOM tide gauge, in m above the vertical reference."""
-
-    source: Literal["shom"] = "shom"
-    require_observations: bool = expert(
-        True, description="Refuse the run when a tide gauge has no value over the period."
-    )
-
-
-class SeaLevelData(Window):
-    """[data.sea_level] the level of the sea at the coast."""
-
-    variable: ClassVar[str] = "sea_level"
-    sources: list[
-        Annotated[SeaLevelFile | SeaLevelConstant | SeaLevelShom, Field(discriminator="source")]
-    ] = Field(
-        min_length=1,
-        examples=[[{"source": "shom"}]],
-        description="Where the sea level comes from: a tide gauge of the SHOM, files or a "
-        "constant.",
-    )
-
-
-# %% constant
 
 
 @source("sea_level", "constant", kind="files", period="required")
@@ -120,7 +85,15 @@ def sea_level_constant(spec: SeaLevelConstant, request: Request, call: Call) -> 
     return Loaded("sea_level", records=(record,))
 
 
-# %% file
+# %% source: file
+class SeaLevelFile(FileOptions):
+    """A folder of sea level chronicles with their location file, or one chronicle."""
+
+    source: Literal["file"] = "file"
+    path: Path = Field(
+        examples=["data:sea_level"],
+        description="Folder of chronicles and its location file, or one .csv or .parquet.",
+    )
 
 
 @source("sea_level", "file", kind="points")
@@ -154,7 +127,14 @@ def sea_level_file(spec: SeaLevelFile, request: Request, call: Call) -> Loaded:
     )
 
 
-# %% SHOM
+# %% source: SHOM
+class SeaLevelShom(StationSearch):
+    """The hourly sea level of a SHOM tide gauge, in m above the vertical reference."""
+
+    source: Literal["shom"] = "shom"
+    require_observations: bool = expert(
+        True, description="Refuse the run when a tide gauge has no value over the period."
+    )
 
 
 def _get(call: Call, path: str):
@@ -457,6 +437,21 @@ def sea_level_shom(spec: SeaLevelShom, request: Request, call: Call) -> Loaded:
             records.append(record)
             files.append(path)
     return Loaded("sea_level", records=tuple(records), files=tuple(files))
+
+
+# %% registry
+class SeaLevelData(Window):
+    """[data.sea_level] the level of the sea at the coast."""
+
+    variable: ClassVar[str] = "sea_level"
+    sources: list[
+        Annotated[SeaLevelFile | SeaLevelConstant | SeaLevelShom, Field(discriminator="source")]
+    ] = Field(
+        min_length=1,
+        examples=[[{"source": "shom"}]],
+        description="Where the sea level comes from: a tide gauge of the SHOM, files or a "
+        "constant.",
+    )
 
 
 SOURCES = {
