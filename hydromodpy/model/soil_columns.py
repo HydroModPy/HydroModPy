@@ -25,6 +25,7 @@ from hydromodpy.errors import DataError
 from hydromodpy.terrain.dem import Raster
 
 
+# %% columns
 @dataclass(frozen=True)
 class SoilColumns:
     """Geometry, weights and optional raster properties of the soil columns.
@@ -260,6 +261,7 @@ def capacity_classes(
     )
 
 
+# %% maps on the columns
 def catchment_cell_means(
     raster: Raster,
     name: str,
@@ -379,6 +381,7 @@ def aggregate_to_cells(values_tn: np.ndarray, columns: SoilColumns, n_cells: int
     return out.T
 
 
+# %% the pixels of a map
 def _grid_steps(
     x: np.ndarray, y: np.ndarray, bbox: tuple[float, float, float, float] | None
 ) -> tuple[float, float]:

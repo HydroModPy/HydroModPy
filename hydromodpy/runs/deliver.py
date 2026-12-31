@@ -33,6 +33,7 @@ from hydromodpy.options import Options
 from hydromodpy.runs.folder import now
 from hydromodpy.store import FORMAT
 
+# %% constants
 CREDENTIALS = Path("~/.config/hydromodpy/credentials.toml")
 """Where the passwords are, outside every project."""
 
@@ -41,6 +42,7 @@ PART = ".part"  # the suffix of a name while its bytes are still being pushed
 CREDENTIAL_SCHEMES = frozenset({"ftp", "ftps", "sftp", "http", "https"})
 
 
+# %% delivering files
 class HostBlock(Options):
     """One `[[host]]` block of the credentials file: who reaches one address prefix, and how."""
 
@@ -301,6 +303,7 @@ def _files_of(paths: Path | str | Iterable) -> list[tuple[Path, str]]:
     return out
 
 
+# %% sending one file
 def _push(
     scheme: str, local: Path, dest: str, credential: HostBlock | None, tries: int, wait_s: float
 ) -> int:
@@ -420,6 +423,7 @@ def delivered(home: Path) -> dict[tuple[str, str], str]:
     return found
 
 
+# %% credentials
 def _refuse_out_of_bounds(check: Callable, call: Call | None, what: Any, why: str) -> None:
     """Apply a check of the bounds and refuse with a configuration error.
 
@@ -538,6 +542,7 @@ def _load_credentials(credentials: Path | str, call: Call | None) -> list[HostBl
     return blocks
 
 
+# %% local folder
 def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
     """Copy a file to a local path, under a `.part` name until it is whole.
 
@@ -563,6 +568,7 @@ def _send_file(local: Path, url: str, credential: HostBlock | None) -> int:
     return dest.stat().st_size
 
 
+# %% FTP
 @contextlib.contextmanager
 def _ftp(url: str, credential: HostBlock | None) -> Iterator[ftplib.FTP]:
     """A client logged in on the server of an address, at the root, closed at the end.
@@ -641,6 +647,7 @@ def _send_ftp(local: Path, url: str, credential: HostBlock | None) -> int:
         return client.size(remote)
 
 
+# %% SFTP
 def check_host_key(credential: HostBlock | None, host: str, key: bytes) -> None:
     """Refuse a server whose key is not the `host_fingerprint` of the credentials file.
 
@@ -789,6 +796,7 @@ def _send_sftp(local: Path, url: str, credential: HostBlock | None) -> int:
         return sftp.stat(remote).st_size
 
 
+# %% registry
 class Door(NamedTuple):
     """How one scheme is used.
 

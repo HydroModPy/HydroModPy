@@ -39,6 +39,7 @@ from hydromodpy.terrain.routing import (
     route_release_to_discharge,
 )
 
+# %% constants
 Bound = Literal["minimal", "maximal"]
 
 SECONDS_PER_DAY = 86_400.0
@@ -51,6 +52,7 @@ QUORUM_ROUNDING_TOL = 1.0e-9
 # 1. Instantaneous flowing and seeping masks.
 
 
+# %% flowing cells
 @dataclass(frozen=True, slots=True)
 class FlowingCells:
     """Seeping and flowing masks for one timestep or a stack (`seepage <= flowing`).
@@ -171,6 +173,7 @@ def flowing_cells(
 # 2. Complete calendar years and annual flow counts.
 
 
+# %% calendar years
 @dataclass(frozen=True, slots=True)
 class CalendarYears:
     """Complete calendar years scored and the timestep indices belonging to each year.
@@ -301,6 +304,7 @@ def calendar_years(
     )
 
 
+# %% counts and quorums
 @dataclass(frozen=True, slots=True)
 class YearlyFlowCounts:
     """Annual counts of flowing and seeping timesteps per cell, shape `(n_years, n_cells)`.
@@ -538,6 +542,7 @@ def quorum_count(n_years: int, year_quorum: float) -> int:
     return max(1, math.ceil(float(year_quorum) * int(n_years) - QUORUM_ROUNDING_TOL))
 
 
+# %% maximal and minimal networks
 @dataclass(frozen=True, slots=True)
 class ExtentMasks:
     """Maximal and minimal simulated network masks (per year and climatological).

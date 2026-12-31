@@ -46,6 +46,7 @@ from .source import (
 )
 from .tables import naive_utc, parse_datetime_column
 
+# %% constants
 HUBEAU_PAGE = 20_000
 """Values asked in one request of observations or analyses, the most Hub'Eau gives at once."""
 HUBEAU_SEARCH_PAGE = 10_000
@@ -53,6 +54,7 @@ HUBEAU_SEARCH_PAGE = 10_000
 STATION_CODE = re.compile(r"^[A-Z]\d{7}(\d{2})?$")
 
 
+# %% the Hub'Eau products
 @dataclass(frozen=True)
 class Product:
     """One Hub'Eau hydrometry product: a served value times `factor` reaches `unit` (SI).
@@ -89,6 +91,7 @@ FLOW_CODES: dict[str, int] = {
 }  # ONDE code_ecoulement to flow state 1..5
 
 
+# %% options
 class DischargeHubeau(StationSearch):
     """Hub'Eau hydrometry: discharge and stage of the gauging stations."""
 
@@ -259,6 +262,7 @@ class WaterQualityData(Window):
     )
 
 
+# %% the area of a search
 def _search_box(
     spec: StationSearch, request: Request, call: Call
 ) -> tuple[float, float, float, float] | None:
@@ -409,6 +413,7 @@ def station_period_overlaps(
     return not (opened is not None and opened > end) and (closed is None or closed >= start)
 
 
+# %% one Hub'Eau query
 def _get(call: Call, url: str, params: dict) -> dict | None:
     """Send one GET request to Hub'Eau and decode its JSON answer.
 
@@ -536,6 +541,7 @@ def _record(sid: str, frame, unit: str, variable: str, place) -> Record:
     )
 
 
+# %% finding and reading the stations
 def _discover(
     call,
     url,
@@ -918,6 +924,7 @@ def _hubeau(variable: str, variable_of: Callable[[Any], str] | None = None, kind
     return wrap
 
 
+# %% source: Hub'Eau discharge
 HYDRO_API = "v2/hydrometrie"
 
 
@@ -1090,6 +1097,7 @@ def discharge_hubeau(spec: DischargeHubeau, request: Request, call: Call) -> Loa
     )
 
 
+# %% source: Hub'Eau groundwater level
 PIEZO_API = "v1/niveaux_nappes"
 PIEZO_VARIABLE = {"level": "groundwater_level", "depth": "groundwater_depth"}
 
@@ -1206,6 +1214,7 @@ def groundwater_level_hubeau(spec: GroundwaterLevelHubeau, request: Request, cal
     )
 
 
+# %% source: Hub'Eau flow state
 ONDE_API = "v1/ecoulement"
 
 
@@ -1311,6 +1320,7 @@ def flow_state_hubeau(spec: FlowStateHubeau, request: Request, call: Call) -> Lo
     )
 
 
+# %% source: Hub'Eau water quality
 WQ_RIVER = "v2/qualite_rivieres"
 WQ_GROUND = "v1/qualite_nappes"
 
@@ -1516,6 +1526,7 @@ def water_quality_hubeau(spec: WaterQualityHubeau, request: Request, call: Call)
     )
 
 
+# %% the area a gauge publishes
 def site_of_station(station_id: str) -> str:
     """The site of a station, its code without the two-digit sensor number.
 
@@ -1660,6 +1671,7 @@ def check_gauge_area(
     return gap
 
 
+# %% source: file
 def _file_source(variable: str, record_variable: str, *, clamp=None, expand=True):
     """The `<variable>_file` source: a folder of chronicles, or one chronicle.
 
@@ -1712,6 +1724,7 @@ def _file_source(variable: str, record_variable: str, *, clamp=None, expand=True
     return read
 
 
+# %% registry
 SOURCES = {
     "discharge_hubeau": discharge_hubeau,
     "discharge_file": _file_source("discharge", "discharge"),

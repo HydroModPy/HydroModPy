@@ -34,7 +34,7 @@ from tests.small_lakes_and_streams import (
     two_periods,
 )
 
-# --- the written records ----------------------------------------------------------------------
+# %% the written records
 
 
 def test_a_constant_forcing_is_one_row_per_reach_in_period_0():
@@ -138,7 +138,7 @@ def test_the_stream_observations_carry_what_the_reader_reads(scratch: Path):
     ]
 
 
-# --- the laws on real MODFLOW 6 runs ----------------------------------------------------------
+# %% the laws on real MODFLOW 6 runs
 
 
 @pytest.mark.mf6
@@ -178,7 +178,7 @@ def test_the_mover_moves_exactly_what_it_takes(scratch: Path, factor: float):
         assert taken == pytest.approx(factor * available, rel=1e-3)  # the FACTOR share
 
 
-# --- diversions -------------------------------------------------------------------------------
+# %% diversions
 
 
 SPLIT_INFLOW_M3_S = 5.0e-2

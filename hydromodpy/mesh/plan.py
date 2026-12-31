@@ -52,6 +52,7 @@ from hydromodpy.mesh.sizing import (
 )
 
 
+# %% the plan
 def plan(options: MeshOptions, inputs: MeshInputs, *, outlet=None) -> MeshPlan:
     """The plan the engine of `options` meshes `inputs` with, in metres, project CRS.
 
@@ -182,6 +183,7 @@ def _lumped_catchment(options: MeshOptions, inputs: MeshInputs):
     return inputs.catchment
 
 
+# %% families and size field
 @dataclass(frozen=True)
 class _Sizing:
     """The families of a plan as the engine meshes them, and the sizes they follow.

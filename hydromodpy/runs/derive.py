@@ -27,6 +27,7 @@ from hydromodpy.terrain.descent import descent_graph
 from hydromodpy.terrain.routing import accumulate_on_downhill_graph
 
 
+# %% what a derived field is
 @dataclass(frozen=True)
 class Derived:
     """One field computed at read: the fields it needs, and the function that computes it.
@@ -76,6 +77,7 @@ def _on_face(values: np.ndarray, template: xr.DataArray) -> xr.DataArray:
     return xr.DataArray(np.asarray(values, dtype="float64"), dims=("time", "face"), coords=coords)
 
 
+# %% water
 def water_table_depth(
     water_table_altitude: xr.DataArray, ground_altitude: xr.DataArray
 ) -> xr.DataArray:
@@ -275,6 +277,7 @@ def _release_per_layer(terms: Terms) -> np.ndarray:
     return budget.release_per_layer({name: term.values for name, term in terms.items()})
 
 
+# %% solute
 def seepage_concentration(concentration: xr.DataArray, terms: Terms) -> xr.DataArray:
     """Compute the concentration of the water the release carries out of each cell.
 
@@ -349,6 +352,7 @@ def seepage_mass(seepage_mass_flow: xr.DataArray, time_bounds: xr.DataArray) -> 
     return _on_face(values, seepage_mass_flow)
 
 
+# %% registry
 DERIVED: dict[str, Derived] = {
     "water_table_depth": Derived(("water_table_altitude", "ground_altitude"), water_table_depth),
     "seepage_mask": Derived(

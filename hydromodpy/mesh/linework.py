@@ -32,6 +32,7 @@ from hydromodpy.mesh.inputs import (
 from hydromodpy.mesh.numbers import LineNumbers, OutlineNumbers
 from hydromodpy.mesh.options import MeshOptions
 
+# %% constants
 _NODE_TOL_REL = 1.0e-9
 """A fixed node lies on a line within this share of the domain extent."""
 
@@ -39,6 +40,7 @@ _SAME_VERTEX_REL = 1.0e-9
 """Two points of the smoothed outline closer than this share of the tolerance are one."""
 
 
+# %% lakes, barriers and contacts
 def node_tolerance(domain) -> float:
     """Distance [m] under which a fixed node lies on a line: 1e-9 of the domain extent.
 
@@ -165,6 +167,7 @@ def contact_lines(
     )
 
 
+# %% zones of an analytical support
 def band_zones(
     axis: str,
     breaks: Sequence[float],
@@ -283,6 +286,7 @@ def ring_zones(
     ]
 
 
+# %% the families asked
 def requested_families(
     options: MeshOptions, inputs: MeshInputs, domain, *, pixel: float
 ) -> tuple[tuple[LineFamily, ...], tuple[str, ...]]:
@@ -605,6 +609,7 @@ def _clipped(
     return tuple(parts_out), tags_out
 
 
+# %% barriers that run on a ring
 @dataclass(frozen=True)
 class _Stretch:
     """A part of a barrier line on ring `ring` from `start` to `end`.
@@ -882,6 +887,7 @@ def _nearest_vertex(vertices: np.ndarray, point: np.ndarray, tolerance: float) -
     return index
 
 
+# %% resampling on the size field
 @dataclass(frozen=True)
 class Resampled:
     """The resampled families, and how many fixed edges stayed shorter than the share.
@@ -1300,6 +1306,7 @@ def positions_at_local_size(
     return list(points), positions, short
 
 
+# %% cleaning the lines
 def drop_small_holes(inputs: MeshInputs, size_at: Callable[[np.ndarray], np.ndarray]) -> MeshInputs:
     """The inputs without the holes whose area is under the squared local size.
 
@@ -1626,6 +1633,7 @@ def _ends_cleaned(
     return current[: len(lines)]
 
 
+# %% smoothing the outline of the catchment
 def smooth_catchment(
     inputs: MeshInputs, options: MeshOptions, pixel: float, outlet=None
 ) -> MeshInputs:

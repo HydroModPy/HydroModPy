@@ -31,6 +31,7 @@ from hydromodpy.terrain.site import SiteOptions
 DOWNLOAD_CRS = "EPSG:2154"
 
 
+# %% the DEM
 def dem_extent(site: SiteOptions, source: str, resolution_m: float | None) -> tuple:
     """`(bbox, crs)` a DEM download is asked over, from the domain the project declares.
 
@@ -165,6 +166,7 @@ def refuse_no_dem(project) -> None:
         )
 
 
+# %% files of the project
 def project_file(path: Path | str, call: Call, key: str) -> Path:
     """A file the project names, read from the project folder when relative, inside the roots.
 
@@ -240,6 +242,7 @@ def work_of(call: Call) -> Path:
     return work
 
 
+# %% the site step
 def site_on(site: SiteOptions, dem: Raster | None, state: str, call: Call) -> Site:
     """The site built on one DEM (`state` = "raw" or "conditioned"), with its river network.
 

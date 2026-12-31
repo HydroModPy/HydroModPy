@@ -38,6 +38,7 @@ from hydromodpy.terrain.routing import DescentNumbers
 from hydromodpy.terrain.streams import Streams
 from hydromodpy.units import Length, read_si
 
+# %% constants
 PERCENT_FORM = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*%\s*$")
 """A percentage: "150 %"."""
 
@@ -50,6 +51,7 @@ REFUSED_KEYS = {
 }
 
 
+# %% the buffer
 def as_buffer(value: float | str) -> float | str:
     """Normalise `buffer` to one of its three written forms.
 
@@ -101,6 +103,7 @@ Buffer = Annotated[float | str, BeforeValidator(as_buffer)]
 """The `buffer` field: a length in m, or a percentage text."""
 
 
+# %% the numbers of the site
 class Breach(Options):
     """[site.breach] the limits of the capped breach, read with conditioning = "capped_breach"."""
 
@@ -216,6 +219,7 @@ class BufferNumbers(Numbers):
     )
 
 
+# %% the [site] section
 def missing_streams_refusal(streams: Streams | None, needed_by: str) -> str | None:
     """Why `needed_by` needs a stream network that `streams` does not give, or None.
 

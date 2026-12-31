@@ -106,7 +106,7 @@ def data():
     }
 
 
-# -- the maps -----------------------------------------------------------------------------------
+# %% the maps
 
 
 def test_the_relief_and_the_streams_of_a_flat_site(site, data):
@@ -169,7 +169,7 @@ def test_the_geology_map_without_geology_is_refused(site, data):
         sf.site_map(site, data, show="geology")
 
 
-# -- the records --------------------------------------------------------------------------------
+# %% the records
 
 
 def test_two_stations_share_one_panel_and_the_unit_is_on_the_axis(site, data):
@@ -224,7 +224,7 @@ def test_the_records_of_an_unloaded_variable_are_refused(site, data):
         sf.records(site, data, "temperature")
 
 
-# -- the climate --------------------------------------------------------------------------------
+# %% the climate
 
 
 def test_the_monthly_means_and_the_yearly_total(site, data):
@@ -291,7 +291,7 @@ def test_the_climate_without_any_climate_data_is_refused(site):
         sf.climate_summary(site, {})
 
 
-# -- the inventory and the card -----------------------------------------------------------------
+# %% the inventory and the card
 
 
 def test_the_station_inventory(site, data):
@@ -337,7 +337,7 @@ def test_the_card_draws_the_map_beside_its_table(site, data):
     assert any("km²" in t for t in texts)
 
 
-# -- the defects of the verifier: the numbers themselves -----------------------------------------
+# %% the defects of the verifier: the numbers themselves
 
 
 def raster_geology(codes, labels, shape=(20, 20), cell=50.0):
@@ -654,7 +654,7 @@ def test_every_option_of_the_site_figures_carries_a_sentence():
             assert isinstance(get_args(param.annotation)[1], str) and get_args(param.annotation)[1]
 
 
-# -- the card of a run ----------------------------------------------------------------------------
+# %% the card of a run
 
 
 def _with_parameters(run, frame) -> Run:

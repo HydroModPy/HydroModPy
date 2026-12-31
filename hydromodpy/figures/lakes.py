@@ -69,7 +69,7 @@ Lake = Annotated[str | None, "the id of the lake, the largest of the run when un
 VOLUME_SCALE, AREA_SCALE = 1.0e6, 1.0e6  # m3 to hm3 and m2 to km2, the units of the abacus figure
 
 
-# -- the numbers: the tables -------------------------------------------------------------------
+# %% the numbers: the tables
 
 
 def lake_ids_of(run: Run) -> list[str]:
@@ -376,7 +376,7 @@ def _flow_colours(terms: list[str], style: theme.Style) -> dict[str, str]:
     return {term: to_hex(ramp(rank / (len(terms) - 1))) for rank, term in enumerate(terms)}
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def lake_abacus(

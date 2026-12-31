@@ -382,7 +382,7 @@ def test_a_base_file_that_moves_still_names_its_neighbours(tmp_path):
     )
 
 
-# -- what must not leave, and what must be seen when it arrives --------------------------------
+# %% what must not leave, and what must be seen when it arrives
 
 
 def one_licence(licence: str, *patterns: str) -> str:

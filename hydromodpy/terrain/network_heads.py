@@ -47,6 +47,7 @@ from hydromodpy.terrain.streams import line_parts
 from hydromodpy.units import Length
 
 
+# %% options
 class MapLineNumbers(Numbers):
     """[calibration.targets.<name>.map_lines] how the free ends are read on the mapped lines."""
 
@@ -109,6 +110,7 @@ def _xy_points(values: np.ndarray, name: str) -> np.ndarray:
     return array
 
 
+# %% heads and traces
 @dataclass(frozen=True, slots=True)
 class HeadCandidates:
     """Free ends of a mapped stream network in the mesh CRS, paired with their reach ends.
@@ -257,6 +259,7 @@ class HeadTrace:
         return int(np.count_nonzero(self.head_cell < 0))
 
 
+# %% tracing from the heads
 def _window_max_drained_area(
     tree, drained_m2: np.ndarray, points_xy: np.ndarray, radius_m: float
 ) -> np.ndarray:
@@ -496,6 +499,7 @@ def head_indices(trace: HeadTrace) -> dict[str, float]:
     }
 
 
+# %% the heads of a mapped network
 def _reproject_geometries(geometries: Sequence, source_crs, target_crs) -> list:
     """Reproject non-empty geometries from `source_crs` to `target_crs`.
 

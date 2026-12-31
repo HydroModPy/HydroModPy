@@ -22,6 +22,7 @@ from hydromodpy.options import Numbers, dev, expert
 from hydromodpy.units import Length
 
 
+# %% options
 class DescentNumbers(Numbers):
     """[site.descent] how water is followed down the ground of the mesh."""
 
@@ -84,6 +85,7 @@ def descent_tolerance(span: float) -> float:
     return max(1.0e-9, 1.0e-9 * max(abs(float(span)), 1.0))
 
 
+# %% neighbours
 def _rows_of(connectivity: np.ndarray, n_cells: int | None = None) -> np.ndarray:
     """Return the face-node connectivity as a 2-D int array.
 
@@ -253,6 +255,7 @@ def domain_edge_cells(face_node_connectivity: np.ndarray, active: np.ndarray) ->
 # The receiver graph.
 
 
+# %% steepest descent
 @dataclass(frozen=True)
 class DownhillGraph:
     """Steepest-descent receiver graph of a surface.
@@ -383,6 +386,7 @@ def accumulate_on_downhill_graph(graph: DownhillGraph, local_values: np.ndarray)
 # The metric: the graph and the length of its links.
 
 
+# %% distances downslope
 @dataclass(frozen=True)
 class DownslopeMetric:
     """Receiver graph with the length of each link.
@@ -664,6 +668,7 @@ def longest_descent_length(
     return float(distance[finite].max())
 
 
+# %% outlet and discharge
 def _rings_around(start: int, adjacency: list[set[int]], rings: int) -> np.ndarray:
     """`start` and every cell at most `rings` neighbour steps from it.
 

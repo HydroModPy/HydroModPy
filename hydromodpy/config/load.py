@@ -116,7 +116,7 @@ class _Laid:
             del self.origins[known]
 
 
-# -- laying one layer over the others ---------------------------------------------------------
+# %% laying one layer over the others
 
 
 def _unset(laid: _Laid, dotted: str, origin: str) -> None:
@@ -337,7 +337,7 @@ def _laid_value(
     return _rebased(new, annotation, layer)
 
 
-# -- reading the layers -----------------------------------------------------------------------
+# %% reading the layers
 
 
 def read_tables(path: Path) -> dict:
@@ -726,7 +726,7 @@ def laid_over(
     return Document(document.root, laid.values, laid.origins)
 
 
-# -- validating them --------------------------------------------------------------------------
+# %% validating them
 
 
 def _where(document: Document, loc: tuple) -> tuple[Path_, str]:

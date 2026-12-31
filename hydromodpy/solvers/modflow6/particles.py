@@ -268,7 +268,7 @@ class Options(OptionsBase):
         return self
 
 
-# --- where and when the particles leave, and when they are written -----------------------------
+# %% where and when the particles leave, and when they are written
 
 
 def river_mask(model: Model) -> np.ndarray:
@@ -599,7 +599,7 @@ def track_times_s(
     return [float(value) for value in values]
 
 
-# --- the solver contract --------------------------------------------------------------------
+# %% the solver contract
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:

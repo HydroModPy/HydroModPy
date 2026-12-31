@@ -80,7 +80,7 @@ Sides = Annotated[
 ]
 
 
-# -- science ----------------------------------------------------------------------------------
+# %% science
 
 
 def brutsaert_nieber_coefficient(
@@ -197,7 +197,7 @@ def fit_recession(
     return float(np.exp(intercept)), float(slope), float(np.exp(env_intercept))
 
 
-# -- table and figure -------------------------------------------------------------------------
+# %% table and figure
 
 
 def recession_table(
@@ -468,7 +468,7 @@ def recession(
     return theme.signed(fig, run)
 
 
-# -- run readers ------------------------------------------------------------------------------
+# %% run readers
 
 
 def _simulated_outflow(

@@ -268,7 +268,7 @@ def digest_of(case: Case, stamps: list, row: Mapping[str, Any], values: Mapping[
     )
 
 
-# -- playing it ----------------------------------------------------------------------------------
+# %% playing it
 
 
 def project_of_job(job: Job) -> ProjectBase:

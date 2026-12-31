@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     import geopandas as gpd
 
 
+# %% options
 class Crossings(Options):
     """[site.crossings] notch the DEM where a road, a railway or a bridge crosses a stream."""
 
@@ -101,6 +102,7 @@ SKIP_REASONS: Mapping[str, str] = {
 """What each skip reason means, in one line, for the report."""
 
 
+# %% what a notch reads and leaves
 @dataclass(frozen=True)
 class Channel:
     """What the first delineation says about the channel.
@@ -309,6 +311,7 @@ def close_notch(report: NotchReport, catchment_area_km2_after: float) -> NotchRe
     return replace(report, catchment_area_km2_after=float(catchment_area_km2_after))
 
 
+# %% reading crossings and lakes
 def read_crossings(path: Path | None, crs: str | None) -> gpd.GeoDataFrame:
     """Read a crossings layer, in `crs` when given.
 
@@ -408,6 +411,7 @@ def lake_polygons(frame, crs: str | None) -> list:
     return [g for g in frame.geometry if g is not None and not g.is_empty]
 
 
+# %% the notch
 def notch(
     dem: Raster,
     crossings: gpd.GeoDataFrame,
@@ -631,6 +635,7 @@ def _normalised_kinds(crossings: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return crossings
 
 
+# %% planning a crossing
 @dataclass(frozen=True)
 class _Point:
     """A point where a structure meets the channel.
@@ -999,6 +1004,7 @@ def _channel_pixel(work: _NotchWork, point: _Point) -> tuple[int, int] | None:
     return int(rows[best]), int(cols[best])
 
 
+# %% walking along the channel
 def _step_m(d_row: int, d_col: int, work: _NotchWork) -> float:
     """Compute the length of a pixel step in m.
 
@@ -1110,6 +1116,7 @@ def _walk_up(
     return chain
 
 
+# %% lowering the DEM
 def _notch_targets(plan: _Plan, work: _NotchWork) -> dict[tuple[int, int], float]:
     """Compute the bed line over the embankment span and the pixels beside it.
 

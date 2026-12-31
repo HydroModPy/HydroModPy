@@ -37,7 +37,7 @@ FEET_TO_M = 0.3048
 SECONDS_PER_DAY = 86400.0
 CFD_TO_M3_PER_S = FEET_TO_M**3 / SECONDS_PER_DAY  # one ft3/day in m3/s
 
-# --- mesh, column, lake, heads -------------------------------------------------
+# %% mesh, column, lake, heads
 
 
 def quad_grid(delr: np.ndarray, delc: np.ndarray) -> Grid:
@@ -204,7 +204,7 @@ def base_runtime(**kw) -> dict:
     return base
 
 
-# --- run readers ----------------------------------------------------------------
+# %% run readers
 
 
 def stage_per_period(sim, n_periods: int) -> tuple[float, ...]:
@@ -268,7 +268,7 @@ def _last_value_per_period(values: list[float], n_periods: int) -> tuple[float, 
     return tuple(out)
 
 
-# --- Merritt & Konikow p01 (steady LAK, ex-gwf-lak-p01) -------------------------
+# %% Merritt & Konikow p01 (steady LAK, ex-gwf-lak-p01)
 
 
 @dataclass(frozen=True)
@@ -511,7 +511,7 @@ def merritt_reference_simulation(workspace: Path, case: MerrittP01 = MERRITT_P01
     return sim, gwf, lak_conn
 
 
-# --- Plainfield transient LAK (lak_pleasant_transient) --------------------------
+# %% Plainfield transient LAK (lak_pleasant_transient)
 
 
 @dataclass(frozen=True)
@@ -712,7 +712,7 @@ def _irregular_chd(case: Pleasant, grid: Grid, column: Column) -> FixedHead:
     )
 
 
-# --- grid equivalence, triangle and voronoi meshes
+# %% grid equivalence, triangle and voronoi meshes
 
 
 def lake_polygon(case: Pleasant):
@@ -894,7 +894,7 @@ def _dedupe_points(points: np.ndarray, radius: float) -> np.ndarray:
     return points[keep]
 
 
-# --- ex-gwf-lak-p02 (SFR + LAK + MVR) -------------------------------------------
+# %% ex-gwf-lak-p02 (SFR + LAK + MVR)
 
 
 P02 = dict(

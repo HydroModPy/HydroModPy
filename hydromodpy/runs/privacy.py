@@ -18,6 +18,7 @@ from hydromodpy.io import atomic_write_text, canonical_json
 from hydromodpy.platform import host_name
 from hydromodpy.runs.folder import NEVER_SEALED, status_of
 
+# %% constants
 TEXT_SUFFIXES = frozenset(
     ".json .jsonl .toml .md .txt .csv .tsv .log .cff .yaml .yml .html .py .ipynb".split()
 )
@@ -60,6 +61,7 @@ URL_SECRET = re.compile(r"(\w+://[^\s/:@\"']+:)(?!<)[^\s/@\"']+(?=@)")
 """The password inside an address, `ftp://user:password@host`."""
 
 
+# %% a folder
 def privacy(folder: Path | str) -> list[str]:
     """List what a folder still says of the machine it was written on.
 
@@ -164,6 +166,7 @@ def text_files(folder: Path) -> list[Path]:
     return [p for p in sorted(Path(folder).rglob("*")) if p.is_file() and _is_text(p)]
 
 
+# %% what betrays the machine
 def _is_text(path: Path) -> bool:
     """Tell whether a file holds text, whatever its suffix: a `.env` or a `.sh` holds secrets too.
 
@@ -220,6 +223,7 @@ def without_secrets(text: str) -> str:
     return URL_SECRET.sub(rf"\1{REDACTED_SECRET}", text)
 
 
+# %% redacting
 def _redact_document(path: Path, text: str, root: Path) -> str:
     """Redact one document: as JSON when it parses, line by line when it is JSON Lines.
 

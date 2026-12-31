@@ -66,7 +66,7 @@ def with_families(grid: Grid) -> Grid:
     )
 
 
-# -- the UGRID arrays -----------------------------------------------------------------------------
+# %% the UGRID arrays
 
 
 def test_ugrid_holds_the_mesh_arrays_with_their_dtypes():
@@ -144,7 +144,7 @@ def test_box_side_edges_rebuild_the_boundary_rows():
         assert (rebuilt.cell_a[rows] >= 0).all()
 
 
-# -- the two family tables ------------------------------------------------------------------------
+# %% the two family tables
 
 
 def test_face_family_rows_mirror_the_face_table():
@@ -183,7 +183,7 @@ def test_cell_family_rows_list_the_chains_in_order():
     assert [str(t) for t in empty.dtypes] == ["object", "int32", "int32", "int32", "float64"]
 
 
-# -- refusals -------------------------------------------------------------------------------------
+# %% refusals
 
 
 REFUSALS = [
@@ -261,7 +261,7 @@ def test_zone_names_are_sorted_over_both_sides():
     assert zone_names(lines) == ("granite", "lake", "land", "schist")
 
 
-# -- the QA ---------------------------------------------------------------------------------------
+# %% the QA
 
 
 def test_quality_of_a_square_grid_is_orthogonal_and_closes_its_area():

@@ -32,6 +32,7 @@ from hydromodpy.model.soil_laws import apply_runoff_lag
 from hydromodpy.model.soil_options import SoilOptions
 
 
+# %% the water of the basin
 def basin_water(
     soil: SoilProduct,
     options: SoilOptions,
@@ -193,6 +194,7 @@ def ru_ladder(soil: SoilProduct) -> list[dict[str, float | None]]:
     ]
 
 
+# %% the capacity that closes the budget
 @dataclass(frozen=True)
 class RuClosure:
     """The capacity that closes the budget against the gauge, its spread, or why none.
@@ -360,6 +362,7 @@ def ru_closing_budget(soil: SoilProduct, gauged: np.ndarray) -> RuClosure:
     )
 
 
+# %% the water of each store
 def law_water(
     soil: SoilProduct, laws: tuple[str, ...]
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], dict[str, str]]:

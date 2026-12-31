@@ -161,7 +161,7 @@ def test_a_file_refusal(scratch, case, error, code):
     assert "\n" not in str(raised.value)  # one line
 
 
-# -- the options ------------------------------------------------------------------------------------
+# %% the options
 
 
 OPTION_ROWS = [
@@ -203,7 +203,7 @@ def test_a_section_needs_a_source_and_ordered_dates():
         )
 
 
-# -- Hub'Eau, refused before any request --------------------------------------------------------------
+# %% Hub'Eau, refused before any request
 
 
 def request_of(root: Path, **keys) -> Request:

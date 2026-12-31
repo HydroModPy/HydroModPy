@@ -45,6 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
+# %% constants
 DIVERGED = 3
 """Exit code when a time step did not converge."""
 
@@ -55,6 +56,7 @@ SAME_TIME = 1.0e-9
 """Relative difference of two times that are one: a sum of many cut steps rounds its end."""
 
 
+# %% the lakes
 def band_runoff(bed, areas, stage: float, rate: float) -> float:
     """Runoff [m3/s] the emerged bed of one lake sheds to its pool at one step.
 
@@ -83,6 +85,7 @@ def band_runoff(bed, areas, stage: float, rate: float) -> float:
     return float(rate) * float(np.sum(np.asarray(areas)[np.asarray(bed) >= stage]))
 
 
+# %% the time steps
 def steps(
     mf6, model: str, labels: list[str] | None, with_head: bool, bands: list[dict] = (), ask=None
 ):
@@ -322,6 +325,7 @@ def steps(
         yield kstp, kper, float(scalar("TDIS/DELT")), time, head, flows()
 
 
+# %% the process
 def main(job: dict) -> None:
     """Run the simulation of `job` and write its steps on the standard output.
 

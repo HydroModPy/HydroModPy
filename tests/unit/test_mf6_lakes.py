@@ -42,7 +42,7 @@ from tests.small_lakes_and_streams import (
     two_periods,
 )
 
-# --- the runoff of the emerged band ----------------------------------------------------------
+# %% the runoff of the emerged band
 
 
 # (surface, stage, cells, areas, recharge, runoff) -- the law: the emerged band, the cells
@@ -102,7 +102,7 @@ def test_band_runoff_never_grows_with_the_stage():
     law()
 
 
-# --- the written records ----------------------------------------------------------------------
+# %% the written records
 
 
 def releasing_lake(rates) -> Lake:
@@ -325,7 +325,7 @@ def test_only_a_lake_with_a_wall_has_wall_faces(scratch: Path):
     assert walls("walled", barriers=(wall,))["l0"][0] == [4, 5]
 
 
-# --- the laws on real MODFLOW 6 runs ----------------------------------------------------------
+# %% the laws on real MODFLOW 6 runs
 
 
 @pytest.mark.mf6

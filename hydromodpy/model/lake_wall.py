@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
 
+# %% walls and lines
 @dataclass(frozen=True)
 class SnappedWall:
     """A cutoff wall laid on the lake shore: `line` runs with the lake on its left.
@@ -106,6 +107,7 @@ class LakeMeshLines:
     polygons: dict[str, BaseGeometry | None]
 
 
+# %% laying a wall on the shore
 def snap_wall_to_shore(
     lake_polygon: BaseGeometry,
     trace: LineString,
@@ -381,6 +383,7 @@ def _without_repeats(coords: list) -> list[tuple[float, float]]:
     return [tuple(point) for point in points[keep]]
 
 
+# %% the axis of a dam
 def auto_dam_axis(
     polygon: BaseGeometry,
     outlet_xy: tuple[float, float],
@@ -441,6 +444,7 @@ def auto_dam_axis(
     return LineString([tuple(center - half), tuple(center + half)])
 
 
+# %% the wall and its faces
 def resolve_wall(
     options: CutoffWallOptions,
     folder: Path,
@@ -743,6 +747,7 @@ def wall_rows(
     return tuple(out)
 
 
+# %% checking the seal
 def wall_leaks(
     grid: Grid,
     line: LineString,

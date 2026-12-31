@@ -80,7 +80,7 @@ def _column(top, botm):
     )
 
 
-# -- the split of a traced line among the cells ------------------------------------------------------
+# %% the split of a traced line among the cells
 
 
 def test_a_line_along_the_chain_shares_its_length_among_its_cells():
@@ -152,7 +152,7 @@ def test_the_pieces_of_a_line_sum_to_its_length_inside_the_domain(x0, y0, dx, dy
     assert len({p.cell for p in pieces}) == len(pieces)
 
 
-# -- the reach width laws ----------------------------------------------------------------------------
+# %% the reach width laws
 
 
 WIDTH_CASES = [
@@ -184,7 +184,7 @@ def test_every_way_of_the_width_is_read(written, expected):
     assert reach_width(width, strahler=1, area_km2=4.0) == expected
 
 
-# -- the numbering ------------------------------------------------------------------------------------
+# %% the numbering
 
 
 def test_the_kahn_numbering_is_downstream_increasing():
@@ -216,7 +216,7 @@ def test_the_numbering_of_a_dag_increases_downstream(edges):
             assert up < record["ifno"]
 
 
-# -- the bed profile -----------------------------------------------------------------------------------
+# %% the bed profile
 
 
 def _network_3():
@@ -395,7 +395,7 @@ def test_the_solved_bed_never_rises_downstream(rlen):
         assert solved[i] <= top[i]  # and stays under the top of its own cell
 
 
-# -- the forcings --------------------------------------------------------------------------------------
+# %% the forcings
 
 
 def test_forcing_targets_share_the_runoff_by_length_and_the_inflow_by_area():
@@ -424,7 +424,7 @@ def test_the_runoff_is_shared_by_length_and_keeps_its_total(rate):
         assert (runoff[kper] >= 0.0).all()
 
 
-# -- resolve_network and the trait ---------------------------------------------------------------------
+# %% resolve_network and the trait
 
 
 def test_an_explicit_network_is_numbered_as_declared():

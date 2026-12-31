@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from hydromodpy.call import Event
 from hydromodpy.events import Lines, duration, to_stream
 
+# %% constants
 BLUE, NAVY, YELLOW = "bold #29ABE2", "bold #2D5F8B", "bold #FFC20E"
 """The colours of the logo: Hydro, Mod, Py."""
 
@@ -44,6 +45,7 @@ ASCII = {"done": "+", "failed": "x", "warning": "!", "full": "=", "empty": "-", 
 """The marks of the display, and the ones of a console that is not in UTF-8."""
 
 
+# %% printed results
 def display(*, plain: bool = False) -> Screen | Lines:
     """The listener that shows a run on the standard error, `plain` for one line per event.
 
@@ -105,6 +107,7 @@ def print_error(text: str, notes: tuple[str, ...] = ()) -> None:
         console.print(note, style="dim", soft_wrap=True)
 
 
+# %% the live display
 @dataclass
 class Row:
     """A step that runs.

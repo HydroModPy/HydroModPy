@@ -153,7 +153,7 @@ def test_collect_lists_before_it_deletes(project):
     assert seal_problems(project / "runs" / "dry") == []
 
 
-# -- hand-made folders ------------------------------------------------------------------------
+# %% hand-made folders
 
 
 def test_a_broken_folder_is_said_and_left_out(scratch):

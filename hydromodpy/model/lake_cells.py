@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry
 
 
+# %% cells under a polygon
 def polygon_overlap(
     grid: Grid, polygon: BaseGeometry, footprint: LakeFootprint = LakeFootprint()
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -242,6 +243,7 @@ def resolve_lake_cells(
     }
 
 
+# %% shared and enclosed cells
 def _drop_interior_rings(geometry_obj: BaseGeometry) -> BaseGeometry:
     """The geometry with its interior rings (islands) removed.
 
@@ -362,6 +364,7 @@ def _fill_lake_enclosed_cells(
             break
 
 
+# %% cells behind a wall
 def downstream_of_wall(
     line: LineString, points: np.ndarray, laying: WallLaying = WallLaying()
 ) -> np.ndarray:
@@ -451,6 +454,7 @@ def _drop_cutoff_wall_downstream_cells(
                 area.pop(int(c), None)
 
 
+# %% the cells of every lake
 def lake_cells_of_lakes(
     grid: Grid,
     column: Column,

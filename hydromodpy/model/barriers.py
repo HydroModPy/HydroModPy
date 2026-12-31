@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from shapely.geometry import LineString
 
 
+# %% constants
 Leakance = Annotated[
     float,
     BeforeValidator(
@@ -49,6 +50,7 @@ Conductivity = Annotated[
 """A conductivity [m/s]: a number in m/s or a text such as "1 m/day"."""
 
 
+# %% the band and the layers of a wall
 @dataclass(frozen=True)
 class Barrier:
     """One flow barrier, one row per barred face and layer.
@@ -395,6 +397,7 @@ def barrier_of_faces(
     )
 
 
+# %% the rows of every barrier
 def barrier_rows(
     barriers: Sequence[tuple[str, object, BarrierOptions]],
     grid: Grid,
@@ -579,7 +582,7 @@ def barrier_line(
     raise ValueError(f"{where} has no line.")
 
 
-# -- options and traits ----------------------------------------------------------------
+# %% options and traits
 
 
 class WallOptions(Options):

@@ -144,7 +144,7 @@ def _synthetic_model(
     )
 
 
-# -- start heads, restarts, settling -----------------------------------------------------
+# %% start heads, restarts, settling
 
 
 ARRAY_CASES = (
@@ -217,7 +217,7 @@ def test_cycles_settled_lake_stages(previous, current, expected):
     )
 
 
-# -- options resolution, steady_forcing -----------------------------------
+# %% options resolution, steady_forcing
 
 
 STATE_CASES = (

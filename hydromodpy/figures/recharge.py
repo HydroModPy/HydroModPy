@@ -39,7 +39,7 @@ BALANCE_QUANTITIES = ("rain_minus_etr", "gauged_discharge")
 """The two quantities the `water_balance` rows hold, both needed for the same month."""
 
 
-# -- the numbers: the tables -------------------------------------------------------------------
+# %% the numbers: the tables
 
 
 def estimates_rows(run: Run) -> pd.DataFrame:
@@ -243,7 +243,7 @@ def water_balance_loop_table(run: Run) -> pd.DataFrame:
     return table[["year", "month", "rain_minus_etr", "gauged_discharge"]]
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def recharge_estimates(
@@ -435,7 +435,7 @@ def water_balance_loop(
     return theme.signed(fig, run)
 
 
-# -- the drawing ------------------------------------------------------------------------------
+# %% the drawing
 
 
 def steps_of(

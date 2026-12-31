@@ -397,7 +397,7 @@ def zone_locator(support: Support) -> Callable[[np.ndarray, np.ndarray], np.ndar
     )
 
 
-# -- cell sampling lattices --------------------------------------------------------------
+# %% cell sampling lattices
 
 
 @cache
@@ -531,7 +531,7 @@ def grid_points(grid: Grid, cells: np.ndarray, n: int) -> tuple[np.ndarray, np.n
     return index, np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
 
 
-# -- zone fractions ----------------------------------------------------------------------
+# %% zone fractions
 
 
 def _sampled(grid: Grid, support: RasterZones | Bands | Rings) -> np.ndarray:
@@ -665,7 +665,7 @@ def zone_fractions(
     return ZoneFractions(keys, whole, source, int(named.size))
 
 
-# -- options, builders and contacts ------------------------------------------------------
+# %% options, builders and contacts
 
 
 class ZoneOptions(Options):

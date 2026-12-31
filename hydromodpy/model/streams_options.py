@@ -16,6 +16,7 @@ from hydromodpy.model.dated import RateSeries, Series
 from hydromodpy.options import Numbers, Options, dev, expert, needs, needs_one, refuses, user
 from hydromodpy.units import Length, read_si
 
+# %% constants
 STREAM_FORCINGS = {
     "headwater_inflow": "discharge",
     "runoff": "discharge",
@@ -29,6 +30,7 @@ TransferRule = Literal["factor", "upto", "excess", "threshold"]
 a flow, or all of it above a flow."""
 
 
+# %% widths and depths
 def transfer_amount(rule: str, value: float | str) -> float:
     """The amount of a transfer rule: a share in [0, 1] for `factor`, else a discharge in m3/s.
 
@@ -127,6 +129,7 @@ class BedIncision(Options):
         return self.by_order if self.by_order is not None else {1: float(self.value)}
 
 
+# %% an explicit network
 class ReachOptions(Options):
     """One explicit reach of `[model.streams.<name>.reaches]`."""
 
@@ -206,6 +209,7 @@ class DiversionOptions(Options):
         return self
 
 
+# %% the [model.streams] section
 class ReachTolerances(Numbers):
     """[model.streams.<name>.tolerances] what is too small to count in a network."""
 

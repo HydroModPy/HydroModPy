@@ -25,6 +25,7 @@ from hydromodpy.options import Numbers, dev, expert
 from hydromodpy.units import Length
 
 
+# %% lines and outlines
 class LineNumbers(Numbers):
     """[mesh.lines] how the lines are cleaned, then cut in segments of about one cell."""
 
@@ -194,6 +195,7 @@ class OutlineNumbers(Numbers):
     )
 
 
+# %% gaps, sills and shores
 class GapNumbers(Numbers):
     """[mesh.gaps] how two lines close to each other are found, for `gap_cells`."""
 
@@ -298,6 +300,7 @@ class ShoreNumbers(Numbers):
     )
 
 
+# %% engines
 class TriangleNumbers(Numbers):
     """[mesh.triangle] what gmsh is given to make the triangles."""
 
@@ -500,6 +503,7 @@ class PairNumbers(Numbers):
     )
 
 
+# %% quality
 class QualityNumbers(Numbers):
     """[mesh.quality] when a mesh is reported as poor. Only `river_cover` can stop a run."""
 

@@ -35,7 +35,7 @@ HEAD_RULE_KINDS: tuple[str, ...] = ("top", "top_offset", "bottom", "custom")
 _VALUE_KINDS = ("top_offset", "custom")
 
 
-# -- state dataclasses -------------------------------------------------------------------
+# %% state dataclasses
 
 
 @dataclass(frozen=True)
@@ -205,7 +205,7 @@ class SolvedState:
         object.__setattr__(self, "head", head)
 
 
-# -- head construction, spin-up convergence, and steady forcing --------------------------
+# %% head construction, spin-up convergence, and steady forcing
 
 
 def start_heads(
@@ -543,7 +543,7 @@ def first_period(model: Model) -> Model:
     return dataclasses.replace(one, time=_steady_axis(one.time), recharge_native=None)
 
 
-# -- options, builders and traits --------------------------------------------------------
+# %% options, builders and traits
 
 
 class SteadyOptions(Options):

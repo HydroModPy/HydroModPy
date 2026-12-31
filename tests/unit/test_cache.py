@@ -24,7 +24,7 @@ from hydromodpy.errors import ConfigError, DataError
 
 D = datetime
 
-# -- names ---------------------------------------------------------------------------------
+# %% names
 
 BOXES = [
     ((321284.0, 6800837.0, 336209.0, 6809762.0), "2a58bb92"),
@@ -78,7 +78,7 @@ def test_a_sidecar_is_told_by_its_name(name, data):
     assert (None if found is None else found.name) == data
 
 
-# -- units, from convert_value of the v2 --------------------------------------------------------
+# %% units, from convert_value of the v2
 
 CONVERSIONS = [
     (300.0, "K", "degC", 26.850000000000023),
@@ -144,7 +144,7 @@ def test_a_window_needs_both_dates_in_order(fields, said):
     assert Window(start="2020-01-01").end is None  # the other bound is the one of the run
 
 
-# -- the sidecar ------------------------------------------------------------------------------------
+# %% the sidecar
 
 
 def test_a_written_sidecar_reads_back_equal(scratch):
@@ -227,7 +227,7 @@ def test_a_rewrite_keeps_what_the_same_bytes_already_said(scratch):
     )
 
 
-# -- covers and find ----------------------------------------------------------------------------------
+# %% covers and find
 
 
 def row(**kw) -> cache.Row:
@@ -446,7 +446,7 @@ def test_the_station_lock_is_taken_again_by_the_same_thread(scratch):
         assert outer == inner == []
 
 
-# -- the network client, over a fake transport ------------------------------------------------------
+# %% the network client, over a fake transport
 
 
 class Reply:
@@ -628,7 +628,7 @@ def test_a_download_is_hashed_ceilinged_and_atomic(wire, scratch):
     assert raised.value.code == "E107" and not list((scratch / "d").glob("h.bin*"))
 
 
-# -- [data.network]: the limits of the call hold ------------------------------------------------------
+# %% [data.network]: the limits of the call hold
 
 
 @pytest.mark.parametrize(

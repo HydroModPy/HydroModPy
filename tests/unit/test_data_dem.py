@@ -219,7 +219,7 @@ def test_sources_and_sections():
     assert dem.SECTIONS == {"dem": dem.DemData}
 
 
-# -- the BD ALTI discovery at the Geoplateforme ------------------------------------------------------
+# %% the BD ALTI discovery at the Geoplateforme
 
 FEED = """<feed xmlns="http://www.w3.org/2005/Atom">
 <entry><title>BDALTIV2_2-0_25M_ASC_LAMB93-IGN69_D035_2024-06-01</title></entry>
@@ -283,7 +283,7 @@ def test_a_discovered_newer_archive_is_used_when_it_is_already_downloaded(monkey
     assert got == [folder / f"{discovered}.7z"]
 
 
-# -- the RGE ALTI warning outside France -------------------------------------------------------------
+# %% the RGE ALTI warning outside France
 
 
 def test_the_foreign_warning_fires_only_above_one_percent():
@@ -315,7 +315,7 @@ def test_mask_by_strips_counts_the_valid_pixels_outside_the_outline(tmp_path):
     assert foreign_n == 8  # the right half is outside the outline
 
 
-# -- the extraction of an archive and the frozen refusals ---------------------------------------------
+# %% the extraction of an archive and the frozen refusals
 
 
 def test_the_tiles_of_an_archive_are_extracted_without_its_folders(scratch):
@@ -372,7 +372,7 @@ def test_a_stale_pinned_processed_raster_is_refused_in_frozen_mode(scratch):
     assert error.value.code == "E210"
 
 
-# -- the departments of the BD ALTI --------------------------------------------------------------------
+# %% the departments of the BD ALTI
 
 BRITTANY_BOX = (650_000.0, 6_790_000.0, 652_000.0, 6_790_500.0)
 
@@ -393,7 +393,7 @@ def test_the_bd_alti_departments_are_the_list_else_the_regions_else_the_box(opti
     assert got == (codes or france.departments_in_bbox(BRITTANY_BOX))
 
 
-# -- the RGE ALTI cache ----------------------------------------------------------------------------------
+# %% the RGE ALTI cache
 
 
 def test_an_rge_alti_cache_hit_keeps_the_warning_and_another_mask_rule_rebuilds(

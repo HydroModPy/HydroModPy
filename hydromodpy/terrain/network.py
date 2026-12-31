@@ -54,6 +54,7 @@ from hydromodpy.terrain.routing import (
     shared_node_adjacency,
 )
 
+# %% constants
 # Abherve et al. (2023), Eq. 4: two cell spacings, one budgeting map positional error.
 VALIDITY_CELL_FACTOR = 2.0
 # Codes a trial publishes in the stored float field `validity_length_provenance`; the
@@ -70,6 +71,7 @@ Weighting = Literal["cell", "area"]
 # 1. The simulated network.
 
 
+# %% the simulated network
 @dataclass(frozen=True, slots=True)
 class SimulatedNetwork:
     """Seepage sources and the stream network they generate by downslope closure.
@@ -244,6 +246,7 @@ def build_simulated_network(
 # 2. The static geometry of a comparison.
 
 
+# %% the validity length
 @dataclass(frozen=True, slots=True)
 class ValidityLength:
     """Upper bound `V` on `D_optim` (m) from Eq. 4 of Abherve et al. (2023) and its provenance.
@@ -514,6 +517,7 @@ def catchment_mismatch(
     return float(weights[reference ^ catchment].sum()) / reference_area
 
 
+# %% the geometry of the criterion
 def _on_active(cells: np.ndarray, active: np.ndarray) -> np.ndarray:
     """Restrict a boolean cell mask to active cells of the routing graph.
 
@@ -914,6 +918,7 @@ def build_network_geometry(
 # 3. Supports and the signed-gap cost.
 
 
+# %% the criterion
 @dataclass(frozen=True, slots=True)
 class CriterionSupports:
     """Scored catchment masks and the partition into valid, excess and missing stream cells.

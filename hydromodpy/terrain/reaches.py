@@ -39,6 +39,7 @@ from hydromodpy.terrain.lakes import burn
 from hydromodpy.terrain.streams import SQUARE_METRES_PER_KM2
 
 
+# %% reaches and their rule
 @dataclass(frozen=True)
 class Reach:
     """One stream reach running headwater-to-outlet in the projected CRS.
@@ -125,6 +126,7 @@ class ReachRule:
     max_gap_cells: int = 2000
 
 
+# %% the cells of a link
 def _downstream_cell(row: int, col: int, d8: np.ndarray) -> tuple[int, int] | None:
     """Return the D8 receiver `(row, col)` of `(row, col)`, or None at a pit or grid border.
 
@@ -314,6 +316,7 @@ def _split_links_below_lakes(
     return link_id
 
 
+# %% attributes and downstream links
 def _reach_attributes(
     link: int,
     ordered: list[tuple[int, int]],
@@ -622,6 +625,7 @@ def _link_reaches(
     return info, downstream_link, terminal_to_lake, terminal_lake_of
 
 
+# %% pruning and ordering
 def _prune_short_links(
     info: dict[int, dict],
     downstream_link: dict[int, int | None],
@@ -784,6 +788,7 @@ def _reach_rows(
     return reaches
 
 
+# %% the network
 def reach_network(
     *,
     link_id: np.ndarray,

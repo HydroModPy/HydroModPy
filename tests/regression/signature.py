@@ -192,7 +192,7 @@ def dump(signatures: dict) -> None:
     SIGNATURES.write_text(text + "\n", encoding="utf-8")
 
 
-# -- the projects of the family, and where their v2 numbers live in the oracle ---------------
+# %% the projects of the family, and where their v2 numbers live in the oracle
 
 CASES = {
     "mf6_transient": {

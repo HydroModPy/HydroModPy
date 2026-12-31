@@ -16,6 +16,7 @@ from hydromodpy.errors import ConfigError
 from hydromodpy.events import warn
 from hydromodpy.model.streams import feeding_reaches
 
+# %% constants
 KINDS = ("lake", "reach", "drain")
 """The kinds a transfer connects; the solver names its packages after them."""
 
@@ -23,6 +24,7 @@ MOVER_RULES = ("FACTOR", "UPTO", "EXCESS", "THRESHOLD")
 """The transfer rules: FACTOR takes a share, UPTO caps, EXCESS takes the part above, THRESHOLD all-or-nothing."""
 
 
+# %% one transfer
 @dataclass(frozen=True)
 class Transfer:
     """One transfer: from a feature of `from_kind` to a feature of `to_kind`, counted from 0.
@@ -94,6 +96,7 @@ def _checked(transfer: Transfer, *, location: str) -> Transfer:
     return replace(transfer, rule=rule, value=value)
 
 
+# %% the sources of transfers
 def outlet_transfers(outlets: Sequence, *, location: str = "") -> tuple[Transfer, ...]:
     """The mover rows of the lake outlets, from plain tuples.
 
@@ -459,6 +462,7 @@ def drainage_transfers(
     return records
 
 
+# %% checks
 def check_transfers(
     transfers: Sequence[Transfer],
     *,

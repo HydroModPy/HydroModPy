@@ -412,7 +412,7 @@ def _pet_grid(temperature: Gridded, formula: str, limits: WeatherLimits):
     return dataset
 
 
-# -- one request per variable -------------------------------------------------------------
+# %% one request per variable
 
 
 def _window_of(config) -> tuple[datetime, datetime] | None:
@@ -691,7 +691,7 @@ def _load_variable(variable: str, entries: list, request: Request, call: Call, s
     return _merge(variable, parts)
 
 
-# -- the merge of the sources of one variable ---------------------------------------------
+# %% the merge of the sources of one variable
 
 
 def _named_maps(maps: dict[str, MapEntry], site: Site, call: Call, sources) -> Loaded:
@@ -801,7 +801,7 @@ def _merge(variable: str, parts: list[Loaded]) -> Loaded:
     )
 
 
-# -- the gauge-area cross-check -----------------------------------------------------------
+# %% the gauge-area cross-check
 
 
 def _check_the_gauge(config, site: Site, loaded: dict[str, Loaded], call: Call) -> None:

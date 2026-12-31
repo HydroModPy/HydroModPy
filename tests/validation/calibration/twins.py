@@ -311,7 +311,7 @@ def build_recharge_step(
     return Built(cost, {"K": 1e-4, "Sy": 0.10}, tolerance=tolerance)
 
 
-# -- closed forms -------------------------------------------------------------------------------
+# %% closed forms
 
 
 def _reservoir_inflow(n_days: int, seed: int = 3, amplitude: float = 0.03) -> np.ndarray:
@@ -433,7 +433,7 @@ def build_brutsaert(scratch: Path, *, noise_sigma: float = 0.05, noise_seed: int
     return Built(cost, truth, tolerance={"b": 0.25}, log_tolerance={"a": 0.2})
 
 
-# -- the table and the play ---------------------------------------------------------------------
+# %% the table and the play
 
 
 CASES = {
@@ -591,7 +591,7 @@ def check(result: Result, built: Built, twin: Twin) -> dict[str, float]:
     return errors
 
 
-# -- the families of the v2 calibration cases ------------------------------------------------------
+# %% the families of the v2 calibration cases
 #
 # The cases of the v2 `validation_cases/calibration/` that `CASES` above does not already prove.
 # A recession alone identifies sqrt(K)/Sy and not K and Sy apart, so the hillslope twins search

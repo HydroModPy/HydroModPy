@@ -34,6 +34,7 @@ from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import D8_WBT
 from hydromodpy.units import Length
 
+# %% constants
 # Two block means this close are one mean up to float64 round-off of the weighted sum,
 # not a real violation: the pooling stops on it.
 _POOL_TOL = 1.0e-9
@@ -42,6 +43,7 @@ _POOL_TOL = 1.0e-9
 _CHECK_TOL = 1.0e-9
 
 
+# %% options
 class Bed(Options):
     """[site.bed] a monotone channel bed fitted with the least change along the channel tree."""
 
@@ -96,6 +98,7 @@ def _bad(message: str) -> TerrainError:
     return TerrainError(message, code="E1003")
 
 
+# %% the fit on a tree
 @dataclass(frozen=True, slots=True)
 class PooledBlock:
     """A set of connected nodes the fit pooled to one value.
@@ -278,6 +281,7 @@ def fit_bed_on_tree(
     )
 
 
+# %% the steps of the fit
 def _validated(
     values: np.ndarray,
     receiver: np.ndarray,
@@ -801,6 +805,7 @@ def _pooled_blocks(
     return tuple(blocks)
 
 
+# %% the channel pixels as a tree
 @dataclass(frozen=True)
 class PixelTree:
     """The channel pixels of a grid as a tree: one receiver per pixel, -1 at a root.
@@ -979,6 +984,7 @@ def window_channel(
     return kept
 
 
+# %% the bed of the ground
 @dataclass(frozen=True)
 class ConfluenceBlock:
     """One pooled block at a confluence, as the fit moved the bed there.

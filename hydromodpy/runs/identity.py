@@ -43,7 +43,7 @@ NUMERIC_PACKAGES = (*PACKAGES, "numpy", "pandas", "rasterio", "shapely", "triang
 """Packages whose version may move a number."""
 
 
-# -- the key ----------------------------------------------------------------------------------
+# %% the key
 
 
 @cache
@@ -199,7 +199,7 @@ def solution_key(
     )
 
 
-# -- the edits of a script --------------------------------------------------------------------
+# %% the edits of a script
 
 
 def leaves_of(value: Any, path: str = "") -> dict[str, Any]:
@@ -425,7 +425,7 @@ def edited(model: Any, folder: Path) -> Any:
     return _with_arrays(model, arrays)
 
 
-# -- provenance -------------------------------------------------------------------------------
+# %% provenance
 
 
 def write_provenance(folder: Path, document: Mapping[str, Any]) -> None:

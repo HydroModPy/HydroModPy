@@ -107,7 +107,7 @@ class RunFolder:
         return self.path.name
 
 
-# -- opening ----------------------------------------------------------------------------------
+# %% opening
 
 
 def stem_of(name: str) -> str:
@@ -400,7 +400,7 @@ def withdraw(run: RunFolder) -> None:
     shutil.rmtree(run.path)
 
 
-# -- outcome ----------------------------------------------------------------------------------
+# %% outcome
 
 
 def write_outcome(run: RunFolder, status: str, error: BaseException | None = None) -> None:
@@ -494,7 +494,7 @@ def status_of(path: Path) -> str:
     return "dead" if gone or (elsewhere and silence.total_seconds() > SILENT_S) else "running"
 
 
-# -- ending -----------------------------------------------------------------------------------
+# %% ending
 
 
 def sealed(path: Path) -> bool:

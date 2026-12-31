@@ -81,6 +81,7 @@ from hydromodpy.runs.run import open as open_run
 from hydromodpy.scoring import source_of_metric
 
 
+# %% playing a calibration
 @dataclass(frozen=True)
 class SiteProject:
     """One site of a calibration: its project, and its row in the table of the sites.
@@ -217,6 +218,7 @@ def calibrate(
     return session
 
 
+# %% checks before the first trial
 def _check_every_phase(
     options: CalibrationOptions, steps: list[PhaseOptions], cases: Mapping[str, SiteProject]
 ) -> None:
@@ -362,6 +364,7 @@ def _overlap(fitted: tuple | None, beside: tuple) -> bool:
     )
 
 
+# %% the searches of a phase
 def _search_parts(
     options: CalibrationOptions, phase: PhaseOptions, cases: Mapping[str, SiteProject]
 ) -> list[list[str]]:
@@ -450,6 +453,7 @@ def _draw(project: ProjectBase, session: Session, call: Call) -> None:
         write_report(project.figures, session, session.path / "figures")
 
 
+# %% what is asked
 def options_of(project: ProjectBase) -> CalibrationOptions:
     """The [calibration] of a project, with the key and the scale of each parameter.
 
@@ -683,7 +687,7 @@ def _same_files(document: Mapping[str, Any]) -> bool:
     return True
 
 
-# -- the phases -----------------------------------------------------------------------------------
+# %% the phases
 
 
 @dataclass
@@ -1010,6 +1014,7 @@ def _about(site: str, cases: Mapping[str, SiteProject]) -> Iterator[None]:
         raise
 
 
+# %% the parameters of a phase
 def parameters_of(
     site: str,
     project: ProjectBase,
@@ -1094,6 +1099,7 @@ def _unrecorded(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:
     return {name: why for one in each for name, why in one["unrecorded"].items()}
 
 
+# %% planning and promoting
 def plan(
     project: ProjectBase,
     call: Call | None = None,
@@ -1272,6 +1278,7 @@ def promote(
     return done
 
 
+# %% what the report says
 def double_uses(options: CalibrationOptions, sources: list[Mapping[str, Any]]) -> list[str]:
     """One sentence per measurement that the model reads and that a target compares it with.
 

@@ -231,7 +231,7 @@ def test_sources_and_sections():
     assert geology.SECTIONS == {"geology": geology.GeologyData}
 
 
-# -- the classes of a raster geology and the zone keys ----------------------------------------------------
+# %% the classes of a raster geology and the zone keys
 
 
 @pytest.mark.parametrize(

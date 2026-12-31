@@ -195,7 +195,7 @@ DOMAIN_FLOW = 408.0 * 2.0**-20  # m3/s, the recharge of the 16 active cells
 PORE = POROSITY * 3 * 10 * 100 * 16  # m3
 
 
-# -- the numbers ------------------------------------------------------------------------------
+# %% the numbers
 
 
 def test_residence_times_table_numbers(run):
@@ -373,7 +373,7 @@ def test_backward_tracking_weighs_and_ages_at_the_last_record(scratch):
     )
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def _path_collection(ax):
@@ -543,7 +543,7 @@ def test_every_option_of_the_figures_is_annotated_with_a_sentence():
             )
 
 
-# -- the refusals -----------------------------------------------------------------------------
+# %% the refusals
 
 
 def test_a_run_without_particles_is_refused(scratch):

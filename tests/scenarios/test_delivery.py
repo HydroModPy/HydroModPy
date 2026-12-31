@@ -56,7 +56,7 @@ def test_deliver_to_a_folder_gives_the_address(scratch):
     assert deliver(file, scratch / "out") == [str(scratch / "out" / "a.csv")]
 
 
-# -- before the solve ---------------------------------------------------------------------------
+# %% before the solve
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def test_the_check_writes_nothing(scratch, server):
     assert server.received == {} and not (scratch / "not").exists()
 
 
-# -- a second delivery ----------------------------------------------------------------------------
+# %% a second delivery
 
 
 def test_what_did_not_arrive_is_sent_again(scratch, server):

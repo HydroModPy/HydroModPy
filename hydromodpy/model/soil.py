@@ -66,7 +66,7 @@ YEAR_DAYS = 365
 _MONTH_START_DAY = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
 
 
-# -- state and flux dataclasses -------------------------------------------------------------
+# %% state and flux dataclasses
 
 
 @dataclass(frozen=True)
@@ -321,7 +321,7 @@ class SoilProduct:
     kc_by_day: np.ndarray | None = None
 
 
-# -- daily step, balance loop and spinup ----------------------------------------------------
+# %% daily step, balance loop and spinup
 
 
 def snow_step(
@@ -654,7 +654,7 @@ def spinup_state(
     return Spinup(state, cycles_run, settled, change, never_full, last_cn)
 
 
-# -- gridded driver and forcing guards ------------------------------------------------------
+# %% gridded driver and forcing guards
 
 
 def guard_forcing(
@@ -1187,7 +1187,7 @@ def _on_run_days(name: str, grid: Gridded, days: np.ndarray) -> Gridded:
     return replace(grid, stamps=days, values=grid.values[row])
 
 
-# -- registries -----------------------------------------------------------------------------
+# %% registries
 
 TRAITS = {"soil": ("model.soil", has_soil)}
 

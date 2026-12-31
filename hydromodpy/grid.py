@@ -27,6 +27,7 @@ from hydromodpy.errors import MeshError
 from hydromodpy.options import Numbers, dev
 from hydromodpy.units import Length
 
+# %% constants
 CELL_TYPES = {3: "triangle", 4: "quadrilateral"}
 """Cell type by number of nodes; any other count is a polygon."""
 
@@ -40,6 +41,7 @@ SIDE_TOLERANCE_ABS_M = 1.0e-9
 """Smallest distance [m] at which an edge midpoint still lies on a side of the box."""
 
 
+# %% options
 class TouchNumbers(Numbers):
     """[mesh.touch] when a point or a line lies on a side or a centre of a cell.
 
@@ -107,6 +109,7 @@ class TouchNumbers(Numbers):
     )
 
 
+# %% the grid
 @dataclass(frozen=True)
 class FaceTable:
     """Faces of the mesh that follow a line family, oriented along its line.
@@ -271,6 +274,7 @@ class Grid:
         return np.unique(cells[cells >= 0])
 
 
+# %% geometry and adjacency
 @dataclass(frozen=True)
 class Geometry:
     """Areas, centroids, edge table and CSR adjacency of a grid, from `geometry(grid)`.
@@ -544,6 +548,7 @@ def _csr_adjacency(edge_cells: np.ndarray, n_cells: int) -> tuple[np.ndarray, np
     return indptr, (keys % n_cells).astype(np.int64)
 
 
+# %% edges and neighbours
 def amend(grid: Grid, **changes) -> Grid:
     """The grid with other families, zones, notes or seed, its derived geometry carried over.
 
@@ -696,6 +701,7 @@ def box_side_of_edges(vertices: np.ndarray, node_a: np.ndarray, node_b: np.ndarr
     return sides
 
 
+# %% polygons and vertices
 def cell_polygons(vertices: np.ndarray, cells: np.ndarray, *, keep_invalid: bool = False):
     """One shapely polygon per cell row, None where the cell is degenerate.
 
@@ -796,6 +802,7 @@ def polygon_rings(*geometries) -> list:
     return rings
 
 
+# %% locating a point
 def cell_type(grid: Grid) -> str:
     """`triangle`, `quadrilateral` or `polygon`, from the node count of the cells.
 

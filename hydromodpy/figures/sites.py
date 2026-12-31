@@ -29,6 +29,7 @@ from .calibration import column_label
 from .quantities import KNOWN, colour_map, shown
 from .timeseries import time_bounds_of
 
+# %% constants
 Scale = Annotated[
     Literal["auto", "linear", "log"],
     "scale of the values: auto is log when they are positive and span more than log_span",
@@ -52,7 +53,7 @@ Band = Annotated[
 ]
 
 
-# -- the table read as tables ------------------------------------------------------------------
+# %% the table read as tables
 
 
 def _values_of(sites: pd.DataFrame, column: str) -> np.ndarray:
@@ -529,7 +530,7 @@ def ensemble_band_table(
     return out
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def sites_map(
@@ -817,6 +818,7 @@ def ensemble_band(
     return fig
 
 
+# %% registry
 FIGURES = {
     "sites_map": sites_map,
     "sites_distribution": sites_distribution,

@@ -61,7 +61,7 @@ DIVIDE_TERM = "across_the_divide"
 """The closing term of the catchment, found by difference, drawn as "Across the divide"."""
 
 
-# -- the numbers: the tables -------------------------------------------------------------------
+# %% the numbers: the tables
 
 
 def per_period(run: Run, frame: pd.DataFrame, key: str, values: tuple[str, ...]) -> pd.DataFrame:
@@ -272,7 +272,7 @@ def budget_error_table(run: Run) -> pd.DataFrame:
     return table
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def water_budget(
@@ -400,7 +400,7 @@ def budget_error(
     return theme.signed(fig, run)
 
 
-# -- the drawing ------------------------------------------------------------------------------
+# %% the drawing
 
 
 def stack_steps(

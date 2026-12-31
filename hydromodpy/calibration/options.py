@@ -26,6 +26,7 @@ Target = Annotated[
 """A table of [calibration.targets], read by the options of its kind."""
 
 
+# %% the numbers of a session
 class ReportNumbers(Numbers):
     """[calibration.report] what a session says and keeps of its trials."""
 
@@ -83,6 +84,7 @@ class MemoryNumbers(Numbers):
     )
 
 
+# %% parameters and phases
 class ParameterOptions(Options):
     """[calibration.parameters.<name>] one unknown: the key it writes, its bounds, how it is searched.
 
@@ -231,6 +233,7 @@ class PhaseOptions(Options):
     )
 
 
+# %% the [calibration] section
 class CalibrationOptions(Options):
     """[calibration] the search of the parameters that make a model look like what was measured."""
 

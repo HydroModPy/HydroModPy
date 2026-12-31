@@ -446,7 +446,7 @@ def catchment_series(
     return out
 
 
-# -- the solute the release terms carry out of the aquifer ---------------------------------
+# %% the solute the release terms carry out of the aquifer
 
 
 def _stack3(values: np.ndarray, name: str) -> np.ndarray:

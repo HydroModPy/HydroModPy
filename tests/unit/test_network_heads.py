@@ -76,7 +76,7 @@ def _candidates(lines, **kw) -> H.HeadCandidates:
     return H.network_head_candidates(lines, mesh_crs=CRS, geometry_crs=CRS, **kw)
 
 
-# -- Core physical and topological laws --------------------------------------------
+# %% Core physical and topological laws
 
 
 def test_every_landed_head_lies_on_the_traced_network():
@@ -296,7 +296,7 @@ def test_build_network_geometry_with_heads_scores_zero_on_exact_match():
     assert scored.signed_gap == pytest.approx(0.0)
 
 
-# -- Refusals: one input per row ---------------------------------------------------
+# %% Refusals: one input per row
 
 
 def _valley_metric():

@@ -100,7 +100,7 @@ needs_binary = pytest.mark.skipif(
 )
 
 
-# -- the pins and the bundles of the binary (points 1, 2) ----------------------------------
+# %% the pins and the bundles of the binary (points 1, 2)
 
 
 def test_every_pin_is_64_hex_characters():
@@ -133,7 +133,7 @@ def test_unpack_bundle_tar_gz_and_zip(scratch: Path):
             assert (out / member).read_bytes() == data
 
 
-# -- the input files against known lines -------------------------------------------------
+# %% the input files against known lines
 
 
 def test_d11_lines():
@@ -206,7 +206,7 @@ def test_weather_files_of_two_close_points_get_two_files(scratch: Path):
     assert "5.0" in (folder / "0001.D4").read_text().splitlines()[4]
 
 
-# -- the weather contracts (points 7, 8, 9, 11, 12) ----------------------------------------
+# %% the weather contracts (points 7, 8, 9, 11, 12)
 
 
 def test_weather_from_csv_reads(scratch: Path):
@@ -421,7 +421,7 @@ def test_nearest_column_wraps_longitudes():
     assert weather_mod.nearest_column(data, 48.0, -1.5) == data.columns[1]
 
 
-# -- the readers on a short HELP output kept as text (point 3) ------------------------------
+# %% the readers on a short HELP output kept as text (point 3)
 
 HELP_OUT = """\
                                     LAYER  1
@@ -504,7 +504,7 @@ def test_read_storage_out(help_out: Path):
     assert final == pytest.approx(20.9)  # 20.9 cm of layer 1, no snow water
 
 
-# -- the Dataset the run returns (points 4, 17, 19) ------------------------------------
+# %% the Dataset the run returns (points 4, 17, 19)
 
 
 def _dataset(scratch: Path, help_out: Path, with_storage: bool = True) -> xr.Dataset:
@@ -603,7 +603,7 @@ def test_tfsoil_default_is_the_one_of_the_help_runner():
     assert inspect.signature(pyhelp.run).parameters["tfsoil"].default == -1.0
 
 
-# -- write_recharge and the buffered domain (point 10) ---------------------------------------
+# %% write_recharge and the buffered domain (point 10)
 
 
 def _buffered_grid(n: int = 6, pitch: float = 25.0):
@@ -681,7 +681,7 @@ def test_write_recharge_fills_the_unrun_cells_and_a_buffered_domain_reads_them(
         pyhelp.write_recharge(ds, scratch / "recharge_bad.nc", fill="zero")
 
 
-# -- the grid from a DEM (point 16) ---------------------------------------------------------
+# %% the grid from a DEM (point 16)
 
 
 def test_cells_from_dem_and_catchment(scratch: Path):
@@ -729,7 +729,7 @@ def test_cells_from_dem_and_catchment(scratch: Path):
     assert water["context"].tolist() == [0, 0, 0, 0]
 
 
-# -- the refusals of run before any start (points 5, 8, 13, 14, 15) -------------------------
+# %% the refusals of run before any start (points 5, 8, 13, 14, 15)
 
 
 def _csv_weather(scratch: Path) -> pyhelp.Weather:
@@ -788,7 +788,7 @@ def test_run_refuses_bad_grid_inputs(scratch: Path):
         pyhelp.run(_grid([_grid_row()]), weather, scratch / "proc", processes=0)
 
 
-# -- the runs of the Fortran, skipped when the binary is absent (points 3, 4, 5, 6, 10, 19) --
+# %% the runs of the Fortran, skipped when the binary is absent (points 3, 4, 5, 6, 10, 19)
 
 
 @needs_binary

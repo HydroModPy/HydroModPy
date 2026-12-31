@@ -244,7 +244,7 @@ def test_a_killed_parent_leaves_no_process(project):
             process.wait(timeout=30)
 
 
-# -- two phases on the mapped streams, then Sy on the discharge -----------------------------------------
+# %% two phases on the mapped streams, then Sy on the discharge
 
 NET = """
 [data.discharge]

@@ -289,7 +289,7 @@ def test_a_hypothesis_without_storage_is_refused_before_the_run(scratch):
     assert caught.value.code == "E405"
 
 
-# -- the DRN rows: the ones the Model holds, row for row ------------------------------------
+# %% the DRN rows: the ones the Model holds, row for row
 
 
 def drain_of(conductance, periods=None, elevation: float = 9.5) -> Drain:

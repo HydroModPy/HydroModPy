@@ -18,6 +18,7 @@ STATUS = {
 }
 
 
+# %% the report
 def report_of(document: Mapping[str, Any]) -> str:
     """The report of a session, in Markdown.
 
@@ -54,6 +55,7 @@ def report_of(document: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# %% the values found
 def _number(value: Any) -> str:
     """Format a value for the report.
 
@@ -134,6 +136,7 @@ STREAMS = {
 """What the report says of a network, among the numbers trials.jsonl holds."""
 
 
+# %% misfits, failures and starts
 def _parts(parts: Mapping[str, Any]) -> list[str]:
     """The misfit of each target, and what is behind it.
 
@@ -281,6 +284,7 @@ def why_not_completed(document: Mapping[str, Any]) -> str:
     )
 
 
+# %% one phase
 def _phase(phase: Mapping[str, Any]) -> list[str]:
     """Write the section of one phase, or of one of its sites.
 

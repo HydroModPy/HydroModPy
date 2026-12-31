@@ -59,7 +59,7 @@ USUAL = ("relief", "outline", "streams", "outlet")
 """The overlays of a map that names none."""
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def map(  # noqa: A001  (`figures.map` reads better than any other name)
@@ -248,7 +248,7 @@ def cells(
     return fig
 
 
-# -- the values -------------------------------------------------------------------------------
+# %% the values
 
 
 def cell_values(
@@ -410,7 +410,7 @@ def period_name(run: Run, period: int) -> str:
     return f"{first:%Y-%m-%d} to {last:%Y-%m-%d}"
 
 
-# -- the drawing ------------------------------------------------------------------------------
+# %% the drawing
 
 
 def draw_cells(

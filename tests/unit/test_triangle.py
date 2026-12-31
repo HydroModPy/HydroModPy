@@ -111,7 +111,7 @@ def generated_plan(algorithm: str = "delaunay") -> tuple[MeshOptions, MeshPlan]:
 READ = MeshOptions(engine="triangle")
 
 
-# -- a read triangulation ------------------------------------------------------------------------
+# %% a read triangulation
 
 
 def test_a_read_triangulation_carries_its_labelled_families():
@@ -215,7 +215,7 @@ def test_the_lines_of_a_read_triangulation_are_those_of_the_plan():
     assert embedded_lines(READ, plan) is plan.lines
 
 
-# -- a generated triangulation -------------------------------------------------------------------
+# %% a generated triangulation
 
 
 @needs_gmsh
@@ -319,7 +319,7 @@ def test_two_threads_triangulate_without_crashing():
     assert threaded == serial
 
 
-# -- refusals -------------------------------------------------------------------------------------
+# %% refusals
 
 
 @needs_gmsh

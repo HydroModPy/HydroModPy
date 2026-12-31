@@ -15,6 +15,7 @@ from pydantic import AfterValidator, Field
 from hydromodpy.options import Numbers, dev, expert
 
 
+# %% colours and colour maps
 def _colour(text: str) -> str:
     """Refuse a text that is not a colour.
 
@@ -94,6 +95,7 @@ def _means(default: str, what: str) -> Any:
     return expert(default, description=f"The colour of {what}.")
 
 
+# %% options
 class Colours(Numbers):
     """[figures.style.colours] the colour of each thing a figure draws.
 

@@ -28,6 +28,7 @@ from pathlib import Path
 
 from hydromodpy.call import Call, Event
 
+# %% constants
 COUNT_S = 30.0
 """Seconds between two lines that say how far a loop is, in a log or a pipe."""
 
@@ -36,6 +37,7 @@ _OPEN: ContextVar[tuple[str, float, tuple]] = ContextVar("open step", default=("
 put it back, so two runs in two threads never see each other's."""
 
 
+# %% saying something
 def tell(kind: str, text: str = "", **more) -> bool:
     """Tell the listeners of the open step. True when a person reads one of them now.
 
@@ -147,6 +149,7 @@ def doing(call: Call, name: str) -> Iterator[None]:
             _OPEN.reset(before)
 
 
+# %% listening
 @contextmanager
 def heard(call: Call) -> Iterator[None]:
     """Let the listeners of the call hear what is said in the block, outside of its steps too.
@@ -214,6 +217,7 @@ def logged(call: Call, path: Path) -> Iterator[Call]:
             raise
 
 
+# %% the listeners that write
 WORDS = {
     "start": "starts",
     "end": "done in",

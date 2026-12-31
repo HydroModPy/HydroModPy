@@ -32,7 +32,7 @@ def request_of(
     return Request(variable, root / variable, bbox=bbox, crs=crs, mask=mask, start=start, end=end)
 
 
-# -- a fake wire for the Hub'Eau requests -------------------------------------------------------
+# %% a fake wire for the Hub'Eau requests
 
 
 class Reply:
@@ -131,7 +131,7 @@ def hydro_net(
     net.route("/obs_elab", obs_answer)
 
 
-# -- SI units -------------------------------------------------------------------------------------
+# %% SI units
 
 
 @given(
@@ -173,7 +173,7 @@ def test_a_served_discharge_is_converted_by_one_factor(wire, online):
     assert (rec.x, rec.y, rec.crs) == (-1.2, 48.4, "EPSG:4326")
 
 
-# -- the window -----------------------------------------------------------------------------------
+# %% the window
 
 
 def test_a_window_keeps_only_the_samples_inside_it(wire, online):
@@ -194,7 +194,7 @@ def test_a_window_keeps_only_the_samples_inside_it(wire, online):
     )
 
 
-# -- the mask -------------------------------------------------------------------------------------
+# %% the mask
 
 
 def test_the_mask_keeps_exactly_the_stations_inside_the_polygon(wire, online):
@@ -216,7 +216,7 @@ def test_the_mask_keeps_exactly_the_stations_inside_the_polygon(wire, online):
     assert [r.station_id for r in loaded.records] == ["IN", "OUT"]
 
 
-# -- the search -----------------------------------------------------------------------------------
+# %% the search
 
 
 def test_a_search_projects_the_box_to_wgs84(wire, online):
@@ -328,7 +328,7 @@ def test_a_site_code_gets_the_sensor_suffix_and_an_obs_without_value_is_dropped(
     assert rec.station_id == "J000000001" and rec.values.tolist() == [1.0]
 
 
-# -- the four chains ------------------------------------------------------------------------------
+# %% the four chains
 
 
 def test_groundwater_level_reads_the_level_or_the_depth_in_metres(wire, online):
@@ -420,7 +420,7 @@ def test_water_quality_gives_one_record_per_parameter_and_filters(wire, online):
     assert rec.variable == "Nitrates"
 
 
-# -- the gauge area check --------------------------------------------------------------------------
+# %% the gauge area check
 
 
 def test_the_gauge_area_gap_warns_only_beyond_the_threshold(wire, online):
@@ -453,7 +453,7 @@ def test_the_site_of_a_station_drops_the_sensor_suffix():
     assert stations.site_of_station("J0014010") == "J0014010"
 
 
-# -- files: the chronicle reader laws --------------------------------------------------------------
+# %% files: the chronicle reader laws
 
 
 def folder_of(
@@ -620,7 +620,7 @@ def test_the_unit_of_the_location_file_wins_over_the_written_unit(scratch):
     assert raised.value.code == "E201"  # m and mm/day disagree, the file wins and refuses
 
 
-# -- the registries --------------------------------------------------------------------------------
+# %% the registries
 
 
 def test_the_sources_and_sections_of_the_module():

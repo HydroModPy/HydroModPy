@@ -41,6 +41,7 @@ from .source import (
     url_source,
 )
 
+# %% constants
 BRGM_LICENSE = "etalab-2.0"
 """The SPDX licence the BRGM service states, declared at its sources."""
 
@@ -51,6 +52,7 @@ BRGM_50K_ARCHIVE = "GEO050K_HARM_{dept}.zip"
 FGEOL_LAYER = "S_FGEOL_2154"
 
 
+# %% options
 class _Base(MaskedOptions, RefreshOptions):
     """What every geology source entry reads: the mask and the cache refresh."""
 
@@ -130,6 +132,7 @@ class GeologyData(DataSection):
     )
 
 
+# %% codes, classes and CRS
 @dataclass(frozen=True)
 class GeologyLoaded(Loaded):
     """A loaded geology map: its polygons or classes, the code column and the values table.
@@ -264,6 +267,7 @@ def _in_crs(gdf: Any, crs: str | None) -> Any:
     return gdf if crs is None or _same_crs(gdf.crs, crs) else gdf.to_crs(crs)
 
 
+# %% source: file
 def _vector(path: Path, code_field: str, request: Request) -> Any:
     """The polygons of a vector file, cropped to the box of the request, with their zone keys.
 
@@ -531,6 +535,7 @@ def read_file(spec: Any, request: Request, call: Call) -> GeologyLoaded:
 geology_file = source("geology", "file", kind="features")(read_file)
 
 
+# %% the archives of the BRGM
 def _box_hash(bbox: tuple) -> str:
     """The 8 characters that name a cached BRGM map: the box at 2 decimals.
 
@@ -652,6 +657,7 @@ def _brgm_archive(archive: Path, call: Call, into: Path) -> None:
         ) from error
 
 
+# %% source: BRGM 1:1M
 def fetch_brgm_1m(folder: Path, bbox: tuple, call: Call, force: bool = False) -> Path:
     """The 1:1M map cropped to `bbox`, built from the national archive kept in `folder`.
 
@@ -702,6 +708,7 @@ def fetch_brgm_1m(folder: Path, bbox: tuple, call: Call, force: bool = False) ->
     return cropped
 
 
+# %% source: BRGM 1:50K
 def _department_gpkg(code: str, folder: Path, call: Call) -> Path:
     """The 1:50K map of one department as a GPKG. A map that misses one is no map.
 
@@ -805,6 +812,7 @@ def fetch_brgm_50k(folder: Path, bbox: tuple, call: Call, force: bool = False) -
     return merged
 
 
+# %% registry
 def _brgm(name: str, build):
     """One BRGM source: the cached map for the box, else `build` it and record it.
 

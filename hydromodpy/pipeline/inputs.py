@@ -55,7 +55,7 @@ def write_inputs(
         write_soil(store, soil)
 
 
-# -- the records --------------------------------------------------------------------------------
+# %% the records
 
 
 def _table(kind: str, station: str, stamps, values, unit: str, source: str, x=None, y=None):
@@ -154,7 +154,7 @@ def _catchment_rows(kind: str, grids, loaded, soil: SoilProduct | None, site: Si
     )
 
 
-# -- the grids ----------------------------------------------------------------------------------
+# %% the grids
 
 
 def weather_grids(loaded: dict[str, Loaded], soil: SoilProduct | None) -> dict[str, list[Gridded]]:
@@ -265,7 +265,7 @@ def _write_time(store: FolderStore, place: str, stamps) -> None:
     store.write_array(f"{place}/time", seconds, ("time",), attrs)
 
 
-# -- the soil -----------------------------------------------------------------------------------
+# %% the soil
 
 
 @dataclass(frozen=True)

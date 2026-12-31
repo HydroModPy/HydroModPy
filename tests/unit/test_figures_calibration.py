@@ -317,7 +317,7 @@ def session(tmp_path_factory) -> Session:
     return make_session(tmp_path_factory.mktemp("session"))
 
 
-# -- the tables --------------------------------------------------------------------------------
+# %% the tables
 
 
 def test_progress_table_runs_the_best_so_far_and_flags_the_kept(session):
@@ -429,7 +429,7 @@ def test_fitted_series_table_bands_the_good_trials(session):
     assert [str(d) for d in check] == ["2002-01-01", "2002-12-31"]
 
 
-# -- the phases and their refusals -------------------------------------------------------------
+# %% the phases and their refusals
 
 
 def test_the_last_phase_is_the_default_and_the_skipped_one_is_refused(session):
@@ -452,7 +452,7 @@ def test_a_phase_searched_per_site_asks_for_its_site(session):
         figures.parameter_costs(session, phase="pere", site="nope")
 
 
-# -- the figures -------------------------------------------------------------------------------
+# %% the figures
 
 
 def test_progress_draws_one_panel_per_phase_and_names_the_status(session):

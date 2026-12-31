@@ -35,7 +35,7 @@ def solved_flow(scratch: Path, **model_kw) -> tuple[Model, Sim, Call]:
     return model, flow, call
 
 
-# --- the options ---------------------------------------------------------------------------
+# %% the options
 
 
 @pytest.mark.parametrize(
@@ -56,7 +56,7 @@ def test_the_options_refuse_the_input(options, match):
         Options.model_validate(options)
 
 
-# --- the build -----------------------------------------------------------------------------
+# %% the build
 
 
 def test_the_transport_refuses_a_flow_it_does_not_follow():

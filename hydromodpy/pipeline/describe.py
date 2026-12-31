@@ -45,12 +45,14 @@ from hydromodpy.runs.run import Run
 from hydromodpy.runs.zarr_store import Study
 from hydromodpy.store import TABLES, table_units
 
+# %% constants
 CITATION = "CITATION.cff"
 RO_CRATE = "https://w3id.org/ro/crate/1.1"
 SOFTWARE_URL = "https://github.com/HydroModPy/HydroModPy"
 TERMS_URL = "https://docs.hydromodpy.fr/terms#"
 
 
+# %% the archive
 def describe(
     root: Path,
     study: Study,
@@ -115,6 +117,7 @@ def describe(
     write_document(root / CARD, marks | said, SCHEMA, str(VERSION))
 
 
+# %% what an archive holds
 def _files_of(root: Path) -> list[dict]:
     """The files of an archive. What a run sealed is under its manifest, which stands for it.
 
@@ -225,6 +228,7 @@ def _leaves(options: dict) -> Iterable[tuple[str, dict]]:
                 yield key, options
 
 
+# %% the documents
 def _write_citation(root: Path, study: Study) -> None:
     """Write `CITATION.cff` from the study.
 

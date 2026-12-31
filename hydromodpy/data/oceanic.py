@@ -85,7 +85,7 @@ class SeaLevelData(Window):
     )
 
 
-# -- constant -------------------------------------------------------------------------------
+# %% constant
 
 
 @source("sea_level", "constant", kind="files", period="required")
@@ -120,7 +120,7 @@ def sea_level_constant(spec: SeaLevelConstant, request: Request, call: Call) -> 
     return Loaded("sea_level", records=(record,))
 
 
-# -- file -----------------------------------------------------------------------------------
+# %% file
 
 
 @source("sea_level", "file", kind="points")
@@ -154,7 +154,7 @@ def sea_level_file(spec: SeaLevelFile, request: Request, call: Call) -> Loaded:
     )
 
 
-# -- SHOM -----------------------------------------------------------------------------------
+# %% SHOM
 
 
 def _get(call: Call, path: str):

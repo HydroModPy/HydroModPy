@@ -409,7 +409,7 @@ def test_a_figure_that_fails_leaves_the_session_and_its_run_complete(made):
     assert "<img" in (session.path / "figures" / "report.html").read_text(encoding="utf-8")
 
 
-# -- the dates a dry cell loses -------------------------------------------------------------------
+# %% the dates a dry cell loses
 
 WELL = pd.Series(23.2 + 0.1 * np.sin(np.arange(365) / 29), DAYS)
 DRYING = """

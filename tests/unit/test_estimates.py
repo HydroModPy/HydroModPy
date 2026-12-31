@@ -51,7 +51,7 @@ def weather(n_years: int = 4) -> tuple[pd.Series, pd.Series]:
     return pd.Series(rain, index=index), pd.Series(temperature, index=index)
 
 
-# -- meteorological estimators -----------------------------------------------------------
+# %% meteorological estimators
 
 
 def test_turc_closed_form_and_cold_cutoff():
@@ -144,7 +144,7 @@ def test_computed_recharge_mean_rate_and_short_window_refusal():
     assert exc.value.code == "E201"
 
 
-# -- hydrograph baseflow filters and closing factor --------------------------------------
+# %% hydrograph baseflow filters and closing factor
 
 
 def test_chapman_maxwell_asymptote_and_bound():
@@ -225,7 +225,7 @@ def test_closing_factor_exact_ratio_and_overlap_refusal():
     assert exc.value.code == "E206"
 
 
-# -- water-table fluctuation -------------------------------------------------------------
+# %% water-table fluctuation
 
 
 def test_wtf_rise_and_recession_extrapolation():
@@ -250,7 +250,7 @@ def test_wtf_datum_invariant_and_ignores_accelerating_declines():
     )
 
 
-# -- options and registry ----------------------------------------------------------------
+# %% options and registry
 
 
 @pytest.mark.parametrize(

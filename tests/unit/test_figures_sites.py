@@ -103,7 +103,7 @@ def sites(tmp_path_factory) -> gpd.GeoDataFrame:
     return frame
 
 
-# -- the tables --------------------------------------------------------------------------------
+# %% the tables
 
 
 def test_sites_map_table_places_each_site_of_one_case(sites):
@@ -172,7 +172,7 @@ def test_ensemble_band_refuses_an_unknown_station_and_names_the_ones_there(sites
         figures.ensemble_band_table(no_run, "discharge", runs=sites.attrs["runs"])
 
 
-# -- the figures -------------------------------------------------------------------------------
+# %% the figures
 
 
 def test_sites_map_colours_the_sites_of_one_case_and_draws_the_hollow_one(sites):

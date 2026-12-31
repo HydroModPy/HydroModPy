@@ -309,7 +309,7 @@ def check_interfaces(top: np.ndarray, botm: np.ndarray, idomain: np.ndarray) -> 
     )
 
 
-# -- options, traits and rules -----------------------------------------------------------
+# %% options, traits and rules
 
 
 class SurfaceLayer(Options):

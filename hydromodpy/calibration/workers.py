@@ -37,6 +37,7 @@ from hydromodpy.platform import ONE_THREAD, group_options, kill_process_tree
 
 from .method import what_failed, where_from
 
+# %% constants
 START_LIMIT_S = 120.0
 """How long a process may take to import the package and answer."""
 
@@ -44,6 +45,7 @@ LOOK_S = 0.2
 """Seconds between two looks at the stop flag while a trial runs."""
 
 
+# %% the side of the parent
 class _Process:
     """One process, and the connection to it."""
 
@@ -421,6 +423,7 @@ class Workers:
         return answer
 
 
+# %% the side of the process
 def _nothing(bench: Any) -> None:
     """The first call of a process, answered once its bench is open.
 

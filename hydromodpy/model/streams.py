@@ -35,6 +35,7 @@ from hydromodpy.terrain.streams import of_order
 from hydromodpy.time import TimeAxis
 
 
+# %% the network
 @dataclass(frozen=True)
 class ReachNetwork:
     """One resolved network, per-reach arrays in ifno order, SI.
@@ -186,6 +187,7 @@ class ReachNetwork:
         return all(d > i for i in range(self.n) for d in self.downstream_of(i))
 
 
+# %% lines on the cells
 @dataclass(frozen=True)
 class LinePiece:
     """The share of one traced line held by one cell: length and middle along the line [m].
@@ -385,6 +387,7 @@ def crossing_pieces(
     return out
 
 
+# %% numbering and freezing
 def number_reaches(nodes: list[dict], edges: list[tuple[int, int]], *, location: str) -> list[dict]:
     """Number the reaches so that ifno increases downstream.
 
@@ -505,6 +508,7 @@ def freeze_network(name: str, records: list[dict], options: ReachNetworkOptions)
     )
 
 
+# %% a network from traces
 def resolve_trace_network(
     grid: Grid,
     column: Column,
@@ -692,6 +696,7 @@ def resolve_trace_network(
     return freeze_network(name, records, options)
 
 
+# %% a network from a table
 def _connection_ids(raw: list[int], reach_count: int, location: str, field: str) -> tuple[int, ...]:
     """Translate one 1-based connection list to validated 0-based ids.
 
@@ -889,6 +894,7 @@ def assert_reciprocal(network: ReachNetwork, *, location: str) -> None:
                 )
 
 
+# %% the bed
 def _downstream_order(network: ReachNetwork, *, location: str) -> list[int]:
     """Reach ids with every reach after all its upstream reaches; ties keep the declared order.
 
@@ -1107,6 +1113,7 @@ def apply_bed_profile(
     return replace(network, rtp=rtp)
 
 
+# %% forcings
 _FORCINGS = (
     ("inflow", "headwater_inflow", "discharge"),
     ("runoff", "runoff", "discharge"),
@@ -1211,6 +1218,7 @@ def reach_forcings(
     return out
 
 
+# %% the reaches of the catchment
 def reaches_in_basin(network: ReachNetwork, basin: np.ndarray | None) -> np.ndarray:
     """The reaches of a network whose cell is in the catchment.
 
@@ -1369,6 +1377,7 @@ def route_catchment_runoff(
     )
 
 
+# %% diversions and drains
 def diversion_records(
     options: ReachNetworkOptions,
     network: ReachNetwork,
@@ -1509,6 +1518,7 @@ def feeding_reaches(
     return outlets
 
 
+# %% resolving a network
 def resolve_network(
     grid: Grid,
     column: Column,
@@ -1585,6 +1595,7 @@ def resolve_network(
     return apply_bed_profile(network, column, options, location=location)
 
 
+# %% rules
 def refuse_a_river_mesh_without_a_threshold(geographic, mesh, model) -> str | None:
     """A mesh that follows the rivers, with no threshold to draw them.
 

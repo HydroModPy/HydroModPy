@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from hydromodpy.scoring import MetricNumbers
 
 
+# %% a run folder
 @dataclass(frozen=True)
 class Run:
     """A run folder, read on demand.
@@ -862,7 +863,7 @@ class Run:
         return tuple(out)
 
 
-# -- finding a run ----------------------------------------------------------------------------
+# %% finding a run
 
 
 def open(path: Path | str) -> Run:  # noqa: A001  (runs.open reads like the built-in)

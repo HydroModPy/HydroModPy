@@ -202,7 +202,7 @@ def run(tmp_path_factory) -> Run:
 DISCHARGE = 2.0 + 0.1 * np.arange(12)
 
 
-# -- the tables of the series -----------------------------------------------------------------
+# %% the tables of the series
 
 
 def test_series_table_of_a_station(run):
@@ -334,7 +334,7 @@ def test_a_record_outside_the_run_leaves_the_simulated_curve_alone(run, tmp_path
     assert fig.axes[1].get_title(loc="right") == ""  # no scores without a record
 
 
-# -- the figures of the series ----------------------------------------------------------------
+# %% the figures of the series
 
 
 def test_series_draws_one_panel_per_station(run):
@@ -456,7 +456,7 @@ def test_an_undated_run_has_no_dates_in_its_outputs_and_refuses_a_dated_record(r
         undated.score("discharge", observed=observed)
 
 
-# -- the pairs ---------------------------------------------------------------------------------
+# %% the pairs
 
 
 def test_pairs_of_reads_what_the_score_reads(run):
@@ -508,7 +508,7 @@ def test_options_class_reads_every_figure_of_the_two_families(monkeypatch):
     assert set(request.catalogue()["figure"]) == set(every)
 
 
-# -- the comparison figures --------------------------------------------------------------------
+# %% the comparison figures
 
 
 def test_residuals_breaks_the_line_at_the_periods_without_a_pair(run):

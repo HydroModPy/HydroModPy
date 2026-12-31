@@ -266,7 +266,7 @@ def _cell_methods(reduced: Reduced) -> str:
     return f"time: {time_method} area: {area}"
 
 
-# -- NetCDF (UGRID, CF) -----------------------------------------------------------------------
+# %% NetCDF (UGRID, CF)
 
 
 def write_netcdf(ctx: WriteContext) -> list[Path]:
@@ -314,7 +314,7 @@ def write_netcdf(ctx: WriteContext) -> list[Path]:
     return [out]
 
 
-# -- GeoTIFF ------------------------------------------------------------------------------------
+# %% GeoTIFF
 
 
 def write_geotiff(ctx: WriteContext) -> list[Path]:
@@ -435,7 +435,7 @@ def _write_raster(out: Path, band, transform, src_crs, dst_crs, nodata: float) -
         dst.write(band, 1)
 
 
-# -- CSV and Parquet -----------------------------------------------------------------------------
+# %% CSV and Parquet
 
 
 def _frame_of(ctx: WriteContext):
@@ -511,7 +511,7 @@ def write_parquet(ctx: WriteContext) -> list[Path]:
     return [out]
 
 
-# -- GeoPackage and Shapefile ---------------------------------------------------------------------
+# %% GeoPackage and Shapefile
 
 
 def _vector_frame(ctx: WriteContext, reduced: Reduced):
@@ -643,7 +643,7 @@ def write_shapefile(ctx: WriteContext) -> list[Path]:
     return [out]
 
 
-# -- VTU and msh -----------------------------------------------------------------------------------
+# %% VTU and msh
 
 
 def write_vtu(ctx: WriteContext) -> list[Path]:

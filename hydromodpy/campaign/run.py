@@ -99,7 +99,7 @@ class Campaign:
     windows: tuple[WindowOptions, ...] = ()  # days the runs are scored on again
 
 
-# -- what is played ------------------------------------------------------------------------------
+# %% what is played
 
 
 def _project_alone(document: Document) -> Document:
@@ -427,7 +427,7 @@ def campaign_of(project: ProjectBase, call: Call) -> Campaign:
     )
 
 
-# -- the processes -------------------------------------------------------------------------------
+# %% the processes
 
 
 def _available_bytes() -> float:
@@ -592,7 +592,7 @@ def _play_all(campaign: Campaign, pending: list[Job], call: Call, ended: Callabl
         _stop([process for process, _ in running.values()])
 
 
-# -- the result table ----------------------------------------------------------------------------
+# %% the result table
 
 
 def frame_of(campaign: Campaign, records: dict[str, dict]):
@@ -715,7 +715,7 @@ def written(campaign: Campaign, records: dict[str, dict]):
     return frame
 
 
-# -- the campaign --------------------------------------------------------------------------------
+# %% the campaign
 
 
 def _is_done(job: Job, record: dict | None) -> bool:

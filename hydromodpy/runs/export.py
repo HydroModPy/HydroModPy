@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     import geopandas as gpd
     import xarray as xr
 
+# %% constants
 EXPORTS_DIR = "exports"  # the folder of a run that holds its exports, never sealed
 INDEX = "hydromodpy.exports"  # schema id of exports/index.json
 STATISTICS = ("mean", "min", "max", "sum", "median")
@@ -89,7 +90,7 @@ DEFAULTS = {
 """The format of each kind when neither `format` nor `file` names one."""
 
 
-# -- the request ---------------------------------------------------------------------------
+# %% the request
 
 
 class ZoneOptions(Options):
@@ -328,7 +329,7 @@ def kind_of(variable: str, registry: Changes | None = None) -> str:
     return "table" if current in TABLES else ""
 
 
-# -- checks before anything is written -----------------------------------------------------
+# %% checks before anything is written
 
 _FIXED = ("time", "period", "space", "every", "statistic", "layer")
 _REFUSED: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -609,7 +610,7 @@ def _check_the_sum(name: str, units: str) -> None:
         )
 
 
-# -- what a run holds ------------------------------------------------------------------------
+# %% what a run holds
 
 
 def _rasters_of(run: Run) -> list[str]:
@@ -663,7 +664,7 @@ def available(run: Run) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["name", "kind", "units", "source", "dimensions"])
 
 
-# -- the reduction ---------------------------------------------------------------------------
+# %% the reduction
 
 
 @dataclass(frozen=True)
@@ -926,7 +927,7 @@ def reduce(
     return Reduced("series", data=frame, geometry=geometry, **common)
 
 
-# -- the export -------------------------------------------------------------------------------
+# %% the export
 
 
 def export(
@@ -1059,6 +1060,7 @@ def targets_of(requests: Iterable[ExportOptions]) -> list[str]:
     return [target for request in requests for target in request.deliver_to or ()]
 
 
+# %% the parts of an export
 def deliver_again(run: Run, call: Call | None = None) -> pd.DataFrame:
     """Send the exports of a run that did not reach their destination, or changed since.
 
@@ -1222,6 +1224,7 @@ def _stamp(value) -> int:
     return int(stamp.to_datetime64().astype("datetime64[s]").astype("int64"))
 
 
+# %% reading and reducing a variable
 def _reduce_one(
     run: Run,
     options: ExportOptions,
@@ -1556,6 +1559,7 @@ def _reduce_series(run: Run, options: ExportOptions, name: str, selection: Selec
     )
 
 
+# %% the destination and the index
 def _destination(run: Run, options: ExportOptions, writer: Format) -> tuple[Path, Path | None]:
     """The folder and the exact file of the request, both inside `<run>/exports/`.
 

@@ -49,6 +49,7 @@ from hydromodpy.terrain.site import Lakes, SiteOptions
 from hydromodpy.terrain.streams import ACCUMULATION, active_channel
 
 
+# %% crossings and lakes
 @dataclass(frozen=True)
 class Ground:
     """What the ground step leaves.
@@ -152,6 +153,7 @@ def lakes_of(site: SiteOptions, loaded: dict[str, Loaded], ground: Site, call: C
     return lake_polygons(item.features, ground.crs)
 
 
+# %% the corrections
 def _first_pass_channel(ground: Site):
     """The channel of the first delineation, read by the notch.
 
@@ -269,6 +271,7 @@ def _regularize_bed(
     )
 
 
+# %% the ground step
 def ground_of(config, call: Call, site: Site, loaded: dict[str, Loaded]) -> Ground:
     """The ground of the run: the site after the declared corrections, the bed, the reports.
 

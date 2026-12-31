@@ -31,11 +31,13 @@ from hydromodpy.options import Options, dev, expert, needs, needs_one, refuses, 
 from hydromodpy.terrain.descent import DescentNumbers
 from hydromodpy.units import Length, as_length, as_rate
 
+# %% constants
 THIN = "a band thinner than one cell slips between the points where the size is read"
 ONE_SIZE = "these engines have cells of one size"
 ITS_CELLS = "a mesh read from a file keeps its cells"
 
 
+# %% refinements
 class ZoneOptions(Options):
     """[[mesh.zones]] one region meshed at its own cell_size."""
 
@@ -235,6 +237,7 @@ class WellsOptions(Options):
     )
 
 
+# %% line families
 class Families(Options):
     """[mesh.families] which line families the mesh follows."""
 
@@ -255,6 +258,7 @@ class Families(Options):
     )
 
 
+# %% the [mesh] section
 REFINEMENTS = ("rivers", "lakes", "wells", "zones")
 """The tables that ask for finer cells in some place."""
 

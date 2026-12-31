@@ -50,7 +50,7 @@ def segment_lengths(line: LineString) -> np.ndarray:
     return np.hypot(*np.diff(coords, axis=0).T)
 
 
-# -- resampling at the local size ------------------------------------------------------
+# %% resampling at the local size
 
 
 RESAMPLE_CASES = [
@@ -103,7 +103,7 @@ def test_a_whole_short_edge_between_fixed_nodes_is_kept():
     assert inner == [] and short == 1
 
 
-# -- the size field is sampled bilinearly ------------------------------------------------
+# %% the size field is sampled bilinearly
 
 
 def test_the_size_field_is_sampled_bilinearly():
@@ -116,7 +116,7 @@ def test_the_size_field_is_sampled_bilinearly():
     assert sampled[1] == pytest.approx(0.5 * (32.02 + 32.06), rel=1e-3)
 
 
-# -- cleanup ---------------------------------------------------------------------------
+# %% cleanup
 
 
 def dirty_inputs() -> MeshInputs:
@@ -186,7 +186,7 @@ def test_a_hole_smaller_than_one_local_cell_squared_goes():
     assert Polygon(out.domain.interiors[0]).area == pytest.approx(big.area)
 
 
-# -- smoothing of the catchment outline ---------------------------------------------------
+# %% smoothing of the catchment outline
 
 STAIR = Polygon(
     [(0, 0), (50, 0), (50, 10), (40, 10), (40, 20), (30, 20), (30, 30)]
@@ -220,7 +220,7 @@ def test_the_plan_smooths_the_catchment_for_a_graded_engine():
     assert P.plan(MeshOptions(engine="regular"), ip).domain.equals(STAIR)
 
 
-# -- geology contacts ---------------------------------------------------------------------
+# %% geology contacts
 
 
 def test_the_contacts_of_three_zones_run_between_them():
@@ -244,7 +244,7 @@ def test_the_contacts_of_three_zones_run_between_them():
         assert zone[1].contains(Point(probe))
 
 
-# -- line families and whole plans ---------------------------------------------------------
+# %% line families and whole plans
 
 
 def family_inputs() -> MeshInputs:

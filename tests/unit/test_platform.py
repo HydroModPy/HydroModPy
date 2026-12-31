@@ -20,7 +20,7 @@ from hydromodpy.errors import ConfigError
 on_windows = pytest.mark.skipif(os.name != "nt", reason="proves a Windows behaviour")
 
 
-# -- Windows paths ---------------------------------------------------------------
+# %% Windows paths
 
 
 @pytest.mark.parametrize(
@@ -61,7 +61,7 @@ def test_a_project_folder_over_99_characters_is_refused_on_windows(length, windo
         plat.check_root_length(root, windows=windows)
 
 
-# -- Retries ---------------------------------------------------------------------
+# %% Retries
 
 
 @pytest.mark.parametrize(
@@ -114,7 +114,7 @@ def test_fsync_directory(scratch):
     plat.fsync_directory(scratch / "absent", windows=True)  # Windows cannot open a folder
 
 
-# -- Processes -------------------------------------------------------------------
+# %% Processes
 
 
 def test_process_is_alive_and_death_is_proven(scratch):
@@ -179,7 +179,7 @@ def test_terminate_as_interrupt_does_nothing_off_the_main_thread():
     assert seen == [before]
 
 
-# -- Environment and folders -----------------------------------------------------
+# %% Environment and folders
 
 
 def test_env_reads_a_listed_name_and_refuses_the_others(monkeypatch):
@@ -236,7 +236,7 @@ def test_the_binaries_of_the_machine_are_where_bin_dir_says(monkeypatch):
     assert (plat.bin_dir() / plat.binary_name("libmf6", library=True)).is_file()
 
 
-# -- PROJ ------------------------------------------------------------------------
+# %% PROJ
 
 
 def make_proj_db(folder: Path, minor: int | None, column: str = "key") -> Path:
@@ -300,7 +300,7 @@ def test_a_script_reads_a_crs_with_a_foreign_proj_folder(name):
     assert done.stdout.strip() == "2154", done.stderr
 
 
-# -- Windows only ----------------------------------------------------------------
+# %% Windows only
 
 
 @pytest.mark.windows

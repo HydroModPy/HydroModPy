@@ -38,7 +38,7 @@ def time_axis(start="2003-01-01", end="2003-03-31", step=30, unit="day") -> obje
     return axis(start, end, step, unit)
 
 
-# -- the location ------------------------------------------------------------------------------------
+# %% the location
 
 
 @pytest.mark.parametrize(
@@ -74,7 +74,7 @@ def test_a_cell_address_needs_a_regular_mesh():
         well_cell(replace(with_sides(quads()), shape=None), column(), "W1", well())
 
 
-# -- the rates ---------------------------------------------------------------------------------------
+# %% the rates
 
 
 def test_one_rate_repeats_and_reads_its_unit():

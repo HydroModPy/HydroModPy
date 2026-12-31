@@ -40,6 +40,7 @@ from hydromodpy.terrain.routing import (
 from hydromodpy.terrain.streams import ACCUMULATION, active_channel
 
 
+# %% the descent
 @dataclass(frozen=True)
 class Descent:
     """The routing copy of the top and its receiver graph.
@@ -408,6 +409,7 @@ def _warn_of_another_basin(
     )
 
 
+# %% closed depressions
 def closed_depressions(grid: Grid, column: Column, covered_cells=()) -> np.ndarray:
     """The cells of the top no descent leaves the domain from, the `sink_fill` support.
 

@@ -142,7 +142,7 @@ def test_dated_resampling_preserves_volume_on_any_time_axis(
     assert volume_resampled == pytest.approx(volume_original, rel=1e-12, abs=1e-12)
 
 
-# -- refusals -------------------------------------------------------------------------------
+# %% refusals
 
 READ_REFUSALS = [
     ("nothing", {}, "give a value"),

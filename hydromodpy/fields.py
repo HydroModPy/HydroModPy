@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+# %% constants
 BUDGET_SIGN_RULE = "positive enters the aquifer, negative leaves it"
 """Sign of every aquifer budget field, written as the `sign_convention` attribute."""
 
@@ -34,6 +35,7 @@ DIMENSIONS = {
 """Axis names of each field shape in `fields.zarr`."""
 
 
+# %% what a field and a series are
 @dataclass(frozen=True)
 class Field:
     """One stored or derived field: units, axes, CF attributes, and spatial reduction.
@@ -135,6 +137,7 @@ class Series:
     classes: tuple[tuple[int, str], ...] = ()
 
 
+# %% names and attributes
 def solute_slug(name: str) -> str:
     """Lowercase alphanumeric identifier of a solute name, for `concentration_<slug>`.
 
@@ -192,6 +195,7 @@ def cf_attributes(name: str) -> dict[str, object]:
     return attrs
 
 
+# %% the registry of the fields
 FIELDS = {
     "head": Field(
         units="m",
@@ -814,6 +818,7 @@ FIELDS = {
     ),
 }
 
+# %% the registry of the series
 SERIES = {
     "discharge": Series(
         long_name="Streamflow leaving the catchment, a reach, or measured at a gauge",

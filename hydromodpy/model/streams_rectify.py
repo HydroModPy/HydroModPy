@@ -25,6 +25,7 @@ from hydromodpy.model.descent import Descent
 from hydromodpy.model.streams_options import ReachNetworkOptions
 
 
+# %% the reaches
 def rectify_reaches(
     traced: list[dict],
     options: ReachNetworkOptions,
@@ -122,6 +123,7 @@ def rectify_reaches(
     return _reaches_of(downstream, source, lake_of, grid, column)
 
 
+# %% the steps
 def _lake_reached(
     column: Column, shore: np.ndarray | tuple, below: int, lake_of_cell: dict[int, int]
 ) -> int | None:

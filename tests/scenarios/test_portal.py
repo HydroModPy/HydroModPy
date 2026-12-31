@@ -92,7 +92,7 @@ def _reached(file: Path):
     return run(load(file), Call.bounded(file.parent, hosts=("127.0.0.1",)))
 
 
-# -- the DEM of a map service ------------------------------------------------------------------
+# %% the DEM of a map service
 
 
 @pytest.mark.parametrize(
@@ -162,7 +162,7 @@ def test_gml_and_geojson_are_no_message(scratch):
             assert fetch_url("geology", url, request, call).suffix == suffix
 
 
-# -- a run that stops before the solve --------------------------------------------------------
+# %% a run that stops before the solve
 
 
 def _up_to(step: str) -> list[str]:
@@ -313,7 +313,7 @@ def test_a_step_that_does_not_exist_is_refused(scratch, capsys):
     assert said["exit_code"] == 14 and "run.until" in said["error"]
 
 
-# -- the file in JSON ---------------------------------------------------------------------------
+# %% the file in JSON
 
 
 def _json_of(text: str) -> dict:

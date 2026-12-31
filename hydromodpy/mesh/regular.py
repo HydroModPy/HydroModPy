@@ -200,7 +200,7 @@ def regular(options: MeshOptions, plan: MeshPlan) -> Grid:
     )
 
 
-# -- rivers ----------------------------------------------------------------------------------
+# %% rivers
 
 
 def _window(grid: Grid, line, dy: float, dx: float, ymin: float) -> tuple[slice, slice]:
@@ -295,7 +295,7 @@ def _chain_of_line(grid: Grid, line, dy: float, dx: float, ymin: float) -> np.nd
     return cells[np.lexsort((centre_s, first_s))].astype(np.int64)
 
 
-# -- faces -----------------------------------------------------------------------------------
+# %% faces
 
 
 def _zone_names(families: list[LineFamily]) -> tuple[str, ...]:

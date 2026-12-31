@@ -54,7 +54,7 @@ def _with_shifted_map(
     return open_run(made.path)
 
 
-# -- kernel checks ----------------------------------------------------------------------------
+# %% kernel checks
 
 
 def test_binned_arrows_measures_directional_agreement():
@@ -68,7 +68,7 @@ def test_binned_arrows_measures_directional_agreement():
     np.testing.assert_allclose(sorted(lengths), [0.0, 1.0])
 
 
-# -- network() --------------------------------------------------------------------------------
+# %% network()
 
 
 def test_network_agreement_matches_criterion_numbers(run: Run):
@@ -172,7 +172,7 @@ def test_network_drained_draws_dem_lines_and_refuses_when_missing(run: Run):
     assert "· 22.22 km km" in fig.axes[0].get_title(loc="right")
 
 
-# -- observed_network_heads() and flow_directions() -------------------------------------------
+# %% observed_network_heads() and flow_directions()
 
 
 def test_observed_network_heads_draws_traced_cells_and_heads(run: Run):

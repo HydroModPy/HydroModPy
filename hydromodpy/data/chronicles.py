@@ -23,6 +23,7 @@ from . import cache
 from .source import FileOptions, Loaded, Record, Request, convert
 from .tables import TABLES, read_dates, read_numbers, read_table, refuse_mixed_series
 
+# %% constants
 WGS84 = "EPSG:4326"
 CHRONICLE_NAME = re.compile(
     r"^(?P<type>[A-Za-z0-9]+)_(?P<source>[A-Za-z0-9]+)_(?P<id>.+?)_"
@@ -33,6 +34,7 @@ CHRONICLE_TAIL = re.compile(r"(?:_(?:\d{8}_\d{8}_)?[A-Za-z0-9]+)?\.(?:csv|parque
 SHAPEFILE_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg")
 
 
+# %% the mask over the stations
 def mask_wgs84(request: Request):
     """The mask of the request as a WGS84 polygon, or None.
 
@@ -163,6 +165,7 @@ def apply_mask(
     return kept, [f"{sid}: outside the mask {mask}" for sid in out], [message]
 
 
+# %% names and places of the stations
 @dataclass(frozen=True)
 class Place:
     """A station of a location file.
@@ -431,6 +434,7 @@ def check_places(places: list[Place], variable: str) -> None:
             )
 
 
+# %% finding the chronicle of a station
 def _chronicle_heads(variable: str, station_id: str, extra_prefix: str | None = None) -> list[str]:
     """List the starts a chronicle name of a station may have.
 
@@ -658,6 +662,7 @@ def find_chronicle(
     )
 
 
+# %% reading
 def _read_chronicle_table(path: Path, spec: FileOptions):
     """A chronicle as a frame with `datetime` (naive UTC) and `value` columns.
 

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from hydromodpy.errors import ConfigError, DataError
 
+# %% constants
 BUNDLED_GPKG = Path(__file__).parent / "departement.gpkg"
 
 REGIONS: dict[str, str] = {
@@ -40,6 +41,7 @@ REGIONS: dict[str, str] = {
 _REGION_ALIASES = {"reunion": "04"}
 
 
+# %% regions
 def region_key(value: str) -> str:
     """A region label as a lower case ASCII key, words joined by one dash.
 
@@ -105,6 +107,7 @@ def validate_regions(regions: Iterable[str]) -> list[str]:
     return [REGIONS[code] for code in codes]
 
 
+# %% departments
 def department_code(code: str) -> str:
     """A department code on three characters: `35` gives `035`, `2A` gives `02A`.
 

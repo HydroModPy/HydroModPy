@@ -37,6 +37,7 @@ from .timeseries import (
     time_bounds_of,
 )
 
+# %% constants
 Variable = Annotated[str, "a variable `run.score` reads: discharge, head, stage, ...", KNOWN]
 Period = Annotated[tuple[str, str] | None, "two days, both included, that cut the steps"]
 Station = Annotated[str | None, "the station of the record, the single one of the run when unset"]
@@ -49,6 +50,7 @@ MAX_STEP_DAYS = 31
 """The longest month, in days: a longer step has no month of its own."""
 
 
+# %% the pairs
 @dataclass(frozen=True)
 class Comparison:
     """A measured series against the simulated one, on the steps that hold both.
@@ -166,7 +168,7 @@ def scores_of(comparison: Comparison) -> dict[str, float]:
     return {name: score_pairs(name, comparison.pairs) for name in SCORES}
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def residuals(
@@ -659,6 +661,7 @@ def share_of(
     ax.plot(exceedance, values[order], color=colour, linewidth=style.data_line_width, label=label)
 
 
+# %% registry
 FIGURES = {
     "distribution": distribution,
     "duration_curve": duration_curve,

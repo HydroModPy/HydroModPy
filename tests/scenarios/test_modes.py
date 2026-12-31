@@ -164,7 +164,7 @@ def test_the_phases_of_a_check_are_a_table(both, capsys):
     assert "{'phase'" not in said and "phase site parameters" in said
 
 
-# -- many sites ---------------------------------------------------------------------------------
+# %% many sites
 
 
 @pytest.fixture
@@ -250,7 +250,7 @@ def test_cases_need_a_table_of_sites(both):
         verbs.run(str(both), set=_mode("simulation"), case=0)
 
 
-# -- a server -----------------------------------------------------------------------------------
+# %% a server
 
 
 def test_a_job_plays_the_mode_of_its_document(both):
@@ -291,7 +291,7 @@ def test_a_check_of_every_mode_solves_nothing(both):
     assert not (both.parent / "runs").exists() and not (both.parent / "sessions").exists()
 
 
-# -- a search from several starts ---------------------------------------------------------------
+# %% a search from several starts
 
 WALK = [
     *_mode("calibration"),

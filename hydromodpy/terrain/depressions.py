@@ -78,7 +78,7 @@ def flat_step(highest: float, dx: float, dy: float) -> float:
     return 1.0 / 10.0 ** (ELEVATION_DIGITS - digits) * math.ceil(math.hypot(dx, dy))
 
 
-# -- a queue that gives back its lowest cell first --------------------------------------------
+# %% a queue that gives back its lowest cell first
 #
 # `heapq` would do the same work. This one also fixes which of two equal cells comes first, and
 # that choice decides the path of a channel across a flat: it keeps the numbers of HydroModPy 2.
@@ -169,7 +169,7 @@ def _pop(keys, cells, size):
     return top_key, top_cell, size
 
 
-# -- the cells with no lower neighbour --------------------------------------------------------
+# %% the cells with no lower neighbour
 
 
 def _lowest_beside(dem: np.ndarray) -> np.ndarray:
@@ -199,7 +199,7 @@ def _lowest_beside(dem: np.ndarray) -> np.ndarray:
     return lowest
 
 
-# -- breach -----------------------------------------------------------------------------------
+# %% breach
 
 
 @compiled
@@ -380,7 +380,7 @@ def breach(dem: np.ndarray, step: float, max_steps: int, max_cost: float = math.
     return out[1:-1, 1:-1]
 
 
-# -- fill -------------------------------------------------------------------------------------
+# %% fill
 
 
 @compiled

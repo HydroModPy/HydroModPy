@@ -40,6 +40,7 @@ from hydromodpy.units import Length
 GRID_MATCH_RTOL = 1e-9  # relative tolerance on bounds and step sizes vs DEM
 
 
+# %% the column
 @dataclass(frozen=True)
 class Column:
     """Ground, top, layer bottoms and activity of each cell.
@@ -170,6 +171,7 @@ def bottom_under_lowered_top(
     return np.where(follows, top - column, bottom) if follows.any() else bottom
 
 
+# %% the top of the cells
 def channel_pixels(site: Site, buffer_px: int) -> np.ndarray | None:
     """DEM pixels on the stream network drawn from the DEM, None when the site has none.
 
@@ -484,6 +486,7 @@ def _lower_crossing_cells(
     ).top
 
 
+# %% the layers
 def check_grid_matches_dem(grid: Grid, frame: surface.Frame) -> None:
     """Refuse a regular mesh whose bounds or cell spacing deviate from the source DEM.
 
@@ -659,7 +662,7 @@ def centre_column(
     )
 
 
-# -- options, registries and rules -------------------------------------------------------
+# %% options, registries and rules
 
 
 class Thickness(Options):

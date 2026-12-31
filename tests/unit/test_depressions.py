@@ -96,7 +96,7 @@ def test_the_functions_leave_their_input_alone():
     assert np.array_equal(dem, before)
 
 
-# -- following the water --------------------------------------------------------------------
+# %% following the water
 
 
 def test_a_weight_goes_down_to_the_last_cell():

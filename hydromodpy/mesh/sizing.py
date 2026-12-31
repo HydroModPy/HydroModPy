@@ -50,7 +50,7 @@ from hydromodpy.mesh.options import LakesOptions, MeshOptions, ZoneOptions
 from hydromodpy.terrain.hand import height_above_stream
 from hydromodpy.terrain.streams import of_order
 
-# --- the size field ---------------------------------------------------------------------------
+# %% the size field
 
 
 @dataclass(frozen=True, eq=False)
@@ -303,7 +303,7 @@ def floor_notes(terms: Sequence[SizeTerm], h0: float, h_floor: float) -> tuple[s
     )
 
 
-# --- rivers, lakes, walls: the terms the options ask for --------------------------------------
+# %% rivers, lakes, walls: the terms the options ask for
 
 
 def refinement_terms(
@@ -532,7 +532,7 @@ def outside_coarsening(options: MeshOptions, inputs: MeshInputs) -> OutsideCoars
     )
 
 
-# --- gaps between lines -----------------------------------------------------------------------
+# %% gaps between lines
 
 
 # Samples per tree query, which bounds the memory of the pair blocks.
@@ -1010,7 +1010,7 @@ def gap_notes(terms: Sequence[SizeTerm], gap_cells: float) -> tuple[str, ...]:
     )
 
 
-# --- zones of the user ------------------------------------------------------------------------
+# %% zones of the user
 
 
 # A seepage rate of one m/s reads better in mm/d, the unit of the field it comes from.
@@ -1359,7 +1359,7 @@ def _zone_label(zone: ZoneOptions) -> str:
     return f"{zone.field} {side} {shown:g} {unit} in run {zone.run}"
 
 
-# --- structures of a lake: walls, sills and dams ----------------------------------------------
+# %% structures of a lake: walls, sills and dams
 
 
 @dataclass(frozen=True)
@@ -1488,7 +1488,7 @@ def sill_zone(
     return zone.simplify(tolerance, preserve_topology=True)
 
 
-# --- shores the mesh follows ------------------------------------------------------------------
+# %% shores the mesh follows
 
 
 @dataclass(frozen=True)

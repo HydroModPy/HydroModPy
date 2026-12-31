@@ -114,7 +114,7 @@ def _drop_face_row(table: FaceTable, drop_index: int) -> FaceTable:
     )
 
 
-# -- table 1: valid layouts pass every build check --------------------------------------
+# %% table 1: valid layouts pass every build check
 
 VALID_LAYOUTS = [
     ("domain_only", ()),
@@ -159,7 +159,7 @@ def test_valid_layouts_pass_all_build_checks(name: str, families: tuple[LineFami
         check_imposed_faces(grid, lines)
 
 
-# -- table 2: hand-broken meshes, one refusal per check ---------------------------------
+# %% table 2: hand-broken meshes, one refusal per check
 
 
 def _break_zero_area_cell():
@@ -301,7 +301,7 @@ def test_each_broken_mesh_is_refused_with_location(name: str, builder) -> None:
     _assert_one_line_e301(caught.value, expected_xy, tol_m)
 
 
-# -- open lake shore emits UserWarning with project-CRS location ------------------------
+# %% open lake shore emits UserWarning with project-CRS location
 
 
 def test_open_lake_shore_hand_broken_warns_with_location() -> None:
@@ -364,7 +364,7 @@ def test_pinched_lake_shore_builds_and_warns_with_location() -> None:
     check_domain_coverage(grid, plan.domain)
 
 
-# -- table 3: free end of a stream inside the domain (1, 2, 3 streams) ------------------
+# %% table 3: free end of a stream inside the domain (1, 2, 3 streams)
 
 
 def _wavy_domain() -> Polygon:
@@ -475,7 +475,7 @@ def test_free_end_streams_build_valid_continuous_meshes(
         assert (edge_between(grid, ids[:-1][step], ids[1:][step]) >= 0).all()
 
 
-# -- table 4: the clip to the domain keeps a tolerated line whole, and reports the rest ---
+# %% table 4: the clip to the domain keeps a tolerated line whole, and reports the rest
 
 
 def _boundary_tol(domain) -> float:
@@ -537,7 +537,7 @@ def test_largely_cut_line_warns_with_share_and_first_place() -> None:
     assert len(grid.chains) == 1
 
 
-# -- table 5: the build checks every imposed face line through one function ---------------
+# %% table 5: the build checks every imposed face line through one function
 
 
 def test_build_calls_the_one_imposed_face_check(monkeypatch) -> None:
@@ -601,7 +601,7 @@ def test_crossed_barrier_face_gap_is_refused_at_the_crossing() -> None:
     assert np.hypot(x - crossing[0], y - crossing[1]) <= SIZE
 
 
-# -- table 6: cell validity, chain coverage, cell ids --------------------------------------
+# %% table 6: cell validity, chain coverage, cell ids
 
 
 def _break_bowtie_cells():

@@ -38,7 +38,7 @@ def grid(nrow: int, ncol: int, pixel: float, xmin: float = 0.0, ymin: float = 0.
     )
 
 
-# --- the field: positive, bounded, Lipschitz -------------------------------------------
+# %% the field: positive, bounded, Lipschitz
 
 
 def test_a_field_is_positive_at_most_the_target_and_at_least_the_floor():
@@ -138,7 +138,7 @@ def test_floor_notes_name_the_clipped_terms():
     assert len(notes) == 1 and "sill:a-b" in notes[0]
 
 
-# --- the terms of [mesh] -----------------------------------------------------------------
+# %% the terms of [mesh]
 
 
 def test_options_set_the_river_and_outside_terms():
@@ -204,7 +204,7 @@ def test_structures_and_zones_become_terms():
     assert terms[2].region.area == pytest.approx(Point(100, 100).buffer(60.0).area)
 
 
-# --- the gaps -----------------------------------------------------------------------------
+# %% the gaps
 
 DOMAIN = box(0, 0, 1000, 1000)
 
@@ -237,7 +237,7 @@ def test_gap_cells_zero_switches_the_terms_off():
     assert sizing.line_gap_terms(MeshOptions(gap_cells=0.0), [], DOMAIN, 100.0, 5.0) == []
 
 
-# --- the height above the streams -----------------------------------------------------------
+# %% the height above the streams
 
 
 def test_a_v_valley_lies_its_side_slope_above_the_thalweg():
@@ -270,7 +270,7 @@ def test_stream_lines_mark_the_pixels_they_cross():
     assert not stream_pixels([LineString()], g).any()
 
 
-# --- the lake structures and shores -----------------------------------------------------------
+# %% the lake structures and shores
 
 
 def _two_lakes(gap: float):
@@ -310,7 +310,7 @@ def test_shores_leave_out_a_water_arm_narrower_than_twice_the_radius():
     assert len(shores.notes) == 1
 
 
-# --- the refinement zones ----------------------------------------------------------------------
+# %% the refinement zones
 
 ZONE_GRID = RasterGrid(0.0, 500.0, 0.0, 400.0, 10.0, 10.0, 40, 50, None)
 RUN_VERTICES = np.array(
@@ -378,7 +378,7 @@ def test_height_above_stream_needs_a_traced_network():
     assert caught.value.code == "E303"
 
 
-# --- refusals --------------------------------------------------------------------------------
+# %% refusals
 
 G_REFUSE = grid(60, 80, 10.0)
 

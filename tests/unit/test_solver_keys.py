@@ -33,7 +33,7 @@ from tests.unit.test_boussinesq import small_model as small_boussinesq
 from tests.unit.test_mf6_build import drain, fixed_head, small_model, time_axis
 from tests.unit.test_mt3dms import needs_binaries, strip_model
 
-# --- the ways to write a key of a sub-table ---
+# %% the ways to write a key of a sub-table
 
 
 def island(scratch, flow="modflow6", section="", name="project.toml"):
@@ -106,7 +106,7 @@ def test_the_json_schema_knows_the_sub_tables():
     assert wrong["bad"]
 
 
-# --- the input file each key reaches ---
+# %% the input file each key reaches
 
 
 def built(model, scratch, **options):
@@ -226,7 +226,7 @@ def test_mt3dms_takes_its_steps_and_its_closure(scratch):
     assert "drycell" not in btn
 
 
-# --- the options of the programs, played by the programs themselves ---
+# %% the options of the programs, played by the programs themselves
 
 
 def seeping_model():

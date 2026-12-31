@@ -29,7 +29,7 @@ def frame_of(rows: list[dict], geometry=None, crs="EPSG:2154") -> gpd.GeoDataFra
     return gpd.GeoDataFrame(rows, geometry=geometry, crs=crs)
 
 
-# -- read and table -----------------------------------------------------------------------------
+# %% read and table
 
 
 def test_read_a_csv_builds_the_points_and_takes_the_crs(scratch):
@@ -91,7 +91,7 @@ def test_write_puts_the_units_and_the_study_in_the_metadata(scratch):
     assert json.loads(info["layer_metadata"]["hmp.units"])["area"] == "m2"
 
 
-# -- values_of ------------------------------------------------------------------------------------
+# %% values_of
 
 
 @pytest.mark.parametrize(
@@ -152,7 +152,7 @@ def test_values_of_reads_the_geometry_column_of_a_row():
     assert values_of(sites.iloc[0]) == {"site.name": "a", "site.outlet": [1.0, 2.0]}
 
 
-# -- with_calibrated -------------------------------------------------------------------------------
+# %% with_calibrated
 
 
 def test_with_calibrated_puts_the_parameters_of_a_former_run_in_the_next_table():
@@ -184,7 +184,7 @@ def test_the_results_of_a_campaign_carry_their_si_unit_into_the_next_table():
         assert MISSING_COLUMN not in out.columns
 
 
-# -- the options and the design ---------------------------------------------------------------------
+# %% the options and the design
 
 
 def test_sites_options_read_the_shorthand_and_the_cases():

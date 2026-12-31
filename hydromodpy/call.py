@@ -303,7 +303,7 @@ def require_path(bounds: Bounds, path: Path | str, why: str) -> None:
         )
 
 
-# --- the clock ---------------------------------------------------------------------
+# %% the clock
 
 
 def _rss_mb() -> float | None:
@@ -531,7 +531,7 @@ def off() -> Clock:
     return Clock(on=False)
 
 
-# --- the call ----------------------------------------------------------------------
+# %% the call
 
 
 @dataclass(frozen=True)

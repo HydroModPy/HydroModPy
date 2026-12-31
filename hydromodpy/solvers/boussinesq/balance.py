@@ -45,6 +45,7 @@ from hydromodpy.options import Numbers, dev, expert
 from hydromodpy.units import Length
 
 
+# %% options
 class NewtonSolve(Numbers):
     """How the Newton solver of the Boussinesq equation moves, and what it tries when it stalls."""
 
@@ -125,6 +126,7 @@ class NewtonSolve(Numbers):
         return value
 
 
+# %% the arrays of a solve
 @dataclass(frozen=True)
 class Mesh:
     """Triangle cells and their interior edges.
@@ -293,6 +295,7 @@ def mean_assembly(assemblies: list[Assembly], weights: list[float] | None = None
     )
 
 
+# %% storage and fluxes
 def fixed_cells(step: Step) -> np.ndarray:
     """True on the fixed-head cells.
 
@@ -421,6 +424,7 @@ def seepage_share(mesh: Mesh, head: np.ndarray, radius: float) -> tuple[np.ndarr
     return share, np.where((wet > 0.0) & (wet < full), share / radius, 0.0)
 
 
+# %% balance and Jacobian
 def assemble(mesh: Mesh, step: Step, head: np.ndarray, seepage: bool = True) -> Assembly:
     """Balance of every cell (m3/s) at `head`; `seepage=False` leaves the ground to the caller.
 
@@ -546,6 +550,7 @@ def jacobian(
     )
 
 
+# %% Newton
 def interiorize_initial_guess(mesh: Mesh, head: np.ndarray, gap: float) -> np.ndarray:
     """Move a guess within `gap` (m) of the ground or of the bottom to mid thickness.
 

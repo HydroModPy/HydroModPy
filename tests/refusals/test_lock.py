@@ -34,7 +34,7 @@ class Spec(FileOptions):
     product: str | None = None
 
 
-# -- a frozen run ----------------------------------------------------------------------------------
+# %% a frozen run
 
 
 @pytest.fixture
@@ -240,7 +240,7 @@ def test_a_lockfile_of_another_version_is_refused(scratch, text, said):
     assert "Write it again with `hmp lock`." in str(raised.value)
 
 
-# -- hosts and URLs ---------------------------------------------------------------------------------
+# %% hosts and URLs
 
 
 def request(root: Path, **kw) -> Request:
@@ -353,7 +353,7 @@ def test_a_frozen_run_never_downloads_a_url(scratch):
     assert raised.value.code == "E210"
 
 
-# -- requests, paths, answers, sidecars ----------------------------------------------------------------
+# %% requests, paths, answers, sidecars
 
 
 def make(period="optional", kind="files", selectors=(), names=None):

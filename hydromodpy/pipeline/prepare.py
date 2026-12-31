@@ -195,7 +195,7 @@ def model_step(prepared: Prepared) -> Prepared:
     return dataclasses.replace(prepared, soil=soil, model=model)
 
 
-# -- the solvers of a project -----------------------------------------------------------------
+# %% the solvers of a project
 
 
 def solver_of(project: ProjectBase) -> tuple[str, BaseModel]:
@@ -237,7 +237,7 @@ def transports_of(project: ProjectBase) -> list[tuple[str, ModuleType, BaseModel
     return [(label, known[o.solver], o) for label, o in project.transport.items()]
 
 
-# -- the Model --------------------------------------------------------------------------------
+# %% the Model
 
 
 def time_of(run_options: RunOptions) -> TimeAxis:

@@ -59,7 +59,7 @@ SCORES = ("nse", "kge", "pbias")
 correlation, spread and mean (Gupta et al. 2009), and the error on the total volume."""
 
 
-# -- the time axis ----------------------------------------------------------------------------
+# %% the time axis
 
 
 def saved_bounds_of(run: Run) -> np.ndarray:
@@ -246,7 +246,7 @@ def refuse_one_steady_period(run: Run) -> None:
             )
 
 
-# -- the numbers: the tables ------------------------------------------------------------------
+# %% the numbers: the tables
 
 
 def series_table(
@@ -688,7 +688,7 @@ def _position_of(run: Run, station: str) -> tuple[float, float]:
     )
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def series(
@@ -888,7 +888,7 @@ def network_expansion(
     return theme.signed(fig, run)
 
 
-# -- the drawing ------------------------------------------------------------------------------
+# %% the drawing
 
 
 def days_axis(ax: Axes) -> None:

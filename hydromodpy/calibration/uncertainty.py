@@ -52,6 +52,7 @@ from hydromodpy.scoring import METRICS, MetricNumbers, compute, cost_of, log_flo
 from .parameters import Space
 from .targets import POOLED
 
+# %% constants
 WLS_METRICS = ("rmse", "nse", "nse_log")
 """The metrics whose cost is a weighted sum of squares of the residuals."""
 
@@ -59,6 +60,7 @@ BOUND_TOLERANCE = 1e-9
 """Share of the width of the bounds within which a point counts as on its bound."""
 
 
+# %% options
 class WidthNumbers(Numbers):
     """[calibration.widths] how the width of each fitted value is computed."""
 
@@ -168,6 +170,7 @@ class WidthNumbers(Numbers):
         return value
 
 
+# %% what the moved solves say
 CAVEAT_SENTENCE = (
     "This width treats the whole misfit, model error included, as random noise around the right "
     "model. It says nothing of an error in the structure of the model or in the parameters that "
@@ -416,6 +419,7 @@ class _Gap:
         return self.weight / self.accuracy
 
 
+# %% the steps and the widths of the parameters
 def steps(
     space: Space, point: np.ndarray, network: bool = False, numbers: WidthNumbers = WidthNumbers()
 ) -> np.ndarray:
@@ -578,6 +582,7 @@ def _not_placed(space: Space, j: int) -> str:
     )
 
 
+# %% the widths around the answer
 def linearised(
     space: Space,
     point: np.ndarray,
@@ -919,6 +924,7 @@ def _shift_of(
     return np.zeros(size)
 
 
+# %% getting the targets ready
 def _prepare(misfit: Misfit, size: int, step: np.ndarray, largest: float) -> _Target:
     """Read one series target on the scale its metric reads, with its cost weight and S.
 
@@ -1092,6 +1098,7 @@ def _cost_weights(
     return out
 
 
+# %% the covariance of the errors
 def _error_scale(
     misfit: Misfit, residual: np.ndarray, size: int, station: np.ndarray
 ) -> np.ndarray:
@@ -1227,6 +1234,7 @@ def _covariance(
     return inverse @ middle @ inverse, inverse
 
 
+# %% what the data do not see
 def _hidden(slopes: Sequence[np.ndarray], width: np.ndarray, blind: float) -> np.ndarray:
     """The combinations of the parameters that move no simulated value, (p, k), in shares of bounds.
 
@@ -1287,6 +1295,7 @@ def _what_is_hidden(
     return (mixed, unseen) if len(mixed) > 1 else ([], sorted(mixed + unseen))
 
 
+# %% resampling the residuals
 def _block_resample(
     residual: np.ndarray, station: np.ndarray, ar1: dict[int, float], rng: np.random.Generator
 ) -> np.ndarray:
@@ -1608,6 +1617,7 @@ def _resampled_draws(
     return draws
 
 
+# %% sentences
 def _what(gaps: Sequence[_Gap]) -> str:
     """Which values a width read between the trials holds, when it is not the one of one map.
 

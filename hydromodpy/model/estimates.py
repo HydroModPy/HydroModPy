@@ -125,7 +125,7 @@ class RecessionSearch(Numbers):
     )
 
 
-# -- time-series preparation -------------------------------------------------------------
+# %% time-series preparation
 
 
 def daily_pieces(series: pd.Series, max_gap_days: int, shortest: int) -> list[pd.Series]:
@@ -206,7 +206,7 @@ def annual_totals(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
     return (daily.groupby(years).mean() * length)[kept]
 
 
-# -- meteorological estimators -----------------------------------------------------------
+# %% meteorological estimators
 
 
 def turc(precipitation_mm: np.ndarray, temperature_c: np.ndarray) -> np.ndarray:
@@ -450,7 +450,7 @@ def computed_recharge(
     return SteadyRecharge(record, yearly)
 
 
-# -- hydrograph baseflow filters and closing factor --------------------------------------
+# %% hydrograph baseflow filters and closing factor
 
 
 def chapman_maxwell(discharge: np.ndarray, k: float, first_days: int) -> np.ndarray:
@@ -655,7 +655,7 @@ def closing_factor(gauge: pd.Series, water: pd.Series, common_days: int) -> floa
     return float(gauge[common].mean() / water[common].mean())
 
 
-# -- water-table fluctuation (piezometry) ------------------------------------------------
+# %% water-table fluctuation (piezometry)
 
 
 def _recessions(h: np.ndarray, tolerance: float) -> list[tuple[int, int]]:
@@ -744,7 +744,7 @@ def wtf(
     return M_TO_MM * specific_yield * (rises + added)
 
 
-# -- the comparison of the methods -------------------------------------------------------
+# %% the comparison of the methods
 
 
 def monthly_sums(daily: pd.Series, gaps: GapRules = GapRules()) -> pd.Series:
@@ -1117,7 +1117,7 @@ def estimate_recharge(
     return rows, skipped
 
 
-# -- options and registries --------------------------------------------------------------
+# %% options and registries
 
 
 class ChapmanMaxwellOptions(Options):

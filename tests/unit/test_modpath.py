@@ -111,7 +111,7 @@ def descent_of(basin, rule="within_polygon") -> Descent:
     )
 
 
-# --- the water table -----------------------------------------------------------------------
+# %% the water table
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_a_head_under_the_bottom_of_its_cell_is_a_dry_cell():
     assert modpath.water_table(wet)[1].tolist() == [1, 0]
 
 
-# --- the seepage and the catchment ---------------------------------------------------------
+# %% the seepage and the catchment
 
 
 def test_drain_bed_takes_the_highest_drain_of_each_cell():
@@ -221,7 +221,7 @@ def test_catchment_of_reads_the_basin_of_the_descent(basin, rule, expected):
         np.testing.assert_array_equal(got, np.asarray(expected, dtype=bool))
 
 
-# --- the release cells ---------------------------------------------------------------------
+# %% the release cells
 
 
 def test_release_mask_domain_is_the_active_cells_of_the_flow(scratch):
@@ -330,7 +330,7 @@ def test_release_mask_refuses_an_empty_zone(scratch):
         modpath.release_mask(m, opts, call, np.full(12, 5.0), np.zeros(12, dtype=bool))
 
 
-# --- the stop zone -------------------------------------------------------------------------
+# %% the stop zone
 
 
 @pytest.mark.parametrize(
@@ -364,7 +364,7 @@ def test_stop_zone_marks_where_a_particle_stops(ibound, drain_out, recharge, exp
     np.testing.assert_array_equal(zone, np.asarray(expected, dtype=np.int32))
 
 
-# --- the starting locations ----------------------------------------------------------------
+# %% the starting locations
 
 
 def loc_model(nlay=2):
@@ -470,7 +470,7 @@ def test_starting_locations_refuses_a_depth_below_the_aquifer():
         modpath.starting_locations(m, options, mask, np.full((2, 6), 9.0))
 
 
-# --- the selection -------------------------------------------------------------------------
+# %% the selection
 
 
 def test_sel_random_draws_without_replacement_and_repeats():
@@ -510,7 +510,7 @@ def test_sel_random_then_sel_slice_applies_to_the_draw():
     np.testing.assert_array_equal(idx, drawn[::2])
 
 
-# --- the grid, the time unit and the reference time ----------------------------------------
+# %% the grid, the time unit and the reference time
 
 
 def test_grid_origin_is_the_lower_left_corner():

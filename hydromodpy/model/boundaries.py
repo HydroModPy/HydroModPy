@@ -42,6 +42,7 @@ SIDE_ORDER = ("west", "east", "north", "south")
 """Box sides in merge order: a later side wins a corner cell shared by two sides."""
 
 
+# %% records
 @dataclass(frozen=True)
 class FixedHead:
     """A fixed head on its rows, one head per period (m).
@@ -153,7 +154,7 @@ def traits_read(kinds: Iterable[type]) -> frozenset[str]:
     return frozenset(trait for kind in kinds for trait in kind.traits)
 
 
-# -- cell resolution, merging and drain assembly -----------------------------------------
+# %% cells, heads and conductances
 
 
 def resolve_cells(grid: Grid, label: str, where: str) -> np.ndarray:
@@ -358,6 +359,7 @@ def ocean_mask(ground: np.ndarray, dem_mask: np.ndarray, series: np.ndarray) -> 
     )
 
 
+# %% merging and checking the heads
 def by_precedence(boundaries: tuple[FixedHead, ...]) -> list[FixedHead]:
     """Fixed heads from the weakest to the strongest claim, so that the last written wins.
 
@@ -486,6 +488,7 @@ def check_heads_above_bottom(
                     )
 
 
+# %% the drain rows
 def _active_tops(column: Column) -> np.ndarray:
     """Top elevation (m) of the highest active layer of each cell, NaN where inactive.
 
@@ -607,6 +610,7 @@ def drain_rows(
     )
 
 
+# %% every boundary of the Model
 def _fixed_head(
     name: str,
     where: str,
@@ -799,7 +803,7 @@ def build_boundaries(
     return tuple(out)
 
 
-# -- options, registries and rules -------------------------------------------------------
+# %% options, registries and rules
 
 
 def check_series(series: Series, kind: str, *, non_negative: bool = False) -> None:

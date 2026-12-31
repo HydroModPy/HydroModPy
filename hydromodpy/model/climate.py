@@ -178,7 +178,7 @@ def gridded_of(source, name: str | None = None) -> Gridded:
     )
 
 
-# -- temporal averaging and spatial mean ----------------------------------------------------
+# %% temporal averaging and spatial mean
 
 
 def station_mean(records) -> tuple[np.ndarray, np.ndarray]:
@@ -449,7 +449,7 @@ def catchment_records(
     return tuple(records)
 
 
-# -- spatial projection onto mesh cells -----------------------------------------------------
+# %% spatial projection onto mesh cells
 
 
 def area_weights(grid: Grid, x, y):
@@ -765,7 +765,7 @@ def stations_on_cells(
     )
 
 
-# -- daily basin series ---------------------------------------------------------------------
+# %% daily basin series
 
 
 def basin_series(item: Loaded | None, outline: object | None, unit: str | None = "mm/day"):
@@ -878,7 +878,7 @@ def gauge_mm_per_day(hydrometry: Loaded | None, area_km2: float | None):
     return series.groupby(level=0).mean() * 86400.0 * 1000.0 / (area_km2 * 1e6)
 
 
-# -- scenarios and volume closure -----------------------------------------------------------
+# %% scenarios and volume closure
 
 
 def scenario(values, stamps, dry_years=(), repeat: int = 0, start: int | None = None) -> np.ndarray:
@@ -1260,7 +1260,7 @@ def scaled(item: Loaded, factor: float, reason: str = "volume closure") -> Loade
     )
 
 
-# -- geometry and validation internals ------------------------------------------------------
+# %% geometry and validation internals
 
 
 def _pixels(x, y) -> np.ndarray:

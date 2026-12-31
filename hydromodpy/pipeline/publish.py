@@ -230,7 +230,7 @@ def _bare(member: tarfile.TarInfo) -> tarfile.TarInfo:
     return member
 
 
-# -- 1. what goes in --------------------------------------------------------------------------
+# %% 1. what goes in
 
 
 @dataclass
@@ -531,7 +531,7 @@ def _with_parents(asked: _Asked, runs: list[Run]) -> None:
     asked.runs = list(done.values())
 
 
-# -- 2. where each file goes ------------------------------------------------------------------
+# %% 2. where each file goes
 
 
 @dataclass(frozen=True)
@@ -723,7 +723,7 @@ def _tomls(asked: _Asked) -> Iterable[tuple[str, Path]]:
             yield file.read_text(encoding="utf-8"), asked.root
 
 
-# -- 3. the copy ------------------------------------------------------------------------------
+# %% 3. the copy
 
 
 def _build(root: Path, asked: _Asked, *, inputs: bool, all_inputs: bool, fields: bool) -> set[str]:
@@ -1149,7 +1149,7 @@ def _copy_session(root: Path, path: Path, places: _Places, runs: list[dict]) -> 
     }
 
 
-# -- 4. nothing of the machine ----------------------------------------------------------------
+# %% 4. nothing of the machine
 
 
 def _leaks(root: Path, study: Study, data: set[str]) -> list[str]:

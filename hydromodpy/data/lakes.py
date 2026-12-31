@@ -35,6 +35,7 @@ from .source import (
 from .stations import StationFile
 
 
+# %% lake_geometry: the outlines
 class LakeGeometryFile(CrsOptions):
     """A lake footprint (polygons, and the dam line or outlet points) as SHP, GPKG or GeoJSON."""
 
@@ -104,6 +105,7 @@ def read_geometry(spec: Any, request: Request, call: Call) -> Loaded:
 lake_geometry_file = source("lake_geometry", "file", kind="files")(read_geometry)
 
 
+# %% lake_bathymetry: the beds
 class LakeBathymetryFile(CrsOptions):
     """A lake bed raster (GeoTIFF, ASC), used when a lake enables bed reconstruction."""
 
@@ -156,6 +158,7 @@ def read_bathymetry(spec: Any, request: Request, call: Call) -> Loaded:
 lake_bathymetry_file = source("lake_bathymetry", "file", kind="files")(read_bathymetry)
 
 
+# %% lake_abacus: stage, volume and area
 ABACUS_COLUMNS = ("lake_id", "stage", "volume", "sarea")
 _LAKE_ID = user(
     None,
@@ -287,6 +290,7 @@ def read_abacus(spec: Any, request: Request, call: Call) -> Loaded:
 lake_abacus_file = source("lake_abacus", "file", kind="files")(read_abacus)
 
 
+# %% lake_level, lake_inflow, lake_outflow, lake_withdrawal: the series
 SERIES = ("lake_level", "lake_inflow", "lake_outflow", "lake_withdrawal")
 """Each lake series kind. Station id is the lake id."""
 
@@ -370,6 +374,7 @@ def _series(variable: str):
     return read
 
 
+# %% what the model reads of each lake
 def lake_polygons(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[str, Any]:
     """The footprint of each lake: the union of the rows of its `lake_id`, else the one lake.
 
@@ -452,6 +457,7 @@ def lake_bathymetry(loaded: Sequence[Loaded], lake_ids: Sequence[str]) -> dict[s
     return found
 
 
+# %% registry
 SOURCES = {
     "lake_geometry_file": lake_geometry_file,
     "lake_geometry_url": url_source("lake_geometry", read_geometry),

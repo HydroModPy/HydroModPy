@@ -73,7 +73,7 @@ from hydromodpy.store import MemoryStore
 from hydromodpy.time import starts
 from hydromodpy.units import to_si
 
-# -- the project of a trial -----------------------------------------------------------------------
+# %% the project of a trial
 
 
 def phase_document(
@@ -333,7 +333,7 @@ def bounds_in_si(
     return low, high
 
 
-# -- a catchment ready for its trials -------------------------------------------------------------
+# %% a catchment ready for its trials
 
 
 @dataclass(frozen=True)
@@ -742,7 +742,7 @@ def _case_at(bench: Bench, place: Path) -> CasePhase:
     return case
 
 
-# -- a trial --------------------------------------------------------------------------------------
+# %% a trial
 
 
 @dataclass(frozen=True)
@@ -955,7 +955,7 @@ def _refuse_the_budget(store: MemoryStore, limit: float) -> None:
         )
 
 
-# -- the run of a trial -----------------------------------------------------------------------------
+# %% the run of a trial
 
 
 def record_trial(

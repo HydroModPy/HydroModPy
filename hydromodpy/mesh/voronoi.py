@@ -109,6 +109,7 @@ from hydromodpy.mesh.voronoi_lines import (
 )
 
 
+# %% refusal
 def _generation_error(message: str) -> MeshError:
     """The E301 refusal of the generation steps.
 
@@ -125,7 +126,7 @@ def _generation_error(message: str) -> MeshError:
     return MeshError(message, code="E301")
 
 
-# -- step 2: the free seeds at the h^-2 density ----------------------------------------
+# %% step 2: the free seeds at the h^-2 density
 
 # Candidates drawn per rejection block; 2^20 rows of 3 doubles stay in cache.
 DRAW_BLOCK = 1 << 20
@@ -394,7 +395,7 @@ def _spread(value: np.ndarray) -> np.ndarray:
     return (v | (v << np.uint64(1))) & np.uint64(0x5555555555555555)
 
 
-# -- step 3: the Lloyd relaxation of the free seeds ------------------------------------
+# %% step 3: the Lloyd relaxation of the free seeds
 
 
 def constraint_disks(
@@ -582,7 +583,7 @@ def relax(
     return points
 
 
-# -- step 4: the tessellation: the dual clipped to the domain ---------------------------
+# %% step 4: the tessellation: the dual clipped to the domain
 
 # Orphan pieces below this share of the domain area are rounding crumbs of the
 # clipping, not real pieces.
@@ -1068,7 +1069,7 @@ def _new_corner(vertex_of: np.ndarray, owner: np.ndarray) -> np.ndarray:
     return keep
 
 
-# -- step 5: the face families and the zones of a generated mesh -------------------------
+# %% step 5: the face families and the zones of a generated mesh
 
 GEOLOGY_FAMILY = "geology"
 
@@ -1407,7 +1408,7 @@ def _mixed_cells(loose: np.ndarray, geometry: Geometry, vertices: np.ndarray, to
     )
 
 
-# -- steps 1 to 6: the generated mesh ------------------------------------------------------
+# %% steps 1 to 6: the generated mesh
 
 
 def padded(rings: Sequence[np.ndarray]) -> np.ndarray:
@@ -1817,7 +1818,7 @@ def _grid_of_seeds(
     )
 
 
-# -- the engine entry -----------------------------------------------------------------------
+# %% the engine entry
 
 _SIDE_STATEMENT = (
     "a side head applies to the cells whose generator lies on the side, so the head sits on "
@@ -1849,7 +1850,7 @@ def voronoi(options: MeshOptions, plan: MeshPlan) -> Grid:
     return annotate_side_cells(grid, _SIDE_STATEMENT)
 
 
-# -- the dual of a read triangulation ----------------------------------------------------------
+# %% the dual of a read triangulation
 
 CENTRE_TOLERANCE_ABS_M = 1.0e-9
 # Families that get no staircase of dual faces: a lake shore is a cell family.
@@ -2365,4 +2366,5 @@ def dual(plan: MeshPlan, options: MeshOptions | None = None) -> Grid:
     )
 
 
+# %% registry
 ENGINES = {"voronoi": voronoi}

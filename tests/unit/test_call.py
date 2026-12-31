@@ -176,7 +176,7 @@ def test_call_is_frozen(scratch):
         Call.local(scratch).root = scratch  # type: ignore[misc]
 
 
-# --- clock ---
+# %% clock
 
 
 def test_clock_spans_nest_into_paths():
@@ -257,7 +257,7 @@ def test_two_clocks_do_not_share_their_spans():
     assert list(b.totals) == ["inner"]
 
 
-# --- stop flag ---
+# %% stop flag
 
 
 def test_no_flag_no_stop(scratch):

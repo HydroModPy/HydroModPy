@@ -33,6 +33,7 @@ from .source import (
     url_source,
 )
 
+# %% constants
 VARIABLE: Final = "crossings"
 KINDS: Final = ("road", "railway", "bridge", "weir", "dam", "other")
 ROAD_LAYER: Final = "BDTOPO_V3:troncon_de_route"
@@ -61,6 +62,7 @@ _SA: Final = "{http://xml.sandre.eaufrance.fr/}"
 _GML: Final = "{http://www.opengis.net/gml/3.2}"
 
 
+# %% options
 class CrossingsFile(CrsOptions):
     """A vector file (SHP, GPKG, GeoJSON) or a folder holding one, with a `kind` column."""
 
@@ -111,6 +113,7 @@ class CrossingsData(DataSection):
     )
 
 
+# %% shared by the sources
 def build(geometry: list, kind: list, source: str, name: list, drop_m: list, crs: str):
     """One GeoDataFrame in the fixed columns `kind`, `source`, `name`, `drop_m`, `geometry`.
 
@@ -201,6 +204,7 @@ def _numbers(frame, column: str) -> list[float]:
     return pd.to_numeric(frame[column], errors="coerce").astype(float).tolist()
 
 
+# %% source: file
 def _vector_file(path: Path) -> Path:
     """The vector file a `path` names: itself, or the first one of a folder.
 
@@ -291,6 +295,7 @@ def _read(spec: Any, request: Request, call: Call) -> Loaded:
 crossings_file = source(VARIABLE, "file", kind="files")(_read)
 
 
+# %% source: BD TOPO
 def _line(feature: dict):
     """The 2D line of a feature, or None when it holds no line.
 
@@ -474,6 +479,7 @@ def crossings_bdtopo(spec: CrossingsBdtopo, request: Request, call: Call) -> Loa
     return Loaded(variable=VARIABLE, features=frame, files=(path,))
 
 
+# %% source: ROE
 def _roe_page(body: bytes) -> list[dict]:
     """One WFS page of the ROE as plain rows, with the point of each obstacle.
 
@@ -623,6 +629,7 @@ def crossings_roe(spec: CrossingsRoe, request: Request, call: Call) -> Loaded:
     return Loaded(variable=VARIABLE, features=frame, files=(path,))
 
 
+# %% registry
 SOURCES = {
     "crossings_file": crossings_file,
     "crossings_url": url_source(VARIABLE, _read),

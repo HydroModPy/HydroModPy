@@ -33,7 +33,7 @@ CLIPS = (
 )  # the clipped rasters and the polygon each one is cut with
 
 
-# -- the DEM as given: contract, crop, aggregation -------------------------------------------
+# %% the DEM as given: contract, crop, aggregation
 
 
 def valid_cells(raster: Raster) -> np.ndarray:
@@ -421,7 +421,7 @@ def edge_sill(
     return float(np.min((heights - z[ends[:-1]])[leaves], initial=np.inf))
 
 
-# -- the flow chain: condition, point downhill, accumulate ------------------------------------
+# %% the flow chain: condition, point downhill, accumulate
 
 
 def capped_breach_report(
@@ -591,7 +591,7 @@ def _flow(
     return conditioned, pointer, accumulation, record
 
 
-# -- the outlet and its basin -----------------------------------------------------------------
+# %% the outlet and its basin
 
 
 def _snap_and_delineate(
@@ -655,7 +655,7 @@ def _snap_and_delineate(
         ) from error
 
 
-# -- the domain polygons and the buffer -------------------------------------------------------
+# %% the domain polygons and the buffer
 
 
 def clockwise(geometry: object) -> object:
@@ -952,7 +952,7 @@ def _footprint(dem: Raster) -> object:
     return outline_of(valid_cells(dem), dem.transform)
 
 
-# -- the clipped rasters -----------------------------------------------------------------------
+# %% the clipped rasters
 
 
 def cut(source: Raster, window_of: object, inside: object, nodata: float | None) -> Raster:
@@ -1053,7 +1053,7 @@ def clip_rasters(
     return out
 
 
-# -- the site -----------------------------------------------------------------------------------
+# %% the site
 
 
 def _routing_dem(
@@ -1492,7 +1492,7 @@ def build_site(
     )
 
 
-# -- what the run stores ----------------------------------------------------------------------
+# %% what the run stores
 
 STORED_RASTERS = ("watershed_dem", "watershed_fill")
 

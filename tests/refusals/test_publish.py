@@ -286,7 +286,7 @@ def test_a_withheld_input_is_refused_with_where_to_get_it(scratch):
         )
 
 
-# -- an archive that someone else made --------------------------------------------------------
+# %% an archive that someone else made
 
 
 def zip_of(path: Path, members: dict[str, bytes]) -> Path:

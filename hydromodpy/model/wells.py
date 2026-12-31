@@ -223,7 +223,7 @@ def warn_of_wells_on_a_fixed_head(wells: Iterable[Well], held: Collection[tuple[
         )
 
 
-# -- options and rules -------------------------------------------------------------------
+# %% options and rules
 
 Index = Annotated[int, Field(ge=0)]
 Coordinate = Annotated[float, Field(allow_inf_nan=False)]

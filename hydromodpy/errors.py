@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 PREFIX = "HMPY."
 
 
+# %% building an error
 def _restore(cls: type, args: tuple[Any, ...], state: dict[str, Any]) -> Any:
     """Rebuild an error in another process, with its code and its context.
 
@@ -65,6 +66,7 @@ def nearest(name: str, known: Iterable[str]) -> str:
     return f", use one of {', '.join(known)}" if 0 < len(known) <= 20 else ""
 
 
+# %% the categories
 class HmpError(Exception):
     """Base of every error of HydroModPy, and the category of a failure with no other."""
 
@@ -234,6 +236,7 @@ class UnknownFieldError(ResultsError):
         self.available = names
 
 
+# %% codes
 def exit_code_for(exc: BaseException) -> int:
     """The exit code of the command line for any exception.
 

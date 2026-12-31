@@ -46,6 +46,7 @@ STOP_CHECK_S = 0.2
 """Seconds between two looks at the stop flag while the trials run."""
 
 
+# %% options
 class StoppingNumbers(Numbers):
     """[calibration.stopping] when a search ends, beside the rule of its method."""
 
@@ -62,6 +63,7 @@ class StoppingNumbers(Numbers):
     )
 
 
+# %% one search, told trial by trial
 @dataclass(frozen=True)
 class Result:
     """What a search found.
@@ -499,6 +501,7 @@ class Search:
         )
 
 
+# %% playing a search to its end
 def _options(name: str, method: Method, given: Mapping[str, Any]) -> Any:
     """The options of a method, refused in one line.
 

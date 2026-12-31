@@ -19,6 +19,7 @@ from hydromodpy.call import LOCKFILE_NAME, Call
 from hydromodpy.errors import DataError, StoreError
 from hydromodpy.io import atomic_write_text, sha256_file
 
+# %% constants
 LOCKFILE_SCHEMA = "hydromodpy.lock.v2"
 REMEDY = "Write it again with `hmp lock`."
 USER_FILE_SOURCE = "file"
@@ -27,6 +28,7 @@ UNDETERMINED_LICENSE = "LicenseRef-undetermined"
 """The SPDX token written when nobody declared a licence."""
 
 
+# %% the lockfile and its inputs
 def lockfile_path(project_root: Path | str) -> Path:
     """`<project root>/hydromodpy.lock`, the one address of the lockfile.
 
@@ -183,6 +185,7 @@ class LockMismatch:
     path: str | None = None
 
 
+# %% reading
 def _parse(path: Path | str):
     """Parse a lockfile and check its schema.
 
@@ -317,6 +320,7 @@ def reject_frozen(locked: LockedInputs | None, message: str) -> None:
         raise DataError(f"Frozen data mode {message}", code="E210")
 
 
+# %% pinning the inputs
 def _git_head(cwd: Path) -> str | None:
     """Return the commit of the git repository that holds a folder.
 
@@ -480,6 +484,7 @@ def data_user_files(
     return found
 
 
+# %% writing
 def lock_project(
     dest: Path | str,
     data_root: Path | None,
@@ -564,6 +569,7 @@ def lock_project(
     return Path(dest)
 
 
+# %% checking
 def verify(
     data_root: Path | None,
     lockfile: Path | str,

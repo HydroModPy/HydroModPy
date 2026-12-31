@@ -62,7 +62,7 @@ class TerminationRequested(KeyboardInterrupt):
     """SIGTERM, raised so that the stack unwinds and the run closes its record."""
 
 
-# -- Windows paths ---------------------------------------------------------------
+# %% Windows paths
 
 
 def long_path(value: str) -> str:
@@ -137,7 +137,7 @@ def check_root_length(root: Path | str, *, windows: bool | None = None) -> None:
     )
 
 
-# -- Files that another process may hold -----------------------------------------
+# %% Files that another process may hold
 
 
 def retry_when_in_use(
@@ -310,7 +310,7 @@ def _rename_posix_semantics(source: Path, target: Path) -> None:  # pragma: no c
         kernel32.CloseHandle(handle)
 
 
-# -- Processes -------------------------------------------------------------------
+# %% Processes
 
 
 def host_name() -> str:
@@ -494,7 +494,7 @@ def terminate_as_interrupt() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
-# -- Environment and folders -----------------------------------------------------
+# %% Environment and folders
 
 
 def env(name: str, default: str | None = None) -> str | None:
@@ -666,7 +666,7 @@ def binary_version(exe: Path | str, *, timeout_s: float = BINARY_VERSION_TIMEOUT
     return None
 
 
-# -- PROJ ------------------------------------------------------------------------
+# %% PROJ
 
 _PROJ_DB = "proj.db"
 _LAYOUT_REFUSAL = re.compile(

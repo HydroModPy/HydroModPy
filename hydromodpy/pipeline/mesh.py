@@ -51,6 +51,7 @@ from hydromodpy.terrain.site import SiteOptions
 from hydromodpy.terrain.streams import ORDER_FULL, river_trace
 
 
+# %% the lines and points of the model
 def raster_grid(site: Site) -> RasterGrid:
     """The DEM grid of the site, row 0 at the north.
 
@@ -295,6 +296,7 @@ def largest_part(geometry: object) -> object:
     return max(getattr(geometry, "geoms", ()), key=lambda part: part.area, default=None)
 
 
+# %% the domain
 # The polygon of the site that each `extent` of [site] meshes.
 EXTENT_POLYGONS = {"catchment": "watershed", "buffered_catchment": "watershed_buff"}
 
@@ -335,6 +337,7 @@ def domain_of(options: SiteOptions, site: Site, grid: RasterGrid) -> object:
     return largest_part(polygon)
 
 
+# %% the inputs of the planner
 # The field a `run` zone reads in the stored fields of the run, by zone field name.
 RUN_FIELDS = {"water_table_depth": "water_table_depth", "seepage": "drain_outflow"}
 
@@ -505,6 +508,7 @@ def mesh_inputs(
     return inputs, outlet
 
 
+# %% the mesh step
 def mesh_of(
     mesh: MeshOptions,
     options: SiteOptions,

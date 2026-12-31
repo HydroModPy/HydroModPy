@@ -43,7 +43,7 @@ def write_project(scratch: Path, extra: str) -> Path:
     return project
 
 
-# --- the configuration, refused by `load` before any solver runs ---------------------------
+# %% the configuration, refused by `load` before any solver runs
 
 
 @pytest.mark.parametrize(
@@ -100,7 +100,7 @@ def test_a_transport_named_without_its_flow_says_what_is_missing(name, scratch):
     assert caught.value.code == "E407"
 
 
-# --- the transport behind its flow, refused by `solve` --------------------------------------
+# %% the transport behind its flow, refused by `solve`
 
 
 def small_model(**changes) -> Model:

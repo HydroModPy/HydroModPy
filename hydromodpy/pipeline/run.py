@@ -101,6 +101,7 @@ from hydromodpy.runs.run import open as open_folder
 from hydromodpy.solvers import Sim, StepView, module_of, play, read, solve
 from hydromodpy.solvers.forcing import APPLIED_FORCING
 
+# %% constants
 TWIN_S = 1.0
 """Seconds between two looks at a run that computes the same solution."""
 
@@ -114,6 +115,7 @@ SOLUTION_RUN_KEYS = frozenset(
 STORAGE_KEYS = {"mantissa_bits"}  # the other keys of [run.storage] change the files, not the values
 
 
+# %% playing a project
 def refuse_another_mode(project: ProjectBase) -> None:
     """Refuse a project whose mode is no single run, before anything is written.
 
@@ -413,6 +415,7 @@ def shared_time(call: Call) -> Call:
     return dataclasses.replace(call, deadline=time.monotonic() + call.bounds.seconds)
 
 
+# %% one run folder
 def _play_windows(project: ProjectBase, call: Call, asked: Asked) -> Run:
     """The windows of a chain, one after the other. A completed one is not solved again.
 
@@ -675,7 +678,7 @@ def model_to_solve(prepared: Prepared, asked: Asked, window: Window | None) -> M
     return dataclasses.replace(model, initial=state)
 
 
-# -- what the solution depends on -------------------------------------------------------------
+# %% what the solution depends on
 
 
 @dataclass(frozen=True)
@@ -908,7 +911,7 @@ def _with_licences(inputs: list[dict], prepared: Prepared) -> list[dict]:
     return [row | known.get(row["sha256"], {}) for row in inputs]
 
 
-# -- the solve --------------------------------------------------------------------------------
+# %% the solve
 
 
 def _time_left(call: Call) -> Call:

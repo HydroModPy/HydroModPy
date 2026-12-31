@@ -76,6 +76,7 @@ from hydromodpy.units import Length, read_si, to_si
 
 from .method import Score
 
+# %% constants
 RELEASE = frozenset(RELEASE_TERMS)
 """The fields the release of the aquifer is summed from."""
 
@@ -94,6 +95,7 @@ Period = tuple[date | str, date | str]
 """Two days, both included."""
 
 
+# %% what every target shares
 @dataclass(frozen=True)
 class Scene:
     """What a target gets ready on, once per phase.
@@ -177,7 +179,7 @@ class TargetOptions(Options):
     )
 
 
-# -- a series ---------------------------------------------------------------------------------------
+# %% a series
 
 
 OBSERVED = {"discharge": "discharge", "groundwater_level": "head", "lake_level": "stage"}
@@ -358,6 +360,7 @@ class ReadySeries:
         return pd.concat(parts, ignore_index=True)
 
 
+# %% a series: getting ready
 def prepare_series(name: str, options: SeriesTarget, scene: Scene) -> ReadySeries:
     """Find the stations on the mesh, and put their records on the steps of the run.
 
@@ -759,6 +762,7 @@ def _boundary_cells(name: str, boundary: str, model: Model) -> np.ndarray:
     return mask
 
 
+# %% a series: the score
 def score_series(ready: ReadySeries, model: Model, outputs: Outputs) -> Misfit:
     """Compare the simulated series with the records.
 
@@ -937,7 +941,7 @@ def _log_likelihood(metric: str, pair: Pairs, accuracy: float, numbers: MetricNu
     return float(-0.5 * np.sum(((s - o) / accuracy) ** 2))
 
 
-# -- a stream network -------------------------------------------------------------------------------
+# %% a stream network
 
 
 def _refuse_check_period(options: Any) -> Any:
@@ -1246,7 +1250,7 @@ def score_network_target(ready: ReadyNetwork, model: Model, outputs: Outputs) ->
     )
 
 
-# -- a water balance --------------------------------------------------------------------------------
+# %% a water balance
 
 
 class BalanceTarget(TargetOptions):
@@ -1513,7 +1517,7 @@ def score_balance(ready: ReadyBalance, model: Model, outputs: Outputs | None) ->
     )
 
 
-# -- every target together --------------------------------------------------------------------------
+# %% every target together
 
 
 @dataclass(frozen=True)

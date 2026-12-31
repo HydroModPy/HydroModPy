@@ -22,6 +22,7 @@ from hydromodpy.errors import ResultsError, UnknownFieldError
 from hydromodpy.fields import FIELDS, solute_slug
 from hydromodpy.options import Numbers, dev, expert
 
+# %% constants
 FORMAT = 1
 """Single format version integer written in the outcome, Zarr roots, and Parquet footers."""
 
@@ -31,6 +32,7 @@ SENTINEL = 1e20
 Precision = Literal["compact", "exact"]
 
 
+# %% options
 class StorageOptions(Numbers):
     """[run.storage] how the results take their place on disk."""
 
@@ -61,6 +63,7 @@ class StorageOptions(Numbers):
 _FLOAT32_MAX = float(np.finfo(np.float32).max)
 
 
+# %% the values as stored
 def round_mantissa(values, kept_bits: int = 16) -> np.ndarray:
     """`values` as float32 rounded to nearest, ties to even, at `kept_bits` mantissa bits.
 
@@ -150,6 +153,7 @@ def stored(values, precision: Precision = "compact", kept_bits: int = 16) -> np.
     return round_mantissa(a, kept_bits)
 
 
+# %% the tables
 @dataclass(frozen=True)
 class Table:
     """One Parquet table of the run: columns `(name, arrow_type, unit)` in order, and primary key.
@@ -322,6 +326,7 @@ def arrow_schema(name: str):
     )
 
 
+# %% the stores
 class Store(Protocol):
     """What a solver writes its results through. Two implementations: folder and memory."""
 
@@ -616,6 +621,7 @@ class MemoryStore:
         self.tables[name] = frame if old is None else pd.concat([old, frame], ignore_index=True)
 
 
+# %% the registry of the tables
 TABLES = {
     "stream_reaches": Table(
         columns=(

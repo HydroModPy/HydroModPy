@@ -31,6 +31,7 @@ from hydromodpy.grid import (
 )
 from hydromodpy.mesh.inputs import BARRIERS, RIVERS
 
+# %% constants
 SIDE_IDS = ("west_side", "east_side", "south_side", "north_side")
 """Side ids, as the flow configuration names them."""
 
@@ -58,6 +59,7 @@ _STATS = ("mean", "median", "min", "max", "p10", "p25")
 # Sides, rivers and labels.
 
 
+# %% cells on a side or a label
 def face_rows(grid: Grid, family: str) -> np.ndarray:
     """Boolean mask over the rows of the face table that belong to one family.
 
@@ -259,6 +261,7 @@ def annotate_side_cells(grid: Grid, statement: str) -> Grid:
 # Raster on cells.
 
 
+# %% the top of the cells from the DEM
 @dataclass(frozen=True)
 class ZonalTop:
     """Per-cell top from a DEM, with its provenance.
@@ -555,6 +558,7 @@ def zonal_top(
 # Vector layers on cells.
 
 
+# %% cells under a polygon
 def _in_grid_crs(geometries, grid_crs: str | None, geometry_crs) -> list:
     """The non-empty geometries in the CRS of the grid, both CRS being mandatory.
 
@@ -751,6 +755,7 @@ def cell_area_fraction(
 # Lines on cells.
 
 
+# %% cells a line crosses
 @dataclass(frozen=True)
 class LineCrossingMask:
     """The cells a linework crosses, and how many line parts needed the fallback.
@@ -923,6 +928,7 @@ def line_crossing_cell_mask(
     return LineCrossingMask(mask=mask, n_fallback_parts=n_fallback, n_outside_parts=n_outside)
 
 
+# %% faces along a barrier
 def _face_graph_segments(grid: Grid, centres: np.ndarray, *, usable: np.ndarray) -> np.ndarray:
     """The centre-to-centre segments of the face graph as shapely lines.
 
@@ -1141,6 +1147,7 @@ def _family_edges_on_line(grid: Grid, line, exact_faces: bool) -> np.ndarray:
     return edges[gap <= grid.touch.barrier_side * geo.edge_length[edges]]
 
 
+# %% what a barrier leaves open
 def _uncovered(grid: Grid, line, edges: np.ndarray) -> list[tuple[float, float]]:
     """The stretches (start, end) [m along `line`] that no face of `edges` covers.
 

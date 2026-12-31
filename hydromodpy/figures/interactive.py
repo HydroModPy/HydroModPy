@@ -57,7 +57,7 @@ SURFACES = ("ground_altitude", "water_table_altitude", "layer_bottom")
 """The fields `map_3d` draws as surfaces; any other field colours the layers."""
 
 
-# -- the refusals and the shared pieces -------------------------------------------------------
+# %% the refusals and the shared pieces
 
 
 def refuse_too_large(count: int, max_cells: int = 100_000) -> None:
@@ -481,7 +481,7 @@ def _hover_of(value: float, label: str, unit: str) -> str:
     return f"{label}: {value:.4g} {unit}"
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def interactive_map(

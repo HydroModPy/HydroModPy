@@ -51,7 +51,7 @@ def solute_rows(store: MemoryStore):
     return frame[frame["quantity"] == "NO3"].reset_index(drop=True)
 
 
-# --- the contract and the kernels -------------------------------------------------------------
+# %% the contract and the kernels
 
 
 def test_the_contract_of_the_module_holds():
@@ -169,7 +169,7 @@ def test_a_flow_with_a_mover_carries_its_solute_out(scratch):
     np.testing.assert_allclose(rows[:, 0], rows[:, 1], rtol=1e-6)
 
 
-# --- the physics of small runs ----------------------------------------------------------------
+# %% the physics of small runs
 
 
 def test_the_solute_balance_closes(scratch):

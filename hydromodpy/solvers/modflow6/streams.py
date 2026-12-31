@@ -187,7 +187,7 @@ def write_streams(gwf, model: Model, name: str, options) -> dict | None:
     }
 
 
-# --- the forcings and the diversions of each period ---------------------------------------------
+# %% the forcings and the diversions of each period
 
 
 def sfr_period_rows(
@@ -293,7 +293,7 @@ def sfr_diversion_rows(net) -> tuple[list[list], dict[int, int], dict[int, list]
     return declared, count, rows
 
 
-# --- the water the channels hold at the start ---------------------------------------------------
+# %% the water the channels hold at the start
 
 
 def stores_water(model: Model) -> bool:
@@ -334,7 +334,7 @@ def put_reach_stages(sfr, net, stages: dict[str, float]) -> None:
     sfr.initialstages.set_data(rows)
 
 
-# --- the observations ---------------------------------------------------------------------------
+# %% the observations
 
 
 def _sfr_obs(net, *, has_mover: bool):

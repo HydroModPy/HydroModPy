@@ -47,6 +47,7 @@ DEVICES = frozenset(
 """Names Windows keeps for its devices, with any extension."""
 
 
+# %% names
 def folder_name(value: str) -> str:
     """Check that a name can be a folder on every system.
 
@@ -84,7 +85,7 @@ BOUNDS = {"gt": "exclusiveMinimum", "ge": "minimum", "lt": "exclusiveMaximum", "
 """The word of the JSON schema for each bound of a field."""
 
 
-# -- the level of a key -----------------------------------------------------------------------
+# %% the level of a key
 
 LEVELS = {
     "user": "A choice of the study: the place, the data, the aquifer, what is written.",
@@ -210,7 +211,7 @@ def word_of(field: FieldInfo, word: str) -> str:
     return str(said) or ("user" if word == "level" else "")
 
 
-# -- what a key asks of the others ------------------------------------------------------------
+# %% what a key asks of the others
 
 Term = str | tuple[str, Any]
 """A key that is written, or a key with its value: `"streams"`, `("engine", "voronoi")`. Several
@@ -762,6 +763,7 @@ def _quoted(term: Term) -> str:
     return f"`{_said(term)}`"
 
 
+# %% reading an annotation
 TEXTS = ("title", "description", "default")
 """The words of a JSON schema that say what a value is for, and not what it may be."""
 

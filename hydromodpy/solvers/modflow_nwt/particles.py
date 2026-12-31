@@ -100,7 +100,7 @@ LOC_DTYPE = [
 """One release row: layer, row, column and the position within the cell, 0 to 1 from the
 lower-left corner and from the bottom of the cell."""
 
-# --- the options ------------------------------------------------------------------------------
+# %% the options
 
 
 class Options(OptionsBase):
@@ -230,7 +230,7 @@ class Options(OptionsBase):
         return value
 
 
-# --- the release and stop cells -----------------------------------------------------------
+# %% the release and stop cells
 
 
 def wet_head(head_m: np.ndarray, botm: np.ndarray, sentinels: tuple[float, ...]) -> np.ndarray:
@@ -427,7 +427,7 @@ def stop_zone(ibound: np.ndarray, drain_out: np.ndarray, recharge: np.ndarray) -
     return np.where(stops, STOP_ZONE, 0).astype(np.int32)
 
 
-# --- the starting locations ----------------------------------------------------------------
+# %% the starting locations
 
 
 def starting_locations(
@@ -556,7 +556,7 @@ def select_rows(count: int, options: Options) -> np.ndarray:
     return idx
 
 
-# --- the grid, the time unit and the reference time of MODPATH -----------------------------
+# %% the grid, the time unit and the reference time of MODPATH
 
 
 def grid_origin(grid) -> tuple[float, float]:
@@ -673,7 +673,7 @@ def drain_and_recharge(cbc: Path, nlay: int, n: int) -> tuple[np.ndarray, np.nda
     return drain_out.reshape(nlay, n), recharge
 
 
-# --- the solver ----------------------------------------------------------------------------
+# %% the solver
 
 
 def refuse_a_late_stop(model: Model, options: Options, label: str) -> None:

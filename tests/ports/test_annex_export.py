@@ -97,7 +97,7 @@ def _iso(stamp: np.datetime64) -> str:
     return f"{np.datetime64(stamp, 's')}Z"
 
 
-# -- the kind `run` on the door ---------------------------------------------------------------
+# %% the kind `run` on the door
 
 
 def test_the_run_is_a_kind_of_its_own_beside_the_mesh():
@@ -128,7 +128,7 @@ def test_with_the_annex_a_missing_format_names_the_formats_that_hold_the_run(ann
         check({"variable": "run"})
 
 
-# -- the STAC Item ----------------------------------------------------------------------------
+# %% the STAC Item
 
 
 def test_stac_writes_one_item_of_the_run(run, annex):
@@ -214,7 +214,7 @@ def test_the_licence_and_the_author_of_the_study(scratch, monkeypatch, annex):
     assert {"@id": "#agent/author"} in graph["#activity/solve"]["prov:wasAssociatedWith"]
 
 
-# -- the PROV document ------------------------------------------------------------------------
+# %% the PROV document
 
 
 def test_prov_writes_the_lineage_of_the_run(run, annex):
@@ -238,7 +238,7 @@ def test_prov_writes_the_lineage_of_the_run(run, annex):
     json.loads(json.dumps(doc))  # a JSON-LD document serializes
 
 
-# -- the collection of a campaign --------------------------------------------------------------
+# %% the collection of a campaign
 
 
 def test_collection_writes_one_collection_of_several_runs(scratch, annex):
@@ -266,7 +266,7 @@ def test_collection_writes_one_collection_of_several_runs(scratch, annex):
     pystac.Item.from_file(folder / f"{first.run_id}.json")
 
 
-# -- privacy and the record --------------------------------------------------------------------
+# %% privacy and the record
 
 
 def test_no_absolute_path_of_the_machine_is_written(run, annex, scratch):

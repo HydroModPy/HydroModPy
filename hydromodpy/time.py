@@ -29,6 +29,7 @@ from hydromodpy.options import Options, user
 from hydromodpy.units import parse
 
 
+# %% the axis
 @dataclass(frozen=True, eq=False)
 class TimeAxis:
     """The stress periods of a run. ``ends`` are exclusive and strictly increasing after ``start``.
@@ -166,6 +167,7 @@ def _stamp(value: object, name: str) -> np.datetime64:
     return np.datetime64(ts.to_datetime64(), "s")
 
 
+# %% cutting a window
 def parse_step(step_value: object, step_unit: str | None = None) -> tuple[int, str]:
     """Return ``(count, unit)`` of a step, unit one of hour, day, month, year.
 
@@ -353,6 +355,7 @@ def undated() -> TimeAxis:
     )
 
 
+# %% options
 class TimeOptions(Options):
     """The keys of [run] that cut the time: the window, its step and the regime.
 
@@ -439,6 +442,7 @@ def axis_of(options: TimeOptions) -> TimeAxis:
     return TimeAxis(a.start, a.ends, a.steady, nstp, a.tsmult)
 
 
+# %% records on the periods
 def select(axis: TimeAxis, when: object) -> int:
     """Return the index of the period a date, ``"first"``, ``"last"`` or an index names.
 
@@ -768,6 +772,7 @@ def observed_on_periods(
     return out
 
 
+# %% registry
 # Spellings of a step unit. "m" is a month here, as in the [run] step.
 STEP_UNITS: dict[str, str] = {
     "h": "hour",

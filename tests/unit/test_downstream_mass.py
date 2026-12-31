@@ -164,7 +164,7 @@ def test_a_mesh_cell_larger_than_a_pixel_is_split_between_its_pixels(tmp_path: P
     assert q.values[COARSE_OUTLET] == pytest.approx(discharge.sum(), rel=1e-6)
 
 
-# -- the laws on random loads (property test) ----------------------------------------------
+# %% the laws on random loads (property test)
 
 
 @given(  # a cell is dry or seeps at least 1e-12 m3/s: the routed rasters are float32
@@ -184,7 +184,7 @@ def test_the_laws_hold_on_random_loads(discharge, conc):
         assert mean.values[OUTLET] == pytest.approx(mass.sum() / discharge.sum(), rel=1e-6)
 
 
-# -- refusals ------------------------------------------------------------------------------
+# %% refusals
 
 
 @pytest.mark.parametrize(

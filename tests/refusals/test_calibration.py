@@ -69,7 +69,7 @@ def with_records(scratch: Path, text: str, stations=("Q1",)):
     )
 
 
-# -- the options, read from a project file ---------------------------------------------------------
+# %% the options, read from a project file
 
 OPTIONS_ROWS = [
     (
@@ -146,7 +146,7 @@ def test_a_method_table_without_a_name_is_refused():
         method_of({"sweep": 5})
 
 
-# -- the parameters and the sharing, called directly ---------------------------------------------------
+# %% the parameters and the sharing, called directly
 
 ONE = {"K": Parameter(1e-7, 1e-3, scale="log")}
 TWO = {"K": Parameter(1e-7, 1e-3, scale="log"), "Sy": Parameter(0.01, 0.3)}
@@ -360,7 +360,7 @@ def test_a_search_or_a_parameter_is_refused(label, thunk, code, part):
     assert part in str(caught.value)
 
 
-# -- the targets, met by plan without a solve ------------------------------------------------------------
+# %% the targets, met by plan without a solve
 
 STEADY = TEXT.replace('step = "1 month"\nfirst_period = "steady"', 'regime = "steady"').replace(
     "values = [1.0, 0.4, 0.9, 1.6, 0.2, 0.0, 0.1, 0.0, 0.5, 1.2, 1.4, 0.7]", "value = 0.8"
@@ -559,7 +559,7 @@ def test_a_phase_beside_a_fixed_exit_is_refused_before_the_first_one(scratch):
     assert not list(scratch.glob("sessions/*"))
 
 
-# -- the pipeline and the campaign -------------------------------------------------------------------------
+# %% the pipeline and the campaign
 
 
 def test_a_project_with_a_sites_table_is_refused_by_the_single_site_calibrate(scratch):

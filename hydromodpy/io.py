@@ -52,7 +52,7 @@ PARQUET_OPTIONS: dict[str, Any] = {
 """Write options of every Parquet table, beside the effort of the compression."""
 
 
-# -- Atomic writes ---------------------------------------------------------------
+# %% Atomic writes
 
 
 def atomic_write_bytes(path: Path | str, data: bytes) -> Path:
@@ -108,7 +108,7 @@ def atomic_write_text(path: Path | str, text: str) -> Path:
     return atomic_write_bytes(path, text.encode("utf-8"))
 
 
-# -- Canonical JSON and digests --------------------------------------------------
+# %% Canonical JSON and digests
 
 
 def _plain(obj: Any) -> Any:
@@ -196,7 +196,7 @@ def sha256_file(path: Path | str) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-# -- Stored documents ------------------------------------------------------------
+# %% Stored documents
 
 
 def write_document(path: Path | str, obj: Mapping[str, Any], schema: str, version: str) -> Path:
@@ -306,7 +306,7 @@ def read_document(path: Path | str, schema: str, *, version: str | None = None) 
     return document
 
 
-# -- Parquet ---------------------------------------------------------------------
+# %% Parquet
 
 
 def write_parquet(
@@ -366,7 +366,7 @@ def write_parquet(
     return target
 
 
-# -- File lock -------------------------------------------------------------------
+# %% File lock
 
 
 @dataclass(frozen=True, slots=True)

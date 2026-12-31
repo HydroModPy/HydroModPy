@@ -246,7 +246,7 @@ def test_no_process_is_left_when_the_reader_stops_early(scratch, monkeypatch):
     assert started[0].poll() is not None
 
 
-# --- a forcing function during the run -------------------------------------------------------
+# %% a forcing function during the run
 
 
 def test_a_forcing_function_sets_the_recharge_of_each_step_and_records_it(scratch):

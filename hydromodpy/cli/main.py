@@ -45,7 +45,7 @@ REPLACED = {
 """Command of an older version -> what to do now. The file says what is played."""
 
 
-# -- from a signature to options --------------------------------------------------------------
+# %% from a signature to options
 
 
 def _described(annotation: Any) -> tuple[Any, str]:
@@ -204,7 +204,7 @@ def parser(verbs: dict[str, Callable]) -> argparse.ArgumentParser:
     return top
 
 
-# -- running a verb ---------------------------------------------------------------------------
+# %% running a verb
 
 
 def _root_of(args: argparse.Namespace) -> Path:

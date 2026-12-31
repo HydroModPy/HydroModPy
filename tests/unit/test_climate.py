@@ -35,7 +35,7 @@ def folder_of(scratch: Path, variable: str, ids, files: dict[str, str], unit="mm
     return folder
 
 
-# -- the SIM2 product table ------------------------------------------------------------------------
+# %% the SIM2 product table
 
 
 @pytest.mark.parametrize(
@@ -65,7 +65,7 @@ def test_the_source_table_holds_every_pair_of_the_nine_variables():
         assert f"{variable}_explore2" in pairs
 
 
-# -- station chronicles as climate files -------------------------------------------------------------
+# %% station chronicles as climate files
 
 
 def test_a_chronicle_in_a_source_unit_is_converted_to_mm_day(scratch):
@@ -134,7 +134,7 @@ def test_a_one_row_chronicle_fills_the_run_daily(scratch):
     assert loaded.records[0].values.tolist() == [3.0] * 4  # one value per day of the window
 
 
-# -- Explore2: a local DRIAS file, resampled, volume kept ----------------------------------------------
+# %% Explore2: a local DRIAS file, resampled, volume kept
 
 
 def explore2_file(path: Path, **kw) -> None:
@@ -276,7 +276,7 @@ def test_a_monthly_file_in_mm_holds_the_monthly_total_and_is_divided_by_its_days
     assert da.values[1].mean() == pytest.approx(1.0)  # 29 mm over 29 days
 
 
-# -- the user grids: NetCDF and GeoTIFF ---------------------------------------------------------------
+# %% the user grids: NetCDF and GeoTIFF
 
 
 def test_a_netcdf_is_masked_then_converted_to_the_internal_unit(scratch):
@@ -357,7 +357,7 @@ def test_a_geotiff_is_a_static_raster_in_the_internal_unit(scratch):
     assert raster.values[0, 0] == 2.0 and raster.values[1, 1] == 6.0
 
 
-# -- the synthetic recharge ---------------------------------------------------------------------------
+# %% the synthetic recharge
 
 
 def test_a_synthetic_constant_is_one_value_per_sample(scratch):
@@ -421,7 +421,7 @@ def test_the_options_read_a_toml_table():
     assert climate.ClosureOptions.model_validate("gauge").station == "gauge"
 
 
-# -- model/climate.py: records on periods and cells (aRch) ---------------------------------
+# %% model/climate.py: records on periods and cells (aRch)
 
 import pandas as pd
 
@@ -644,7 +644,7 @@ def test_scenario_and_closure_factor():
     assert caught.value.code == "E209"
 
 
-# -- the catchment mean of a grid ---------------------------------------------------------------
+# %% the catchment mean of a grid
 
 
 def rain_field(name: str, west: float, east: float):
@@ -711,7 +711,7 @@ def test_the_rain_of_a_sim2_answer_is_the_whole_rain(scratch, monkeypatch, compo
     assert {p.source for p in loaded.provenance} == {"precipitation_sim2"}
 
 
-# -- the units a user writes -------------------------------------------------------------------------
+# %% the units a user writes
 
 
 @pytest.mark.parametrize(("column", "unit"), [(False, "m/day"), (True, "m/day")])

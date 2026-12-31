@@ -86,6 +86,7 @@ from hydromodpy.mesh.voronoi_lines import (
 )
 
 
+# %% step 4: the face graph
 def build_face_graph(state: ConstraintState, face_lines: list[CanonicalLine]) -> None:
     """Step 4: the vertices (one per vertex key) and the oriented segments of every face line.
 
@@ -210,6 +211,7 @@ def _owner_path(coords: np.ndarray, stretch: np.ndarray, closed: bool) -> np.nda
     return forward if gap[0] <= gap[1] else backward
 
 
+# %% step 5: the mirror seeds
 def place_mirror_seeds(state: ConstraintState) -> None:
     """Step 5: the radii, the sector rules, the pairs of the segments that keep them, the tips.
 
@@ -595,6 +597,7 @@ def _place_free_end_seeds(state: ConstraintState) -> None:
     )
 
 
+# %% step 5: radii and pairs
 def initial_radii(
     n_nodes: int,
     segment_nodes: np.ndarray,
@@ -845,6 +848,7 @@ def circle_segment_crossings(
     return points[order], along[order]
 
 
+# %% step 7: the conflict rules
 LAKE_FAMILY = "lakes"
 # Families whose mirror seeds a river must not displace: a lake shore or a
 # barrier keeps its pair against a river.
@@ -1003,6 +1007,7 @@ def _clear_around_chain_seeds(state: ConstraintState) -> bool:
     return any(changed + [remove_seed(state, m, -1) for m in sorted(losers)])
 
 
+# %% step 7: around a river crossing
 def _is_river_proof(state: ConstraintState, seed: int) -> bool:
     """Whether the seed belongs to a family a river does not displace (lake shore, barrier).
 
@@ -1379,6 +1384,7 @@ def _vertex_loses_pairs(
     return rank_mine >= rank_theirs
 
 
+# %% step 8: the seeds of the boundary
 def place_boundary_seeds(state: ConstraintState, *, step: float, pixel: float) -> None:
     """Step 8: seeds along every domain ring, between corners, river ends and line ends.
 
@@ -1795,7 +1801,7 @@ def _ring_piece(line: object, start: float, span: float, total: float) -> object
     return shapely.LineString(np.vstack([head, tail[1:]]))
 
 
-# -- the plan the rest of the generator reads ----------------------------------------------
+# %% the plan the rest of the generator reads
 
 
 @dataclass(frozen=True, eq=False)
@@ -1973,6 +1979,7 @@ def place_constraints(
     return _assemble(state, specs, notes)
 
 
+# %% step 9: the constraint plan
 def _assemble(
     state: ConstraintState, specs: Sequence[LineFamily], notes: tuple[str, ...]
 ) -> ConstraintPlan:

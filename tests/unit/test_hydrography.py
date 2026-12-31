@@ -227,7 +227,7 @@ def test_sources_and_sections():
     assert spec.waterway_types == ["river", "stream"]
 
 
-# -- a raster file as the network --------------------------------------------------------------------
+# %% a raster file as the network
 
 
 def write_stream_raster(path: Path) -> None:
@@ -301,7 +301,7 @@ def test_a_raster_without_a_crs_is_refused(scratch):
     assert error.value.code == "E201"
 
 
-# -- a raster as the mask ----------------------------------------------------------------------------
+# %% a raster as the mask
 
 
 def test_a_raster_mask_with_no_valid_cell_is_refused(scratch):
@@ -326,7 +326,7 @@ def test_a_mask_of_an_unsupported_format_is_refused(scratch):
     assert error.value.code == "E201"
 
 
-# -- the permanent reaches ----------------------------------------------------------------------------
+# %% the permanent reaches
 
 
 def test_permanent_reaches_keeps_only_the_permanent_ones():
@@ -346,7 +346,7 @@ def test_permanent_reaches_keeps_only_the_permanent_ones():
     assert hy.permanent_reaches(plain) is None
 
 
-# -- the EU-Hydro Strahler fallback ----------------------------------------------------------------------
+# %% the EU-Hydro Strahler fallback
 
 
 def test_the_euhydro_layers_fall_back_on_any_layer_named_after_strahler():
@@ -368,7 +368,7 @@ def test_the_euhydro_layers_fall_back_on_any_layer_named_after_strahler():
     assert hy._euhydro_layers(grouped, "River_Net_lines") == [1, 2]
 
 
-# -- the frozen refusal of a stale pinned network -----------------------------------------------------------
+# %% the frozen refusal of a stale pinned network
 
 
 def test_a_stale_pinned_network_is_refused_in_frozen_mode(scratch):

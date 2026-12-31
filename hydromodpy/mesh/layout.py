@@ -15,6 +15,7 @@ import numpy as np
 from hydromodpy.errors import MeshError
 from hydromodpy.grid import Grid, edge_ids, geometry
 
+# %% constants
 MAX_FAMILIES = 31
 """Bits an int32 field holds without touching the sign."""
 
@@ -39,6 +40,7 @@ _NOT_CF_NAME = re.compile(r"[^A-Za-z0-9_.+@-]")
 _AXIS_NAMES = {"x": "projection_x_coordinate", "y": "projection_y_coordinate"}
 
 
+# %% family names and bits
 def cell_family_names(grid: Grid) -> tuple[str, ...]:
     """Family names of the cell bit field: chain families first, then face families.
 
@@ -203,6 +205,7 @@ def cf_flag_meanings(names: tuple[str, ...]) -> str:
     return " ".join(meanings)
 
 
+# %% the arrays of the mesh group
 def ugrid(grid: Grid, *, crs_variable: bool = False) -> dict[str, np.ndarray]:
     """The arrays of the `mesh/` group that the mesh alone gives, with the stored dtypes.
 
@@ -366,6 +369,7 @@ def _family_attrs(names: tuple[str, ...], long_name: str) -> dict[str, object]:
     }
 
 
+# %% the family tables
 def face_family_rows(grid: Grid):
     """Build the table `mesh_face_families`.
 

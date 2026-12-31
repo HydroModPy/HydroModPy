@@ -32,7 +32,7 @@ _LINE, _TRIANGLE = 1, 2
 """Gmsh element types of a two-node line and of a three-node triangle."""
 
 
-# -- read ----------------------------------------------------------------------
+# %% read
 
 
 def read_msh(path: str | Path) -> Triangulation:
@@ -247,7 +247,7 @@ def _coordinates(points: np.ndarray) -> str:
     return f"{shown} and {len(points) - POINTS_SHOWN} more"
 
 
-# -- domain outline ------------------------------------------------------------
+# %% domain outline
 
 
 def domain_polygon(vertices: np.ndarray, cells: np.ndarray):
@@ -329,7 +329,7 @@ def triangulation_domain(triangulation: Triangulation):
     return domain
 
 
-# -- write ---------------------------------------------------------------------
+# %% write
 
 
 def write_msh(path: str | Path, triangulation: Triangulation) -> Path:
@@ -374,7 +374,7 @@ def write_msh(path: str | Path, triangulation: Triangulation) -> Path:
     return target
 
 
-# -- VTU for ParaView ----------------------------------------------------------
+# %% VTU for ParaView
 
 
 def to_vtu(
@@ -437,7 +437,7 @@ def to_vtu(
     return target
 
 
-# -- exchange bundles ------------------------------------------------------------
+# %% exchange bundles
 
 _BUNDLE_SCHEMA_VERSION = "mesh_catchment_bundle_v1"
 """Version of the bundle format, as `metadata.json` declares it."""

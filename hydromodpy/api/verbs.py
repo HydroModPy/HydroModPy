@@ -47,7 +47,7 @@ Overlays = Annotated[list[str], "TOML or JSON file laid over the project, may be
 Sets = Annotated[list[str], "key.path=value laid over the project, may be repeated"]
 
 
-# -- what a path names ------------------------------------------------------------------------
+# %% what a path names
 
 
 def project_file(path: str | Path) -> Path:
@@ -146,7 +146,7 @@ def open(path: Annotated[str, "project file or run folder"]) -> ProjectBase | Ru
     return project_of(at)
 
 
-# -- play -------------------------------------------------------------------------------------
+# %% play
 
 
 def run(
@@ -582,7 +582,7 @@ def stop(run: Annotated[str, "run or calibration session"]) -> dict[str, Any]:
     return {"run": str(found.path), "asked": "stop"}
 
 
-# -- look -------------------------------------------------------------------------------------
+# %% look
 
 
 def described(run: Run) -> dict[str, Any]:
@@ -798,7 +798,7 @@ def query(
     return catalog.query(root, sql)
 
 
-# -- give -------------------------------------------------------------------------------------
+# %% give
 
 
 def export(
@@ -1209,7 +1209,7 @@ def verify(published: Annotated[str, "archive, a folder or a file"]) -> dict[str
     return {"published": published, "intact": True} | {k: card[k] for k in ("open", "whole")}
 
 
-# -- keep -------------------------------------------------------------------------------------
+# %% keep
 
 
 def trash(
@@ -1335,7 +1335,7 @@ def clean(
     return pd.concat([out, pd.DataFrame(rows, columns=out.columns)], ignore_index=True)
 
 
-# -- start ------------------------------------------------------------------------------------
+# %% start
 
 
 def init(

@@ -40,6 +40,7 @@ from .source import (
 Name = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_\-]*$")]
 
 
+# %% options shared by the raster sources
 class _RasterFile(CrsOptions):
     """A raster file of the user: its path and optional CRS override."""
 
@@ -63,6 +64,7 @@ class RasterLoaded(Loaded):
     sha256: str | None = None
 
 
+# %% reading a raster of the user
 def crs_of_a_user_file(crs: object, spec: Any, *, path: Path, variable: str) -> str:
     """The CRS a user file declares, else the `crs` written in the entry, else a refusal.
 
@@ -278,6 +280,7 @@ def read_user_raster(variable: str, spec: Any, call: Call) -> RasterLoaded:
     )
 
 
+# %% the file source of a raster variable
 def _reader(variable: str):
     """The `file` source of one raster variable, and the read behind its `url` source.
 
@@ -314,6 +317,7 @@ def _reader(variable: str):
     return source(variable, "file", kind="files")(read), read
 
 
+# %% soil_capacity
 class SoilCapacityFile(_RasterFile):
     """A raster of soil available water capacity in mm. Read by the soil reservoir only."""
 
@@ -338,6 +342,7 @@ class SoilCapacityData(DataSection):
     )
 
 
+# %% maps
 class MapEntry(CrsOptions):
     """[data.maps.<name>] a raster read by [model] by its name: a local file or a URL."""
 
@@ -443,6 +448,7 @@ class MapEntry(CrsOptions):
 soil_capacity_file, _read_soil = _reader("soil_capacity")
 map_file, _read_map = _reader("maps")
 
+# %% registry
 SOURCES = {
     "soil_capacity_file": soil_capacity_file,
     "soil_capacity_url": url_source("soil_capacity", _read_soil),

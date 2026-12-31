@@ -62,7 +62,7 @@ def dem_7x9() -> Raster:
     )
 
 
-# -- the buffer of the domain -----------------------------------------------------------------
+# %% the buffer of the domain
 
 
 @pytest.mark.parametrize(
@@ -106,7 +106,7 @@ def test_buffer_is_normalized_once(written, normalized):
     assert as_buffer(normalized) == normalized
 
 
-# -- polygons ---------------------------------------------------------------------------------
+# %% polygons
 
 
 def test_outline_of_is_the_pixel_polygon_of_the_mask():
@@ -132,7 +132,7 @@ def test_clockwise_turns_the_exterior_and_the_holes_the_other_way():
     assert all(ring.is_ccw for ring in turned.interiors)
 
 
-# -- the crop, the aggregation, the undrained cells -------------------------------------------
+# %% the crop, the aggregation, the undrained cells
 
 
 def test_crop_moves_the_edges_out_to_whole_pixels():
@@ -182,7 +182,7 @@ def test_valid_cells_keeps_finite_cells_away_from_the_no_data_value():
     assert not valid[0, 0] and not valid[3, 4] and not valid[6, 8]
 
 
-# -- the vector and raster exchange (terrain/vectors.py) ---------------------------------------
+# %% the vector and raster exchange (terrain/vectors.py)
 
 
 def test_a_rasterized_line_touches_exactly_the_cells_it_crosses():
@@ -279,7 +279,7 @@ def test_clip_lines_keeps_only_what_the_polygon_holds():
     assert cut.geometry.iloc[0].within(box(1100, 1850, 1200, 1990))
 
 
-# -- the capped breach report -----------------------------------------------------------------
+# %% the capped breach report
 
 
 def test_the_capped_breach_report_measures_the_move():
@@ -296,7 +296,7 @@ def test_the_capped_breach_report_measures_the_move():
     assert report["max_cost_m"] == 1.0
 
 
-# -- the site ---------------------------------------------------------------------------------
+# %% the site
 
 
 def valley_dem() -> Raster:

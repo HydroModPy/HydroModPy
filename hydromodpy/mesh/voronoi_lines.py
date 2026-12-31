@@ -33,6 +33,7 @@ from hydromodpy.grid import TouchNumbers, vertex_keys
 from hydromodpy.mesh.inputs import LineFamily, SizeField, sample
 from hydromodpy.mesh.numbers import LineNumbers, PairNumbers
 
+# %% the local frame and the size field
 # The local frame sits on a multiple of 1 km: at Lambert-93 coordinates (~1e6 m)
 # a double still resolves 1e-10 m, but the geometry kernel's own tolerances are
 # absolute, so the frame keeps the coordinates it sees near 1e3 m where the
@@ -176,6 +177,7 @@ class SizeSampler:
         return self.frame.to_local(world), grid.dx * grid.dy
 
 
+# %% step 1: the canonical lines
 # A face line of a higher-priority family keeps its mirror pair against a lower
 # one: a lake shore or a barrier does not yield to a geology contact.
 FACE_PRIORITY = ("lakes", "barriers", "geology", "watershed_boundary")
@@ -676,6 +678,7 @@ def _off_boundary(coords: np.ndarray, closed: bool, boundary: object, boundary_t
     return runs, removed
 
 
+# %% the state of the constraint stage
 # A seed exactly on the empty circle of a vertex is the mirror partner of the
 # segment itself, not an intruder: the test radius is shrunk by this relative
 # share so the circle boundary stays outside.
@@ -994,6 +997,7 @@ class ConstraintState:
         return next((c for c in self.crossings if c.active and c.segment == segment), None)
 
 
+# %% editing chains and seeds
 def chords_inside_domain(state: ConstraintState, start: np.ndarray, stop: np.ndarray) -> np.ndarray:
     """Whether each chord ``start[i] -> stop[i]`` lies in the domain.
 
@@ -1182,6 +1186,7 @@ def conformal_vertices(state: ConstraintState) -> np.ndarray:
     return np.flatnonzero(state.vertex_intact & ~broken & (state.degree() > 0))
 
 
+# %% step 2: the seeds of the cell lines
 def place_chain_seeds(state: ConstraintState, cell_lines: list[CanonicalLine]) -> None:
     """Step 2: one seed per node of the cell lines; thalwegs closer than `shared_river` share one.
 
@@ -1274,6 +1279,7 @@ def _share_thalwegs(state: ConstraintState, ids: np.ndarray) -> None:
         remap_chain(state, chain)
 
 
+# %% step 3: opening the river crossings
 @dataclass
 class _FaceLine:
     """A face line being edited by a river crossing.
@@ -1490,6 +1496,7 @@ def _open_crossing(
     return side_before > 0.0, (int(keys[0]), int(keys[1]))
 
 
+# %% step 6: the pairs of a crossing
 def join_crossing_pairs(state: ConstraintState, crossings: list[RiverCrossing]) -> None:
     """Step 6: put the pair of each crossing segment into its river chain, upstream side first.
 

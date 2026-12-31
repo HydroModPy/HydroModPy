@@ -36,7 +36,7 @@ def read_csv(path):
     return pd.read_csv(path)
 
 
-# -- the spatial mean, weighted by the area and the catchment fraction ------------------------
+# %% the spatial mean, weighted by the area and the catchment fraction
 
 
 def test_the_catchment_mean_of_a_head_is_area_and_fraction_weighted(run):
@@ -92,7 +92,7 @@ def test_the_points_export_reads_the_field_at_each_station(run):
     assert values["F4"] == 124.0  # face 14, layer 1: 100 + 10 + 14
 
 
-# -- the extensive field is summed over space, never averaged ----------------------------------
+# %% the extensive field is summed over space, never averaged
 
 
 def test_an_extensive_field_is_summed_over_the_catchment_even_with_statistic_mean(run):
@@ -122,7 +122,7 @@ def test_an_extensive_field_sums_over_a_zone_with_the_cell_share(run):
     assert upper["budget_recharge"].iloc[0] == pytest.approx(57.0 * TWO_MINUS_20)
 
 
-# -- the time reduction, weighted by the length of the periods ----------------------------------
+# %% the time reduction, weighted by the length of the periods
 
 
 def test_the_time_mean_is_weighted_by_the_days_of_each_month(run):
@@ -210,7 +210,7 @@ def test_min_and_max_over_time_are_the_plain_extremes(run):
     assert read_csv(paths[0])["water_table_altitude"].iloc[0] == 61.0  # 50 + 11
 
 
-# -- what the result says, and where it goes ------------------------------------------------------
+# %% what the result says, and where it goes
 
 
 def test_the_csv_carries_the_statistic_the_units_and_the_space_and_a_dot_decimal(run):
@@ -397,7 +397,7 @@ def test_a_sum_over_time_of_a_rate_in_m_per_s_gives_m():
     assert float(np.asarray(reduced.data.values)[0, 0]) == pytest.approx(1.0e-8 * 31_536_000.0)
 
 
-# -- several variables in one file ----------------------------------------------------------------
+# %% several variables in one file
 
 
 @pytest.mark.parametrize("order", [["head", "cell_area"], ["cell_area", "head"]])
@@ -427,7 +427,7 @@ def test_a_list_with_one_geopackage_holds_one_layer_per_field(run):
     assert gpd.list_layers(path)["name"].tolist() == ["head"]
 
 
-# -- layers of the catchment, terrain rasters and dated tables ------------------------------------
+# %% layers of the catchment, terrain rasters and dated tables
 
 
 @pytest.mark.parametrize(

@@ -91,7 +91,7 @@ DEFAULT_OVERLAYS: dict[str, tuple[str, ...]] = {
 }
 
 
-# -- network ----------------------------------------------------------------------------------
+# %% network
 
 
 def network(
@@ -390,7 +390,7 @@ def _draw_comparison(
     theme.colour_bar(ax, artist, label=how.title, extend=extend)
 
 
-# -- observed_network_heads -------------------------------------------------------------------
+# %% observed_network_heads
 
 
 def observed_network_heads(
@@ -593,7 +593,7 @@ def _draw_head_markers(
         )  # fmt: skip
 
 
-# -- flow_directions --------------------------------------------------------------------------
+# %% flow_directions
 
 
 def flow_directions(
@@ -742,7 +742,7 @@ def _binned_arrows(points: np.ndarray, unit: np.ndarray, bins: int) -> tuple[np.
     return np.column_stack(mean), step
 
 
-# -- shared helpers ---------------------------------------------------------------------------
+# %% shared helpers
 
 
 def _prepare_canvas(ax: Axes, back: Backdrop) -> None:

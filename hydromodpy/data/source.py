@@ -43,6 +43,7 @@ from .lock import (
 )
 from .masks import read_mask
 
+# %% what a source is asked and what it answers
 Kind = Literal["points", "fields", "features", "files"]
 Period = Literal["required", "optional", "refused"]
 
@@ -197,7 +198,7 @@ class Loaded:
         return tuple(dict.fromkeys(Path(path) for path in named))
 
 
-# -- the wrapper ------------------------------------------------------------------------------------
+# %% the wrapper
 
 
 @dataclass(frozen=True)
@@ -596,6 +597,7 @@ def _provenance(
     return tuple(out)
 
 
+# %% the files behind an answer
 def _current_row(row: cache.Row | None, locked: LockedInputs | None, key: str) -> cache.Row | None:
     """A cache row whose file still holds the bytes its sidecar pinned, else None.
 
@@ -769,6 +771,7 @@ def _one_at_a_time(
         yield
 
 
+# %% the decorator of a source
 def source(
     variable: str,
     name: str,
@@ -892,7 +895,7 @@ def source(
     return wrap
 
 
-# -- the grid branch: find in the cache, else fetch and seal ----------------------------------------
+# %% the grid branch: find in the cache, else fetch and seal
 
 
 def _fields(
@@ -1026,7 +1029,7 @@ def _fields(
     return replace(loaded, files=(*loaded.files, *files)), set(files)
 
 
-# -- the station branch: the cache where it covers the window, the source for the gaps ------------
+# %% the station branch: the cache where it covers the window, the source for the gaps
 
 
 def _write_csv(path: Path, text_of: Callable[[Any], None]) -> None:
@@ -1411,7 +1414,7 @@ def _points(
     return loaded, persisted
 
 
-# -- the url source -------------------------------------------------------------------------------------
+# %% the url source
 
 
 def _url_hosts(spec: Any) -> tuple[str, ...]:
@@ -1656,7 +1659,7 @@ def url_source(variable: str, read: Callable[[Any, Request, Call], Loaded]):
     return url
 
 
-# -- units ----------------------------------------------------------------------------------------------
+# %% units
 
 INTERNAL_UNIT: dict[str, str] = {
     "dem": "m",
@@ -1762,7 +1765,7 @@ def convert(data, from_unit: str, to_unit: str):
     return out
 
 
-# -- the options of a source entry ------------------------------------------------------------------------
+# %% the options of a source entry
 
 StationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 DATA_PREFIX = "data:"

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from hydromodpy.errors import DataError
 
+# %% constants
 TABLES = (".csv", ".parquet")
 """The suffixes of a table of series."""
 SEPARATORS = (",", ";", "\t")
@@ -29,6 +30,7 @@ MIN_UNIX_MS = 1e11
 """A larger number is milliseconds since 1970 (from March 1973 on)."""
 
 
+# %% dates
 def naive_utc(series):
     """Parse dates, convert a zone-aware stamp to UTC, drop the zone.
 
@@ -87,6 +89,7 @@ def parse_datetime_column(series):
     return out
 
 
+# %% reading a table, line by line
 def read_table(path: Path, wanted: Sequence[str], text: Sequence[str] = ()):
     """A CSV or a Parquet file as a frame, whose index is the line of each row.
 

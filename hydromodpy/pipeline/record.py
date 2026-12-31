@@ -38,6 +38,7 @@ from hydromodpy.time import ends_epoch_s
 from hydromodpy.units import SI_SPELLING
 
 
+# %% the results of a run
 def record(
     folder: RunFolder, prepared: Prepared, sim: Sim, fitted: Collection[str] = ()
 ) -> FolderStore:
@@ -222,6 +223,7 @@ def parameters(model: Model, options: ModelOptions, fitted: Collection[str] = ()
     )
 
 
+# %% layers, series and points
 def write_layers(folder: RunFolder, prepared: Prepared) -> None:
     """The catchment and the river networks, traced and observed, as GeoParquet tables.
 
@@ -433,6 +435,7 @@ def write_points(store: FolderStore, prepared: Prepared, sim: Sim) -> None:
         store.write_table("timeseries", series_rows(name, "groundwater_level", stamps, heads))
 
 
+# %% the files of the solver
 def keep_solver(
     folder: RunFolder, work: Path | None, *, keep: bool, label: str = ""
 ) -> Path | None:

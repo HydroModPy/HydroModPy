@@ -20,7 +20,7 @@ from hydromodpy.terrain import numpy_d8, stream_tree
 from hydromodpy.terrain import streams as st
 from hydromodpy.terrain.dem import Raster, Site
 
-# -- the threshold ----------------------------------------------------------------
+# %% the threshold
 
 
 @pytest.mark.parametrize(
@@ -70,7 +70,7 @@ def test_table_name():
     assert err.value.code == "E101"
 
 
-# -- the canonical network: names, CRS, clip, trace ------------------------------
+# %% the canonical network: names, CRS, clip, trace
 
 
 def _frame(lines, crs="EPSG:2154"):
@@ -160,7 +160,7 @@ def test_a_network_without_a_delineated_site_is_refused(tmp_path):
     assert err.value.code == "E1002"
 
 
-# -- the chain on a synthetic V-shaped DEM --------------------------------
+# %% the chain on a synthetic V-shaped DEM
 
 
 def _valley_dem(n=15, cell=10.0):

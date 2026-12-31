@@ -33,6 +33,7 @@ from hydromodpy.solvers.modflow6.packages import (
 from hydromodpy.solvers.modflow6.results import MEANS_FOLDER
 from hydromodpy.solvers.modflow6.streams import stores_water
 
+# %% constants
 MUTABLE = frozenset({"K", "K33", "K22", "angles", "Sy", "Ss", "boundaries", "recharge"})
 """Model fields `rerun` can rewrite in place. NPF and STO carry the properties, DRN the
 `boundaries` (only when they differ by nothing but the conductance of the drains), RCHA the
@@ -62,6 +63,7 @@ runners truncate their outputs in place, so a hard link would let the new run wr
 the files of the old one."""
 
 
+# %% running again
 def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
     """A copy of a solved simulation where only the rerunnable fields of the Model moved.
 
@@ -154,6 +156,7 @@ def rerun(sim: Sim, model: Model, call: Call) -> Sim | None:
     return new
 
 
+# %% what has changed
 def changed_packages(after: Model, moved: set[str], options: Options) -> dict[str, dict]:
     """The flopy packages the moved fields reach, with their new data, by package name.
 
@@ -286,6 +289,7 @@ def same_boundary(a, b) -> bool:
     return True
 
 
+# %% files
 def link_run_files(source: Path, folder: Path, skip: frozenset[str]) -> None:
     """Hard-link the input files of a solved run into `folder`, never an output.
 

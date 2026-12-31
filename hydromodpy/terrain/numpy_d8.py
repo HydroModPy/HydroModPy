@@ -20,6 +20,7 @@ from hydromodpy.errors import TerrainError
 from hydromodpy.terrain.dem import DEM_NODATA, Raster
 from hydromodpy.terrain.engine import D8_WBT, NODATA, Engine
 
+# %% constants
 CODES = tuple(sorted(D8_WBT))
 """The D8 codes in ascending order, the order of the steepest descent search."""
 
@@ -30,6 +31,7 @@ BREACH_REACH = 100
 """Longest channel of `breach`, in cells. A depression with no lower ground so near stays."""
 
 
+# %% conditioning the DEM
 def _shift(values: np.ndarray, drow: int, dcol: int, fill: float) -> np.ndarray:
     """Each cell seen from its (drow, dcol) neighbour, `fill` outside the grid.
 
@@ -154,6 +156,7 @@ def condition(
     return Raster(done, dem.transform, dem.crs, dem.nodata)
 
 
+# %% pointer and accumulation
 def _steepest(dem: np.ndarray, dx: float, dy: float) -> np.ndarray:
     """Compute the D8 code of each valid cell (O'Callaghan and Mark 1984).
 
@@ -355,6 +358,7 @@ def streams(accumulation: Raster, threshold: float, work: Path) -> Raster:
     return Raster(marks.astype(np.int16), accumulation.transform, accumulation.crs, float(NODATA))
 
 
+# %% catchment
 def _snap_window(
     ranked: Raster, outlet: tuple[float, float], distance: float, stream: bool
 ) -> tuple[int, int]:
@@ -467,6 +471,7 @@ def delineate(
     return (float(x), float(y)), mask
 
 
+# %% routing on the pointer
 def mass_flux(
     dem: Raster, loading: Raster, efficiency: Raster, absorption: Raster, work: Path
 ) -> Raster:
@@ -543,6 +548,7 @@ def trace_downstream(pointer: Raster, seeds: Raster, work: Path) -> Raster:
     return Raster(values.astype(np.int32), pointer.transform, pointer.crs, float(NODATA))
 
 
+# %% registry
 ENGINE = Engine(
     condition=condition,
     d8_pointer=d8_pointer,

@@ -38,6 +38,7 @@ from .maps import draw_cells
 from .quantities import MM_PER_DAY, colour_map, norm_of, shown, written_unit
 from .timeseries import DAY_S, SCORES, catchment_recharge, time_bounds_of
 
+# %% constants
 Show = Annotated[Literal["relief", "geology", "streams"], "what the map shows"]
 Data = Annotated[dict[str, Loaded], "the loaded sources, `prepared.step.loaded`"]
 Variable = Annotated[
@@ -48,7 +49,7 @@ Variable = Annotated[
 Shown = Annotated[SiteFigures, "what the figures of a site show, [figures.site]"]
 
 
-# -- the maps ---------------------------------------------------------------------------------
+# %% the maps
 
 
 def site_map(
@@ -268,6 +269,7 @@ def _common_on(ax: Axes, site: Site, data: Data) -> None:
     theme.scale_bar(ax)
 
 
+# %% the layers of a map
 def _raster_on(
     ax: Axes, values: np.ndarray, transform: tuple, cmap: Any, *, interpolation: str = "bilinear"
 ) -> Any:
@@ -669,7 +671,7 @@ def _streams_of(site: Site, data: Data) -> Any:
     return lines
 
 
-# -- the records ------------------------------------------------------------------------------
+# %% the records
 
 
 def records(
@@ -1015,7 +1017,7 @@ def _axis_label(variable: str, unit: str) -> str:
     return f"{name} ({written_unit(unit)})" if unit else name
 
 
-# -- the climate ------------------------------------------------------------------------------
+# %% the climate
 
 
 def climate_summary(
@@ -1197,7 +1199,7 @@ def _unit_of(loaded: Loaded | None) -> str:
     return ""
 
 
-# -- the inventory ----------------------------------------------------------------------------
+# %% the inventory
 
 
 def stations(site: Site, data: Data) -> pd.DataFrame:
@@ -1405,7 +1407,7 @@ def _pixels_in(transform: tuple, shape: tuple[int, int], outline: Any) -> np.nda
     return shapely.contains_xy(outline, x, y)
 
 
-# -- the card of a run --------------------------------------------------------------------------
+# %% the card of a run
 
 
 def id_card(
@@ -1612,7 +1614,7 @@ def _budget_error_text(run: Run) -> str:
     return f"{water.max():.2g} %" if len(water) else "-"
 
 
-# -- the small drawings -------------------------------------------------------------------------
+# %% the small drawings
 
 
 def _n_lines(rows: list[tuple[str, str]]) -> int:
@@ -1821,6 +1823,7 @@ def figures_of_a_site(
     return asked
 
 
+# %% registry
 SHOWS = ("relief", "geology", "streams")
 """What `site_map` may show."""
 

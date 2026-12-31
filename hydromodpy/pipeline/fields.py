@@ -31,6 +31,7 @@ from hydromodpy.terrain.dem import Site
 from hydromodpy.terrain.routing import resolve_diagonal_neighbors
 from hydromodpy.time import lengths
 
+# %% constants
 RASTER_NODATA = -9999.0
 """No-data value of a terrain raster that declares none."""
 
@@ -51,6 +52,7 @@ _METRE_AXES = {
 }
 
 
+# %% CRS and faces
 def crs_attributes(crs: str | None) -> dict[str, object]:
     """Full CF grid-mapping attributes of a CRS, with `crs_wkt` and `epsg_code` when known.
 
@@ -191,6 +193,7 @@ def anticlockwise_faces(vertices: np.ndarray, cells: np.ndarray) -> np.ndarray:
     return out
 
 
+# %% writing each group of fields
 def _raster_fill(dtype: np.dtype, nodata: float) -> float | int | None:
     """The Zarr fill value of a raster, None when its type cannot hold the nodata.
 
@@ -523,6 +526,7 @@ def _write_terrain(store: FolderStore, site: Site) -> None:
         )
 
 
+# %% every static field
 def write_fields(store: FolderStore, site: Site, grid: Grid | None, model: Model | None) -> None:
     """Write static fields of the run: `crs`, flat UGRID mesh, column, descent, terrain rasters.
 

@@ -37,6 +37,7 @@ from . import theme
 from .quantities import colour_map, shown, written_unit
 from .timeseries import middle_of, steps
 
+# %% constants
 Phase = Annotated[str | None, "name of a phase of the session, the last one when unset"]
 Site = Annotated[
     str | None,
@@ -53,7 +54,7 @@ GoodShare = Annotated[
 ]
 
 
-# -- the session read as tables ----------------------------------------------------------------
+# %% the session read as tables
 
 
 def phases_of(session: Session) -> list[dict]:
@@ -350,7 +351,7 @@ def _with(
     return out
 
 
-# -- units of the parameters -------------------------------------------------------------------
+# %% units of the parameters
 
 
 def _option_of(session: Session, name: str) -> str:
@@ -465,7 +466,7 @@ def _is_conductivity(session: Session, name: str) -> bool:
     return option in CONDUCTIVITY_IDS and _unit_of(session, name) == "m/s"
 
 
-# -- the project of the session ----------------------------------------------------------------
+# %% the project of the session
 
 
 def _config_of(session: Session) -> dict:
@@ -599,7 +600,7 @@ def _gap_unit(session: Session, row: dict) -> str:
     return ""
 
 
-# -- the tables --------------------------------------------------------------------------------
+# %% the tables
 
 
 def calibration_progress_table(session: Session, site: str | None = None) -> pd.DataFrame:
@@ -957,7 +958,7 @@ def fitted_series_table(
     return out
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def _star(ax, x, y) -> None:
@@ -1466,6 +1467,7 @@ def signed(fig: Figure, session: Session) -> Figure:
     return fig
 
 
+# %% registry
 FIGURES = {
     "calibration_progress": calibration_progress,
     "calibration_landscape": calibration_landscape,

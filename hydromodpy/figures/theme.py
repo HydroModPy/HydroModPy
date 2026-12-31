@@ -68,7 +68,7 @@ def colours(count: int, style: Style = Style()) -> list[str]:
     return [cycle[i % len(cycle)] for i in range(count)]
 
 
-# -- a figure and its axes --------------------------------------------------------------------
+# %% a figure and its axes
 
 
 def new_figure(
@@ -239,7 +239,7 @@ def note(ax: Axes, text: str, x: float = 0.02, y: float = 0.98) -> None:
     )
 
 
-# -- a map ------------------------------------------------------------------------------------
+# %% a map
 
 
 def map_frame(ax: Axes) -> None:
@@ -356,7 +356,7 @@ def fit_the_map(fig: Figure) -> None:
             return
 
 
-# -- the end of a figure ----------------------------------------------------------------------
+# %% the end of a figure
 
 
 def signed(fig: Figure, run: Run) -> Figure:

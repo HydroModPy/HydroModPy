@@ -35,6 +35,7 @@ from hydromodpy.terrain.routing import (
 )
 from hydromodpy.terrain.streams import d8_receivers
 
+# %% refusals
 BasinRule = Literal["near_point", "within_polygon", "largest_basin"]
 
 
@@ -73,6 +74,7 @@ def _cannot_drain(message: str) -> TerrainError:
 # The flood.
 
 
+# %% filling the depressions
 def priority_flood(
     values: np.ndarray,
     adjacency: list[set[int]],
@@ -362,6 +364,7 @@ def _resolve_pins(
 # The descent.
 
 
+# %% the descent of a grid
 @dataclass(frozen=True, slots=True)
 class DescentBasin:
     """The cells that drain through the outlet.
@@ -795,6 +798,7 @@ def build_descent(
     )
 
 
+# %% the basin of the outlet
 def descent_basin(
     descent: Descent,
     *,
@@ -925,6 +929,7 @@ def dam_foot_cells(descent: Descent, spillway_seed_by_lake: dict[str, int]) -> n
 # The channel tree A on the mesh.
 
 
+# %% the channel network on the cells
 @dataclass(frozen=True, slots=True)
 class ChannelTree:
     """The channel network A on a window of its raster grid.

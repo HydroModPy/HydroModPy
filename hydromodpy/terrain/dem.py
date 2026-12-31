@@ -18,6 +18,7 @@ from pydantic import Field, PositiveInt, model_validator
 from hydromodpy.options import Options, user
 from hydromodpy.units import Length
 
+# %% constants
 DEM_NODATA = -9999.0
 """No-data value of a DEM raster that declares none, in m."""
 
@@ -39,6 +40,7 @@ Side = Annotated[Length, Field(gt=0)]
 """A side of the domain, m."""
 
 
+# %% options
 class SyntheticDomain(Options):
     """[site.synthetic] a rectangle whose elevation is an analytical shape.
 
@@ -140,6 +142,7 @@ class SyntheticDomain(Options):
         return self
 
 
+# %% rasters and sites
 @dataclass(frozen=True)
 class Raster:
     """One band of a raster in memory.
@@ -302,6 +305,7 @@ def window_of(raster: Raster, site: Site) -> np.ndarray:
     return raster.values[row : row + rows, col : col + cols]
 
 
+# %% a synthetic site
 def topography(domain: SyntheticDomain) -> np.ndarray:
     """Compute the elevation of each cell of a synthetic site.
 
@@ -377,6 +381,7 @@ def synthetic_site(domain: SyntheticDomain, crs: str | None = None) -> Site:
     )
 
 
+# %% reading
 def read_dem(path: Path) -> tuple[np.ndarray, tuple, str, float]:
     """Read a single-band DEM raster.
 

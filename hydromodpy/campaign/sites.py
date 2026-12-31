@@ -74,7 +74,7 @@ SITES_SCHEMA = "hydromodpy.sites.v1"
 """The schema id written in the metadata of a sites table."""
 
 
-# -- reading and checking a table -------------------------------------------------------------
+# %% reading and checking a table
 
 
 def _as_geo(frame, crs: str | None, project_crs: str | None):
@@ -384,7 +384,7 @@ def write(sites, path: Path | str, *, study=None) -> Path:
     return path
 
 
-# -- the gauges of Hub'Eau --------------------------------------------------------------------
+# %% the gauges of Hub'Eau
 
 
 def from_hubeau(
@@ -525,7 +525,7 @@ def make_table(project, call: Call) -> None:
         note(f"{len(sites)} gauges written in {options.table}, {len(left_out)} left out")
 
 
-# -- what one row sets in a project -----------------------------------------------------------
+# %% what one row sets in a project
 
 
 def _empty(cell: Any) -> bool:
@@ -773,7 +773,7 @@ def with_calibrated(sites, results):
     return out
 
 
-# -- the design of the parameters --------------------------------------------------------------
+# %% the design of the parameters
 
 
 def _si_bound(value: Any) -> float:

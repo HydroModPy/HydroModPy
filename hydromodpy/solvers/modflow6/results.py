@@ -100,7 +100,7 @@ LEAVES_THE_REACH = {"downstream_flow", "ext_outflow", "to_mvr", "gw_exchange"}
 """Observations that MODFLOW 6 signs the other way round from the series we keep."""
 
 
-# --- the steps and the mean of each period --------------------------------------------------
+# %% the steps and the mean of each period
 
 
 @dataclass(frozen=True)
@@ -361,7 +361,7 @@ def connection_pairs(ia: np.ndarray, ja: np.ndarray) -> tuple[np.ndarray, np.nda
     return np.column_stack([ja[slots], row[slots]]), slots
 
 
-# --- the store ------------------------------------------------------------------------------
+# %% the store
 
 
 def write(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
@@ -650,7 +650,7 @@ def warn_of_dry_wells(sim: Sim) -> None:
         )
 
 
-# --- the listing ----------------------------------------------------------------------------
+# %% the listing
 
 
 def listing_balance(listing: Path, step_ends: np.ndarray, saved_ends: np.ndarray):
@@ -757,7 +757,7 @@ def on_saved_times(
     return values[stops - 1], np.array(means)
 
 
-# --- the observations of the lakes and the rivers --------------------------------------------
+# %% the observations of the lakes and the rivers
 
 
 def read_obs(path: Path) -> tuple[list[str], np.ndarray]:
@@ -882,7 +882,7 @@ def _exchange(zone: str, term: str, flow: np.ndarray):
     )
 
 
-# --- the lakes (LAK) -------------------------------------------------------------------------
+# %% the lakes (LAK)
 
 
 def lake_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
@@ -968,7 +968,7 @@ def final_lake_stages(sim: Sim) -> dict[str, float]:
     }
 
 
-# --- the rivers (SFR) ------------------------------------------------------------------------
+# %% the rivers (SFR)
 
 
 def reach_series(sim: Sim) -> dict[tuple[str, str], np.ndarray]:
@@ -1051,7 +1051,7 @@ def final_reach_stages(sim: Sim) -> dict[str, float]:
     }
 
 
-# --- the values a script asks for -----------------------------------------------------------
+# %% the values a script asks for
 
 
 def observe(sim: Sim, requests: Iterable[Request]) -> dict[str, np.ndarray]:

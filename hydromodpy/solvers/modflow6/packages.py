@@ -89,7 +89,7 @@ vertex by up to 5 mm in Lambert-93 (northings near 6.8e6 m); 16 digits are exact
 STRUCTURE_LOCK = threading.Lock()
 """flopy fills a shared description of the packages at its first use, without a lock."""
 
-# --- time and linear system (TDIS, ATS, IMS) --------------------------------------------------
+# %% time and linear system (TDIS, ATS, IMS)
 
 
 def write_time(sim, model: Model, options: Options) -> None:
@@ -291,7 +291,7 @@ def ims_options(options: Options) -> dict:
     return {name: value for name, value in chosen.items() if value is not None}
 
 
-# --- the mesh, and its raised top (DISV) ------------------------------------------------------
+# %% the mesh, and its raised top (DISV)
 
 
 def disv_arguments(model: Model, equal_thickness: float) -> dict:
@@ -460,7 +460,7 @@ def raised_ratio(model: Model, equal_thickness: float) -> np.ndarray:
     return ratio
 
 
-# --- conductivity and storage (NPF, STO) ------------------------------------------------------
+# %% conductivity and storage (NPF, STO)
 
 
 def write_conductivity(gwf, model: Model, options: Options, xt3d: bool) -> None:
@@ -795,7 +795,7 @@ def write_storage(gwf, model: Model, options: Options) -> None:
     )
 
 
-# --- recharge and evaporation (RCHA, EVTA) ----------------------------------------------------
+# %% recharge and evaporation (RCHA, EVTA)
 
 
 def write_recharge(gwf, model: Model, options: Options) -> None:
@@ -911,7 +911,7 @@ def recharged_layer(idomain: np.ndarray) -> np.ndarray | None:
     return np.maximum(columns.top_active_layer(idomain), 0)
 
 
-# --- fixed heads, general heads and drains (CHD, GHB, DRN) ------------------------------------
+# %% fixed heads, general heads and drains (CHD, GHB, DRN)
 
 
 def write_fixed_heads(gwf, model: Model, rows: list[FixedHead]) -> None:
@@ -1046,7 +1046,7 @@ BOUNDARY_PACKAGES = {
 }
 """Class of a boundary of the Model -> the function `(gwf, model, rows)` that writes its package."""
 
-# --- wells and walls (WEL, HFB) ---------------------------------------------------------------
+# %% wells and walls (WEL, HFB)
 
 
 def write_wells(gwf, model: Model, options: Options, top: np.ndarray) -> None:
@@ -1147,7 +1147,7 @@ def write_barriers(gwf, model: Model) -> None:
         flopy.mf6.ModflowGwfhfb(gwf, pname="HFB", maxhfb=len(rows), stress_period_data={0: rows})
 
 
-# --- the water moved from one package to another (MVR) -----------------------------------------
+# %% the water moved from one package to another (MVR)
 
 
 TRANSFER_PACKAGE = {"lake": "LAK", "reach": "SFR", "drain": "DRN"}
@@ -1193,7 +1193,7 @@ def write_transfers(gwf, model: Model) -> None:
     )
 
 
-# --- the whole simulation ---------------------------------------------------------------------
+# %% the whole simulation
 
 
 def assemble(

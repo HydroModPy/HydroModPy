@@ -73,7 +73,7 @@ class Backdrop:
     paths: list[np.ndarray] = field(default_factory=list)  # (k, 2) points of each particle
 
 
-# -- where it comes from ----------------------------------------------------------------------
+# %% where it comes from
 
 
 def backdrop_of(where: Run | Model | Grid | Backdrop, **known: Any) -> Backdrop:
@@ -207,7 +207,7 @@ def _stations(run: Run) -> Any:
     return rows.dropna(subset=["x", "y"]).drop_duplicates("name")
 
 
-# -- what is drawn ----------------------------------------------------------------------------
+# %% what is drawn
 
 
 def shade_of(

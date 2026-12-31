@@ -19,6 +19,7 @@ from hydromodpy.runs.network_options import Area
 from hydromodpy.scoring import METRICS
 
 
+# %% cases and design
 def as_bytes(value: Any) -> Any:
     """A memory in bytes, from a number or a text with its unit.
 
@@ -92,6 +93,7 @@ class DesignOptions(Options):
     )
 
 
+# %% windows, jobs and gauges
 class WindowOptions(Options):
     """[[sites.windows]] days on which every run of the campaign is scored again.
 
@@ -227,6 +229,7 @@ class HubeauOptions(Options):
         return self
 
 
+# %% the [sites] section
 class SitesOptions(Options):
     """[sites] many catchments played with one model: the table, the cases, the design, the machine."""
 

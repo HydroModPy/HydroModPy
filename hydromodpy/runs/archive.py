@@ -73,7 +73,7 @@ SHAREABLE = re.compile(
 """The licences, by their SPDX name, that let anyone give a file on."""
 
 
-# -- read -------------------------------------------------------------------------------------
+# %% read
 
 
 def read_archive(path: Path | str) -> dict:
@@ -291,7 +291,7 @@ def archives_in(base: Path) -> list[Path]:
     return sorted(p.parent for at in (f"*/{CARD}", f"*/*/{CARD}") for p in Path(base).glob(at))
 
 
-# -- check ------------------------------------------------------------------------------------
+# %% check
 
 
 def verify(path: Path | str) -> list[str]:
@@ -612,7 +612,7 @@ def strings_of(value: object) -> Iterator[str]:
             yield from strings_of(part)
 
 
-# -- what a run is, in one row ----------------------------------------------------------------
+# %% what a run is, in one row
 
 
 def row_of(run: Run) -> dict:
@@ -746,7 +746,7 @@ def _period_of(run: Run) -> dict:
     return {"start": str(days[0, 0]), "end": str(days[-1, 1]), "steps": len(bounds)}
 
 
-# -- the type of a file -----------------------------------------------------------------------
+# %% the type of a file
 
 
 def media_type(name: str) -> str:

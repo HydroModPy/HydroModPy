@@ -104,7 +104,7 @@ def two_periods() -> TimeAxis:
     return axis("2003-01-01", "2003-03-01", 30, "day")
 
 
-# -- the series of a head and of a conductance ------------------------------------------------------
+# %% the series of a head and of a conductance
 
 
 def test_a_head_is_read_with_its_unit():
@@ -121,7 +121,7 @@ def test_a_drain_without_a_conductance_reads_zero_everywhere():
     assert drain_conductance(written, two_periods(), Path(".")).tolist() == [1e-3, 1e-3]
 
 
-# -- the support cells, layers, sea mask -----------------------------------------------------------
+# %% the support cells, layers, sea mask
 
 
 def test_side_cells_on_any_mesh():
@@ -150,7 +150,7 @@ def test_ocean_mask_uses_the_max_of_the_series_and_skips_the_mask():
     assert got.tolist() == [False, True, True, True, True, False]
 
 
-# -- the merge of the fixed heads: one row per cell, held by the most physical claimant --------------
+# %% the merge of the fixed heads: one row per cell, held by the most physical claimant
 
 
 def _fixed(name, where, cells, heads, layer=0):
@@ -260,7 +260,7 @@ def test_the_merged_head_is_the_most_physical_claimant_whatever_the_order(order,
         assert merged.head[:, i].tolist() == [head_of[winner], head_of[winner] + 1.0]
 
 
-# -- the drain rows: C = K A / b ------------------------------------------------------------------
+# %% the drain rows: C = K A / b
 
 
 def _drain(series, dem=None, ocean=None, drop=None, sink=None, **table):
@@ -362,7 +362,7 @@ def test_the_ways_of_writing_a_drain(written, conductance, band):
         assert drain.conductance.value in (conductance, "1e-3")
 
 
-# -- the heads-above-bottom refusal -----------------------------------------------------------------
+# %% the heads-above-bottom refusal
 
 
 def test_heads_below_the_bottom_are_refused():
@@ -379,7 +379,7 @@ def test_heads_above_the_bottom_pass():
     check_heads_above_bottom(grid, column(), heads)
 
 
-# -- build_boundaries on the small grid -------------------------------------------------------------
+# %% build_boundaries on the small grid
 
 
 def test_build_boundaries_sides_named_cells_and_drain():
@@ -457,7 +457,7 @@ def test_a_side_written_once_is_held_for_the_whole_run(name, written, static):
     assert head.static is static
 
 
-# -- the traits --------------------------------------------------------------------------------------
+# %% the traits
 
 
 def test_boundary_traits_read_the_model_tables():

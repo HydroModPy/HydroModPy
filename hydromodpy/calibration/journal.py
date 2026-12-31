@@ -37,12 +37,14 @@ from hydromodpy.runs.folder import now
 from .method import Score, Trial
 from .parameters import rounded
 
+# %% constants
 SCHEMA, VERSION = "hydromodpy.session", "1"
 
 Mark = tuple[tuple[str, float], ...]
 """The values of a trial, at the digits that tell two of them apart."""
 
 
+# %% reading a session
 def mark_of(values: Mapping[str, float]) -> Mark:
     """What recognizes a trial by its values.
 
@@ -297,6 +299,7 @@ def sessions_named(root: Path, name: str) -> list[Path]:
     return [path for _, path in sorted(found)]
 
 
+# %% writing a session
 class Journal:
     """A session folder, open for writing by this process."""
 
@@ -488,6 +491,7 @@ class Journal:
         write_document(self.path / "session.json", _plain(self.document), SCHEMA, VERSION)
 
 
+# %% the lines of the journal
 def _plain(value: Any) -> Any:
     """A value as strict JSON writes it: an infinite or an undefined number is null.
 
@@ -622,6 +626,7 @@ def case_line(
     }
 
 
+# %% opening or resuming
 def open_journal(root: Path, name: str, asked: str, *, force: bool = False) -> Journal | Session:
     """The session to write in, or the completed one that already answers what is asked.
 

@@ -173,7 +173,7 @@ def outputs_of_store(store: MemoryStore, name: str = "the trial") -> Outputs:
     return Outputs(name, starts, ends, field, store.tables.__getitem__)
 
 
-# -- the simulated series -------------------------------------------------------------------------
+# %% the simulated series
 
 
 @dataclass(frozen=True)
@@ -469,7 +469,7 @@ def gauge_place(
     return Place(name, upstream=upstream, area_share=share)
 
 
-# -- the pairs ------------------------------------------------------------------------------------
+# %% the pairs
 
 
 @dataclass(frozen=True)
@@ -754,7 +754,7 @@ def score_pairs(
     )
 
 
-# -- the records a run keeps ----------------------------------------------------------------------
+# %% the records a run keeps
 
 
 def record_of(run: Run, variable: str, station: str | None) -> pd.Series:

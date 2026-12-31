@@ -29,7 +29,7 @@ CN_III_NUMERATOR = 23.0
 CN_III_SLOPE = 0.13
 
 
-# -- storage laws (all terms in mm; close soil + inflow = etr + soil_end + excess) ----------
+# %% storage laws (all terms in mm; close soil + inflow = etr + soil_end + excess)
 
 
 def fao56(
@@ -200,7 +200,7 @@ def edijatno_michel(
     return soil + inflow - soil_end - excess, soil_end, excess
 
 
-# -- SCS curve number runoff ------------------------------------------------------------------
+# %% SCS curve number runoff
 
 
 def _retention_of_cn(cn: float | np.ndarray) -> np.ndarray:
@@ -272,7 +272,7 @@ def curve_number_runoff(
     return np.where(excess > 0.0, excess * excess / (excess + retention), 0.0)
 
 
-# -- routing: linear reservoir and pure lag --------------------------------------------------
+# %% routing: linear reservoir and pure lag
 
 
 def route_linear_reservoir(

@@ -33,6 +33,7 @@ from hydromodpy.options import (
 from hydromodpy.runs.changes import Changes, changes
 from hydromodpy.units import as_days, as_length, as_rate
 
+# %% constants
 FORMS = {bool: "true or false", int: "integer", float: "number", str: "text", Path: "path"}
 """What a type is called in front of a user."""
 
@@ -48,6 +49,7 @@ UNITS_OF_TEXTS = {
 SIGNS = {"gt": ">", "ge": ">=", "lt": "<", "le": "<="}
 
 
+# %% units, bounds and forms of a key
 def _pieces(annotation: Any) -> Iterator[Any]:
     """The metadata found at any depth of a type: its bounds and the functions that read it.
 
@@ -246,6 +248,7 @@ def example_of(field: FieldInfo) -> Any:
     return None if isinstance(value, Options) or value in ({}, []) else value
 
 
+# %% explaining a key
 def facts_of(name: str, field: FieldInfo) -> dict[str, Any]:
     """What a key is, read from its field alone. The documentation prints the same facts.
 
@@ -426,6 +429,7 @@ def _entry(annotation: Any) -> Any:
     return annotation if entry is None else entry
 
 
+# %% a key that several classes hold
 def _shared(keys: tuple[str, ...], tables: Any) -> dict[type[Options], FieldInfo]:
     """The classes of a union that have the key, with their field.
 
@@ -531,6 +535,7 @@ def _default(field: FieldInfo) -> Any:
     return None if field.is_required() else field.get_default(call_default_factory=True)
 
 
+# %% every key, and the upgrade of a project file
 def every_key(cls: type[Options] | None = None, above: str = "", seen: tuple = ()) -> list[str]:
     """Every dotted key of a project file, the name of a table the user names written `<name>`.
 

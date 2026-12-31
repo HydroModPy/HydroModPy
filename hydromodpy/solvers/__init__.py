@@ -75,6 +75,7 @@ from hydromodpy.model.properties import require_positive_storage
 from hydromodpy.registry import with_plugins
 from hydromodpy.store import TABLES
 
+# %% constants
 NAMES = ("KIND", "REQUIRES", "SUPPORTS", "MESHES", "COLUMN", "MUTABLE", "WRITES", "Options")
 FUNCTIONS = ("build", "run", "read")
 OPTIONAL = ("rerun", "observe", "locate", "top_active_layer", "flow_options", "foresee")
@@ -87,6 +88,7 @@ LABEL_FIELDS = frozenset({"params", "etp", "runoff", "catchment_runoff", "thickn
 and `column`; no solver reads them, a rebuild that moves them moves those fields too."""
 
 
+# %% what a solver returns and is asked
 @dataclass
 class Sim:
     """What every solver returns, one shape for all.
@@ -202,6 +204,7 @@ def time_limit(options: BaseModel, call: Call) -> float | None:
     return min(given) if given else None
 
 
+# %% running a binary
 LAST_LINES = 8
 """Lines of the output of a program that failed in its error: they hold its own error report."""
 
@@ -364,6 +367,7 @@ def bring(files: Iterable[Path], folder: Path) -> None:
             shutil.copy2(file, folder / file.name)
 
 
+# %% finding a solver
 def known_solvers(kind: str = "flow"):
     """The solvers of one kind and the plugins of `hydromodpy.solver` of this kind, frozen.
 
@@ -448,6 +452,7 @@ def _module_of_sim(sim: Sim) -> ModuleType:
     return module_of(sim.solver, {**known_solvers(), **known_solvers("transport")})
 
 
+# %% checks before a solve
 def check(module: ModuleType) -> list[str]:
     """What a module lacks of the solver contract, one sentence per gap. Empty is good.
 
@@ -641,6 +646,7 @@ def _check_upstream(s: ModuleType, transport: str, upstream: tuple) -> None:
     refuse_the_flow(transport, s.REQUIRES, name_of(flow), flow.WRITES)
 
 
+# %% solving and reading
 def play(sim: Sim, on_step=None, forcing=None) -> Sim:
     """Run a built simulation. `forcing` is a function that sets forcings at each step.
 
@@ -804,6 +810,7 @@ from .modflow_nwt import flow as nwt_flow  # noqa: E402
 from .modflow_nwt import particles as nwt_particles  # noqa: E402
 from .modflow_nwt import solute as nwt_solute  # noqa: E402
 
+# %% registry
 SOLVERS = {
     "modflow6": modflow6_flow,
     "modflow_nwt": nwt_flow,

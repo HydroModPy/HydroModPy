@@ -36,6 +36,7 @@ from hydromodpy.store import (
     stored,
 )
 
+# %% constants
 TIME_ATTRS = {
     "units": "seconds since 1970-01-01T00:00:00Z",
     "calendar": "proleptic_gregorian",
@@ -72,6 +73,7 @@ QUANTIZATION_ATTRS = {
 }
 
 
+# %% the attributes of a study
 class Study(Options):
     """[study] ACDD-1.3 discovery metadata attached to the run store."""
 
@@ -191,6 +193,7 @@ def _clean_attrs(attrs: dict[str, object]) -> dict[str, object]:
     return out
 
 
+# %% the store
 def chunks(shape: tuple[int, ...], itemsize: int, chunk_bytes: int) -> tuple[int, ...]:
     """Chunks of about `chunk_bytes`: whole time steps when one fits, else a slice of cells.
 

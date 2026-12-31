@@ -21,6 +21,7 @@ from ..method import Answer, BudgetSpent, Method, Proposals, Trial
 from ..parameters import Space
 
 
+# %% options
 class DaMhGpOptions(Options):
     """A delayed-acceptance Metropolis-Hastings chain screened by a GP."""
 
@@ -132,6 +133,7 @@ class DaMhGpOptions(Options):
         return value
 
 
+# %% the pieces of a chain
 def _step_vector(space: Space, options: DaMhGpOptions) -> np.ndarray:
     """The walk width on each parameter, on the scale of the search.
 
@@ -263,6 +265,7 @@ def _effective_size(x: np.ndarray) -> float:
     return n / tau
 
 
+# %% da_mh_gp
 def da_mh_gp(
     space: Space, options: DaMhGpOptions, rng: np.random.Generator, budget: int
 ) -> Proposals:

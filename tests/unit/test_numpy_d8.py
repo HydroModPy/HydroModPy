@@ -149,7 +149,7 @@ def test_the_basin_of_an_outlet_contains_it_and_drains_to_it(tmp_path: Path):
         assert at == target
 
 
-# -- the laws on a random DEM (property test) ----------------------------------------------
+# %% the laws on a random DEM (property test)
 
 
 @st.composite
@@ -202,7 +202,7 @@ def test_the_laws_hold_on_a_random_dem(method, z):
         np.testing.assert_array_equal(counts.values, upstream_count(pointer))
 
 
-# -- refusals ------------------------------------------------------------------------------
+# %% refusals
 
 
 @pytest.mark.parametrize(

@@ -26,6 +26,7 @@ from hydromodpy.model.lakes import LakeBedOptions, LakeOptions
 from hydromodpy.terrain.dem import Raster
 
 
+# %% the bathymetry on the cells
 @dataclass(frozen=True)
 class LakeBed:
     """The bed carved into the columns of one lake.
@@ -224,6 +225,7 @@ def cell_bed_from_surface(
     return out
 
 
+# %% the bed and the abacus
 def _checked_abacus(
     abacus_stage: Sequence[float], abacus_sarea: Sequence[float]
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -438,6 +440,7 @@ def reconcile_bed_to_abacus(
     return bed_out, diagnostics
 
 
+# %% the bed of a lake
 def reconstruct_lake_bed(
     grid: Grid,
     raster: Raster,
@@ -515,6 +518,7 @@ def _bed_ceiling(terrain_ceiling: float, stage_max: float | None) -> float:
     return max(terrain_ceiling, float(stage_max))
 
 
+# %% regrading a column
 def _regrade_segment(
     *,
     orig_top: float,
@@ -693,6 +697,7 @@ def regrade_column_active_top(
     return bed_clamped, new_botm
 
 
+# %% carving
 def _lake_bed_layers(idomain_col: np.ndarray, occupied_layers: int) -> np.ndarray:
     """The layers a carve re-grades: the cap, plus the non-pass-through below.
 

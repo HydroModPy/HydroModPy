@@ -31,6 +31,7 @@ from hydromodpy.mesh.cells import side_center_offset_m
 from hydromodpy.mesh.families import LAKE_FAMILY_NAME
 from hydromodpy.mesh.numbers import QualityNumbers
 
+# %% constants
 DECLARATION_KEYS = frozenset({"graded", "exact_faces", "deterministic"})
 """Engine statements every QA carries."""
 
@@ -62,6 +63,7 @@ unclipped cell.
 """
 
 
+# %% the measures of a mesh
 @dataclass(frozen=True)
 class MeshQA:
     """Geometric quality and engine statements of one planar cell mesh.
@@ -184,6 +186,7 @@ def _stats(values: np.ndarray, keys: Sequence[str]) -> dict[str, float]:
     return out
 
 
+# %% edges and angles
 def _n_duplicate_corners(padded: np.ndarray) -> int:
     """Count the corners that repeat a vertex already in the same cell.
 
@@ -531,6 +534,7 @@ def _cell_shape_qa(
     }
 
 
+# %% warnings and notes
 def quality_warnings(qa: MeshQA, numbers: QualityNumbers = QualityNumbers()) -> tuple[str, ...]:
     """Return one sentence per quality threshold the mesh crosses.
 
@@ -602,6 +606,7 @@ def note_warnings(notes: Sequence[str]) -> tuple[str, ...]:
     return tuple(note for note in notes if not note.startswith(_ENGINE_STATEMENTS))
 
 
+# %% quality per cell
 def cell_quality(
     grid: Grid,
     *,
@@ -652,6 +657,7 @@ def cell_quality(
     }
 
 
+# %% quality of the families
 def _is_member(sorted_keys: np.ndarray, probe: np.ndarray) -> np.ndarray:
     """Element-wise, whether `probe` is in the non-empty sorted array `sorted_keys`.
 
@@ -783,6 +789,7 @@ def _face_family_qa(rows: np.ndarray, table: FaceTable, vertices: np.ndarray) ->
     return {"faces": float(rows.size), "length_m": float(length.sum())}
 
 
+# %% the quality of a grid
 def quality(
     grid: Grid,
     domain: object | None = None,
@@ -882,6 +889,7 @@ def quality(
     )
 
 
+# %% checks: coverage of the domain
 def _world_xy(point: np.ndarray, origin: tuple[float, float]) -> tuple[float, float]:
     """Shift a local point (x, y) [m] by `origin` into the project CRS.
 
@@ -1057,6 +1065,7 @@ def check_domain_coverage(
         )
 
 
+# %% checks: stream chains
 def check_stream_chains(
     grid: Grid,
     *,
@@ -1179,6 +1188,7 @@ def check_stream_chains(
                 )
 
 
+# %% checks: imposed faces
 def _line_point(geom: object) -> tuple[float, float]:
     """One representative point (x, y) [m] on a line or multi-line geometry.
 

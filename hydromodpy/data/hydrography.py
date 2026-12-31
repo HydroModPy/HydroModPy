@@ -37,6 +37,7 @@ from .source import (
     url_source,
 )
 
+# %% constants
 VARIABLE: Final = "hydrography"
 
 LICENCE = {
@@ -73,6 +74,7 @@ _VECTORS: Final = ("*.shp", "*.gpkg", "*.geojson")
 _RASTERS: Final = ("*.tif", "*.tiff")
 
 
+# %% options
 class _Network(Options):
     """What every hydrography source reads: the column burned into the stream raster."""
 
@@ -166,6 +168,7 @@ class HydrographyData(DataSection):
     )
 
 
+# %% the area asked
 def shape_of(request: Request) -> tuple[Any, str]:
     """The polygon a request is cut to and asked over, and its CRS (the mask, else the box).
 
@@ -229,6 +232,7 @@ def box_in(request: Request, crs: str) -> tuple[float, float, float, float]:
     return tuple(float(v) for v in gpd.GeoSeries([shape], crs=shape_crs).to_crs(crs).total_bounds)
 
 
+# %% reading, burning and merging networks
 def _scaffold(path: Path) -> bool:
     """Whether a file is an EXAMPLE scaffold, which is never read.
 
@@ -426,6 +430,7 @@ def _loaded(
     )
 
 
+# %% source: file
 def _read(spec: Any, request: Request, call: Call) -> Loaded:
     """The network of a file: a vector read as lines, a raster cut to the mask as it is.
 
@@ -496,6 +501,7 @@ def _read_network_raster(path: Path, request: Request) -> Loaded:
 hydrography_file = source(VARIABLE, "file", kind="files")(_read)
 
 
+# %% shared by the web services
 def answer(
     variable: str,
     name: str,
@@ -741,6 +747,7 @@ def wfs_pages(
         )
 
 
+# %% source: BD Topage
 def _topage_page(body: bytes) -> list[dict]:
     """One GeoJSON page as plain rows, in Lambert-93 as asked.
 
@@ -933,6 +940,7 @@ def hydrography_bdtopage(spec: HydrographyBdtopage, request: Request, call: Call
     return _loaded([frame], request, spec, (path,), tuple(notes))
 
 
+# %% source: EU-Hydro
 def _arcgis(call: Call, url: str, params: dict) -> dict:
     """One ArcGIS REST answer as a dict, refused when the service reports an error.
 
@@ -1108,6 +1116,7 @@ def hydrography_euhydro(spec: HydrographyEuhydro, request: Request, call: Call) 
     return _loaded([frame], request, spec, (path,))
 
 
+# %% source: OpenStreetMap
 def _osm_features(call: Call, box, types: list[str]):
     """The OSM waterways of `types` touching `box` (WGS84) as lines with their intermittence.
 
@@ -1196,6 +1205,7 @@ def hydrography_osm(spec: HydrographyOsm, request: Request, call: Call) -> Loade
     return _loaded([frame], request, spec, (path,))
 
 
+# %% registry
 SOURCES = {
     "hydrography_file": hydrography_file,
     "hydrography_url": url_source(VARIABLE, _read),

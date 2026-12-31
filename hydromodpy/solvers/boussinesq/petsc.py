@@ -40,6 +40,7 @@ from hydromodpy.solvers.boussinesq.balance import (
 )
 from hydromodpy.units import Length
 
+# %% constants
 NO_UPPER_BOUND_M = 1.0e30
 """Upper bound (m) of a water table that only the drain law holds."""
 
@@ -47,6 +48,7 @@ FB_MIN_RADIUS = 1.0e-12
 """Keeps the derivative of sqrt(a^2 + b^2) finite at a = b = 0."""
 
 
+# %% options
 class PetscSolve(Numbers):
     """The scales and the margins of the PETSc engine."""
 
@@ -98,6 +100,7 @@ class PetscSolve(Numbers):
     )
 
 
+# %% regularized_partition
 def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """regularized_partition: SNES Newton with a backtracking line search on F(h) = 0.
 
@@ -155,6 +158,7 @@ def solve_partition_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> Solve
     return SolveResult(head, asm, code > 0 and norm <= rt.tol, iterations, norm, text)
 
 
+# %% complementarity
 def solve_complementarity_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """complementarity: SNES Newton on 3n unknowns (h, q_ex / q_scale, q_dry / q_scale).
 
@@ -403,6 +407,7 @@ def _complementarity_guess(
     return np.concatenate([head, q_ex / rate_scale, q_dry / rate_scale])
 
 
+# %% vi_obstacle
 def solve_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """vi_obstacle: one bounded solve, or equal sub-steps of a transient step.
 
@@ -664,6 +669,7 @@ def _bounded_result(
     return SolveResult(head, asm, solved and norm <= rt.tol, iterations, norm, text)
 
 
+# %% ts_vi_obstacle
 def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> SolveResult:
     """ts_vi_obstacle: PETSc TS over one transient step, bounded SNESVI at each TS step.
 
@@ -850,6 +856,7 @@ def solve_ts_vi_obstacle_step(mesh: Mesh, step: Step, head0: np.ndarray, rt) -> 
     return SolveResult(head, asm, code > 0 and norm <= rt.tol, sum(iterations), norm, text)
 
 
+# %% PETSc objects
 def _petsc():
     """The PETSc namespace of petsc4py; `build` refuses the backend when it is missing.
 
@@ -1088,6 +1095,7 @@ def _snes(
             obj.destroy()
 
 
+# %% registry
 PETSC_SURFACES = {
     "regularized_partition": solve_partition_step,
     "complementarity": solve_complementarity_step,

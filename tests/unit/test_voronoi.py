@@ -79,7 +79,7 @@ def scene_plan(name: str) -> tuple[MeshOptions, MeshPlan]:
     return MeshOptions(engine="voronoi", cell_size=SIZE), plan
 
 
-# -- the laws -----------------------------------------------------------------------
+# %% the laws
 
 
 def cell_rings(grid) -> list[np.ndarray]:
@@ -188,7 +188,7 @@ def test_a_scene_mesh_holds_the_laws_of_a_valid_mesh(name):
     assert_cell_lines_are_chains_of_neighbours(grid, plan)
 
 
-# -- the seeds-to-grid path the validation helpers use ------------------------------
+# %% the seeds-to-grid path the validation helpers use
 
 
 def test_a_grid_built_from_raw_seeds_holds_the_laws():
@@ -214,7 +214,7 @@ def test_a_grid_built_from_raw_seeds_holds_the_laws():
     assert_faces_are_perpendicular_to_the_seed_segment(grid)
 
 
-# -- determinism ----------------------------------------------------------------------
+# %% determinism
 
 
 def test_the_same_plan_gives_the_same_mesh_and_another_seed_another_one():
@@ -226,7 +226,7 @@ def test_the_same_plan_gives_the_same_mesh_and_another_seed_another_one():
     assert not np.array_equal(first.centres, other.centres)
 
 
-# -- refusals -----------------------------------------------------------------------
+# %% refusals
 
 
 @pytest.mark.parametrize(
@@ -262,7 +262,7 @@ def test_a_cell_with_fewer_than_three_corners_is_refused():
     assert caught.value.code == "E301"
 
 
-# -- imports --------------------------------------------------------------------------
+# %% imports
 
 
 def test_importing_the_engine_loads_no_heavy_library():

@@ -25,6 +25,7 @@ SAME_VALUE_DIGITS = 12
 """Two values that agree on these digits are one value: the text of a TOML loses the last ones."""
 
 
+# %% one parameter
 @dataclass(frozen=True)
 class Parameter:
     """One unknown: its bounds in SI, how the search walks between them, and where it starts.
@@ -113,6 +114,7 @@ class Parameter:
         return min(max(value, self.low), self.high)
 
 
+# %% the space of a search
 @dataclass(frozen=True)
 class Space:
     """The parameters of one search, in their order. A point is an array with one number for each.

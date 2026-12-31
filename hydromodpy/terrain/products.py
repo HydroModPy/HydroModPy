@@ -22,6 +22,7 @@ from hydromodpy.errors import StoreError
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import NODATA
 
+# %% constants
 TERRAIN_SCHEMA = "hydromodpy.terrain_product.v2"
 FILES = {
     "conditioned": "dem_{method}.tif",
@@ -30,6 +31,7 @@ FILES = {
 }
 
 
+# %% the folder of a product
 def store_dir(root: Path) -> Path:
     """Return the folder of the product store of a project.
 
@@ -142,6 +144,7 @@ def put(root: Path, key: str, kind: str, write: Callable[[Path], None]) -> Path:
     return final
 
 
+# %% rasters
 def write_raster(path: Path, raster: Raster, nodata: float | None = None) -> None:
     """A lossless GeoTIFF (tiled, deflate) of one band, NaN written as `nodata`.
 
@@ -211,6 +214,7 @@ def read_raster(path: Path, nan_nodata: bool = False) -> Raster:
     return Raster(values, transform, crs, nodata)
 
 
+# %% the products of the terrain engine
 def put_terrain(
     root: Path,
     key: str,

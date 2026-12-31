@@ -56,6 +56,7 @@ from hydromodpy.solvers import (
 from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s, lengths
 
+# %% constants
 KIND = "flow"
 REQUIRES = ()
 BOUNDARY_TYPES = (FixedHead, Drain)
@@ -95,7 +96,7 @@ NOT_A_FLUX_RECORDS = frozenset(
 )
 """Budget records that are intercell flows or diagnostics, not a volumetric stress flux."""
 
-# --- the options ------------------------------------------------------------------------------
+# %% the options
 
 
 SPECIFIED = ("complexity", "specified")
@@ -375,6 +376,7 @@ class Options(OptionsBase):
     )
 
 
+# %% the packages
 def safe_name(name: str) -> str:
     """The MODFLOW-NWT name of a model: whitespace collapsed to underscores.
 
@@ -640,6 +642,7 @@ def _well_spd(model: Model, ncol: int) -> dict[int, list[list[float]]] | None:
     }
 
 
+# %% the solver, the output and the flopy model
 def output_control_words(nstp) -> dict[tuple[int, int], list[str]]:
     """The OC words of every saved (kper, kstp): a period cut into steps saves them all.
 
@@ -877,6 +880,7 @@ def _flopy_model(model: Model, options: Options, folder: Path, sim_name: str, li
     return mf, ibound
 
 
+# %% building, writing and running
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
     """Build the MODFLOW-NWT model of a Model in memory, without writing its files.
 
@@ -1064,6 +1068,7 @@ def run(sim: Sim, on_step=None) -> Sim:
     return sim
 
 
+# %% budgets
 def _period_ends(stamps: list) -> list[int]:
     """Positions of the last saved step of each period: a stamp closes its period.
 
@@ -1242,6 +1247,7 @@ def listing_balance(lst: Path, stamps: list):
     return pd.DataFrame(rows)
 
 
+# %% reading the results
 def _dis_readback(sim: Sim, nlay: int, n: int):
     """top, botm and ibound as the written DIS and BAS6 files read back (they carry E15.6 values).
 
@@ -1400,6 +1406,7 @@ def _flat_cell(grid, cell: tuple[int, int, int]) -> int:
     return col
 
 
+# %% observing a cell
 def observe(sim: Sim, requests) -> dict[str, np.ndarray]:
     """Answer a batch of `solvers.Request` after a run.
 
@@ -1543,6 +1550,7 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int | None:
     return max(int(layers[cell]), 0)
 
 
+# %% registry
 AVERAGINGS = {"harmonic": 0, "logarithmic": 1, "arithmetic_logarithmic": 2}
 """`cell_averaging` -> LAYAVG of the UPW package."""
 

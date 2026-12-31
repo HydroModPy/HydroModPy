@@ -26,6 +26,7 @@ from ..method import Answer, Method, Proposals, Trial, best_of
 from ..parameters import Space
 
 
+# %% grid
 class GridOptions(Options):
     """A grid. Without `points`, as many along each parameter as the budget allows."""
 
@@ -120,6 +121,7 @@ def grid(space: Space, options: GridOptions, rng: np.random.Generator, budget: i
     yield np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, space.size)
 
 
+# %% random_search
 def random_search(
     space: Space, options: Options, rng: np.random.Generator, budget: int
 ) -> Proposals:
@@ -144,6 +146,7 @@ def random_search(
     yield space.draw(budget, rng)
 
 
+# %% lhs
 class LhsOptions(Options):
     """A Latin hypercube of `max_trials` points."""
 
@@ -214,6 +217,7 @@ def lhs(space: Space, options: LhsOptions, rng: np.random.Generator, budget: int
     yield space.from_unit(_hypercube(budget, space.size, options.spread, rng))
 
 
+# %% lhs_zoom
 class ZoomOptions(Options):
     """A Latin hypercube, then one per level in the zone the level before left."""
 
@@ -326,6 +330,7 @@ def low_cost_zone(
     return min(before, x[first] - stratum), max(after, x[last] + stratum)
 
 
+# %% registry
 METHODS = {
     "grid": Method(
         grid,

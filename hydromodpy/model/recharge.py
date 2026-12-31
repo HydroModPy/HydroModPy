@@ -106,7 +106,7 @@ class Evaporation:
     depth: float
 
 
-# -- period rates and sign split ----------------------------------------------------------
+# %% period rates and sign split
 
 
 def steady_rows(rows, steady, durations, steady_rate, sign: float | None = None) -> np.ndarray:
@@ -330,7 +330,7 @@ def etp_rates(
     return _spread(steady_rows(own, time.steady, lengths(time), options.steady_rate), n)
 
 
-# -- groundwater evaporation --------------------------------------------------------------
+# %% groundwater evaporation
 
 
 def evaporation_surface(column: Column, keep: np.ndarray) -> np.ndarray:
@@ -448,7 +448,7 @@ def etp_evaporation(
     return Evaporation(rate, column.top - offset, depth)
 
 
-# -- native chronicle slicing ---------------------------------------------------------------
+# %% native chronicle slicing
 
 
 def native_rates(record, time: TimeAxis) -> Native | None:
@@ -526,7 +526,7 @@ def native_pieces(
     return np.array(rate), np.array(dur), np.array(per, dtype=np.int64)
 
 
-# -- internals ------------------------------------------------------------------------------
+# %% internals
 
 
 def _records(record) -> tuple:
@@ -563,7 +563,7 @@ def _spread(rows: np.ndarray, n: int) -> np.ndarray:
     return np.repeat(rows[:, None], n, axis=1) if rows.ndim == 1 else rows
 
 
-# -- registries -----------------------------------------------------------------------------
+# %% registries
 
 TRAITS = {
     "recharge": ("model.recharge", lambda section: section is not None),

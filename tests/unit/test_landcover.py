@@ -347,7 +347,7 @@ def test_a_built_map_names_its_request_and_its_sidecar_is_written_once(ocsge, tm
     assert sidecar.stat().st_mtime_ns == written
 
 
-# -- the WorldCover tiles ---------------------------------------------------------------------------------
+# %% the WorldCover tiles
 
 
 def test_a_worldcover_tile_that_fails_is_refused_not_skipped(monkeypatch, tmp_path):

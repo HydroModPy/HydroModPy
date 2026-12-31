@@ -132,7 +132,7 @@ ANGLES = ("angle1", "angle2", "angle3")
 """The three rotations of the K tensor, applied in this order."""
 
 
-# --- the Model ------------------------------------------------------------------------------
+# %% the Model
 
 
 @dataclass(frozen=True)
@@ -239,7 +239,7 @@ class Model:
     params: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
-# --- how it is assembled --------------------------------------------------------------------
+# %% how it is assembled
 
 
 @dataclass(frozen=True)
@@ -497,7 +497,7 @@ def _mask(grid: Grid, cells: Iterable[int]) -> np.ndarray:
     return mask
 
 
-# --- 1. the hydraulic properties ------------------------------------------------------------
+# %% 1. the hydraulic properties
 
 
 def hydraulic_properties(given: Given, column: Column) -> tuple[dict, dict[str, np.ndarray]]:
@@ -552,7 +552,7 @@ def hydraulic_properties(given: Given, column: Column) -> tuple[dict, dict[str, 
     return declared, values
 
 
-# --- 2. the lakes on the mesh ---------------------------------------------------------------
+# %% 2. the lakes on the mesh
 
 
 @dataclass(frozen=True)
@@ -665,7 +665,7 @@ def dig_the_lakes(given: Given, column: Column) -> tuple[Column, LakesOnMesh]:
     )
 
 
-# --- 3. the fixed heads and the drains ------------------------------------------------------
+# %% 3. the fixed heads and the drains
 
 
 def with_sea_level(bc: dict, oceanic: Loaded | None, time: TimeAxis, policy: str) -> dict:
@@ -789,7 +789,7 @@ def held_cells(boundaries: Iterable[object]) -> set[tuple[int, int]]:
     }
 
 
-# --- 4. the paths of the water on the ground ------------------------------------------------
+# %% 4. the paths of the water on the ground
 
 
 def _same_ground(before: Model, grid: Grid, column: Column, held: set) -> bool:
@@ -824,7 +824,7 @@ def _same_ground(before: Model, grid: Grid, column: Column, held: set) -> bool:
     )
 
 
-# --- 5. the streams -------------------------------------------------------------------------
+# %% 5. the streams
 
 
 def streams_on_the_mesh(
@@ -929,7 +929,7 @@ def traces_on_the_dem(given: Given, lakes: LakesOnMesh) -> dict:
     )
 
 
-# --- 6. the climate on the aquifer ----------------------------------------------------------
+# %% 6. the climate on the aquifer
 
 
 @dataclass(frozen=True)
@@ -1164,7 +1164,7 @@ def _soil_on_cells(
     return on_cells(balance.recharge), on_cells(balance.residual_etp), gridded(balance.runoff)
 
 
-# --- 7. the runoff of the land and the water of the lakes -----------------------------------
+# %% 7. the runoff of the land and the water of the lakes
 
 
 def land_area_of(site: Site, lake_area: float) -> float:
@@ -1341,7 +1341,7 @@ def lake_climate_of(
     )
 
 
-# --- 8. the lakes and the walls -------------------------------------------------------------
+# %% 8. the lakes and the walls
 
 
 def lakes_and_walls(
@@ -1411,7 +1411,7 @@ def lakes_and_walls(
     return lakes, barriers
 
 
-# --- 9. the water one feature hands to another ----------------------------------------------
+# %% 9. the water one feature hands to another
 
 
 def drains_to_streams_and_lakes(
@@ -1554,7 +1554,7 @@ def streams_to_lakes(
     return transfers
 
 
-# --- to freeze and to compare Models --------------------------------------------------------
+# %% to freeze and to compare Models
 
 
 def frozen(obj):

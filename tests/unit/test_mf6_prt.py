@@ -263,7 +263,7 @@ def test_the_results_do_not_depend_on_which_track_file_is_written(scratch):
         assert np.allclose(a, b, rtol=0, atol=1.0e-9, equal_nan=True)
 
 
-# --- the release zones, read on the Model alone ----------------------------------------------
+# %% the release zones, read on the Model alone
 
 
 def zoned_model():

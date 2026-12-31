@@ -20,6 +20,7 @@ from ..method import FAILED_COST, Answer, BudgetSpent, Method, Proposals, Trial,
 from ..parameters import Space
 
 
+# %% optuna
 class OptunaOptions(Options):
     """An Optuna study in `minimize`, one trial asked at a time."""
 
@@ -123,6 +124,7 @@ def optuna(
         return None
 
 
+# %% gp_mapping
 class GpMappingOptions(Options):
     """A Gaussian process of the cost, refined where it still promises an improvement."""
 
@@ -417,6 +419,7 @@ def gp_mapping(
         return Answer(best_of(seen), settled=False)
 
 
+# %% registry
 METHODS = {
     "optuna": Method(optuna, OptunaOptions, streams=True),
     "gp_mapping": Method(gp_mapping, GpMappingOptions),

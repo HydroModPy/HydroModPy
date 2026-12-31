@@ -146,7 +146,7 @@ class Triangulated:
     notes: tuple[str, ...]
 
 
-# -- the engine ---------------------------------------------------------------------------------
+# %% the engine
 
 
 def triangle(options: MeshOptions, plan: MeshPlan) -> Grid:
@@ -270,7 +270,7 @@ def _generated_note() -> str:
     )
 
 
-# -- gmsh ---------------------------------------------------------------------------------------
+# %% gmsh
 
 
 def edge_per_cell(options: MeshOptions) -> float:
@@ -717,7 +717,7 @@ def _generate(options: MeshOptions, plan: MeshPlan):
     return vertices, triangles, lines, line_edges
 
 
-# -- families of a generated triangulation ------------------------------------------------------
+# %% families of a generated triangulation
 
 
 def _zone_indices(family: LineFamily, names: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
@@ -784,7 +784,7 @@ def _families_from_line_edges(
     )
 
 
-# -- families of a read triangulation -----------------------------------------------------------
+# %% families of a read triangulation
 
 
 def _read_families(
@@ -1173,7 +1173,7 @@ def _labelled_geology(
     )
 
 
-# -- chains and zones ---------------------------------------------------------------------------
+# %% chains and zones
 
 
 def _chains_of(family: FamilyEdges, lookup: EdgeLookup) -> tuple[Chain, ...]:

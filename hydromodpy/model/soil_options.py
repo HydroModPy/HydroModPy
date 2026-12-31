@@ -19,6 +19,7 @@ from hydromodpy.units import Length, parse, read_si, to_si
 _SOIL = "[model.soil]"
 
 
+# %% depths, days and fractions
 def _unit_value(value: Any, kind: str, target_unit: str, example: str) -> float:
     """Convert a unit-tagged text (or bare 0) into `target_unit`; refuse bare non-zero numbers.
 
@@ -127,6 +128,7 @@ SoilDays = Annotated[float, BeforeValidator(as_soil_days, json_schema_input_type
 Fraction = Annotated[float, BeforeValidator(as_fraction, json_schema_input_type=float | str)]
 
 
+# %% options
 class SoilCapacity(Options):
     """Available water capacity: a depth with unit (`"100 mm"`), or a map of `[data.maps]`."""
 
@@ -536,6 +538,7 @@ class SoilOptions(Options):
         return self.capacity.mean if self.capacity.map is not None else self.capacity.value
 
 
+# %% rules
 def has_soil(soil: SoilOptions | None) -> bool:
     """Trait `soil`: true when the run declares `[model.soil]`.
 

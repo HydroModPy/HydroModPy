@@ -31,6 +31,7 @@ from hydromodpy.errors import ConfigError, DataError
 from hydromodpy.events import count
 from hydromodpy.options import Numbers, dev, expert
 
+# %% constants
 RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 CHUNK = 64 * 1024
@@ -42,6 +43,7 @@ SIGNATURE_KEYS = frozenset({"x-amz-signature", "signature", "token", "sig"})
 """Query keys of a signed URL. A user URL that carries one is refused."""
 
 
+# %% what an answer holds
 @dataclass(frozen=True)
 class Fetched:
     """A downloaded file: where it is, its digest and what the server said about it.
@@ -98,6 +100,7 @@ class Resolved:
     content_length: int | None = None
 
 
+# %% the guards on a URL
 def _refuse_host(call: Call, host: str, why: str) -> None:
     """Refuse a host the bounds of the call do not allow.
 
@@ -225,6 +228,7 @@ def guard_url(
     guard_host(call, parts.hostname or "", what=f"fetch guard for {url}", resolve_dns=resolve_dns)
 
 
+# %% options
 class ServiceAddresses(Numbers):
     """[data.network.addresses] where each web service of the data sources answers.
 
@@ -463,6 +467,7 @@ class NetworkNumbers(Numbers):
     )
 
 
+# %% one request and its retries
 def network_of(call: Call) -> NetworkNumbers:
     """[data.network] of the run, its defaults for a call a script made.
 
@@ -667,6 +672,7 @@ def _send(
     raise DataError(f"HTTP {method} {url} did not settle", code="E205")
 
 
+# %% reading an answer
 def get(
     call: Call,
     url: str,
@@ -851,6 +857,7 @@ def pages(
     return records
 
 
+# %% downloading a file
 def _disposition_name(header: str | None) -> str | None:
     """Read the file name of a `Content-Disposition` header.
 

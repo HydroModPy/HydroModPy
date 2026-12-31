@@ -69,7 +69,7 @@ BLOCK_BYTES = 256 * 1024**2
 """Memory for the concentration read at once, 256 MB."""
 
 
-# --- the porosity ----------------------------------------------------------------------------
+# %% the porosity
 
 
 def require_porosity(porosity: float | None, model: Model, transport: str) -> None:
@@ -126,7 +126,7 @@ def porosity_of(porosity: float | None, model: Model, transport: str) -> np.ndar
     return np.where(active, model.Sy, 1.0)  # an inactive cell holds no water, any value goes
 
 
-# --- the solute ------------------------------------------------------------------------------
+# %% the solute
 
 
 class SoluteOptions(Options):
@@ -357,7 +357,7 @@ def write_concentration(
     )
 
 
-# --- the particles ---------------------------------------------------------------------------
+# %% the particles
 
 
 @dataclass(frozen=True)

@@ -66,7 +66,7 @@ def hmp(folder: Path, *words: str) -> None:
     play(folder, f"import sys; from hydromodpy.cli.main import main; sys.exit(main({list(words)}))")
 
 
-# -- the folders a page can ask for: each writes one, and gives the lines played before the page ----
+# %% the folders a page can ask for: each writes one, and gives the lines played before the page
 
 
 def empty(folder: Path, page: str) -> str:
@@ -140,7 +140,7 @@ FOLDERS = {
 }
 
 
-# -- what the pages say ----------------------------------------------------------------------------
+# %% what the pages say
 
 
 @cache

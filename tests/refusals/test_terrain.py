@@ -133,7 +133,7 @@ def test_a_refused_site_table(table, fragment):
     assert fragment in str(raised.value)
 
 
-# -- build_site, before any engine runs -------------------------------------------------------
+# %% build_site, before any engine runs
 
 
 def _dem(**changes) -> Raster:

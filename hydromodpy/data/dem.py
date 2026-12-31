@@ -51,6 +51,7 @@ from .source import (
     url_source,
 )
 
+# %% constants
 IGN_LICENSE = "etalab-2.0"
 """The SPDX licence the IGN services state, declared at their sources."""
 
@@ -98,6 +99,7 @@ _BDALTI_OTHER = (
 )
 
 
+# %% options
 def bdalti_archives() -> dict[str, str]:
     """Department code to archive name (no `.7z`) of the static BD ALTI 25 m ASC index.
 
@@ -280,6 +282,7 @@ class DemData(DataSection):
     )
 
 
+# %% reading a DEM
 @dataclass(frozen=True)
 class DemLoaded(Loaded):
     """A loaded DEM: one raster, its conditioning state and the digest of its file.
@@ -383,6 +386,7 @@ def _file_at(path: Path) -> Path:
     return path.resolve()
 
 
+# %% source: file
 def read_file(spec: Any, request: Request, call: Call) -> DemLoaded:
     """The DEM of `spec.path`, where it lies. A folder gives its first DEM file.
 
@@ -445,6 +449,7 @@ def check_file(spec: DemFile, outlet: tuple[float, float] | None, call: Call) ->
 dem_file = source("dem", "file", kind="files")(read_file)
 
 
+# %% the cache of the IGN sources
 def request_hash(bbox: Sequence[float], departments: Sequence[str] = ()) -> str:
     """The 8 characters that name a processed raster: the box (2 decimals) and the departments.
 
@@ -554,6 +559,7 @@ def _record(tif: Path, name: str, bbox, call: Call, source_unit: str, **provenan
     )
 
 
+# %% source: BD ALTI
 def bdalti_departments(spec: DemBdAlti, bbox) -> list[str]:
     """List the department codes the BD ALTI is asked for.
 
@@ -827,6 +833,7 @@ def dem_bdalti(spec: DemBdAlti, request: Request, call: Call) -> DemLoaded:
     return _loaded(tif, "raw")
 
 
+# %% source: RGE ALTI
 def _snap(bbox: Sequence[float], res: float) -> tuple[float, float, float, float]:
     """The box grown outward to whole pixels of `res` metres.
 
@@ -1243,6 +1250,7 @@ def dem_rgealti(spec: DemRgeAlti, request: Request, call: Call) -> DemLoaded:
     return _loaded(tif, "raw", _rge_warnings(bbox, drawn, spec.border))
 
 
+# %% registry
 SOURCES = {
     "dem_file": dem_file,
     "dem_url": url_source("dem", read_file),

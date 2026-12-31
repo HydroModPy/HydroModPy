@@ -35,7 +35,7 @@ from hydromodpy.options import Options, rises, user
 from hydromodpy.time import TimeAxis, covers, mean_on_periods, starts
 from hydromodpy.units import parse, read_si, to_si
 
-# -- period resampling ----------------------------------------------------------------------
+# %% period resampling
 
 
 def period_values(
@@ -368,7 +368,7 @@ def _raw_values(
     return _piece_values(series, time, folder, policy, label, kind)
 
 
-# -- options --------------------------------------------------------------------------------
+# %% options
 
 SEASONS = ("winter", "spring", "summer", "autumn")
 """December to February is the winter, and so on: the meteorological seasons."""

@@ -70,7 +70,7 @@ DAYS_PER_MONTH = 365.25 / 12
 """The nominal month the durations of the options are read with."""
 
 
-# -- the ground: what the geometry reads ---------------------------------------------------------
+# %% the ground: what the geometry reads
 
 
 @dataclass(frozen=True)
@@ -222,7 +222,7 @@ def ground_of_model(model: Model, site: Site | None = None) -> NetworkGround:
     )
 
 
-# -- the preparation: draw, cut, refuse, warn, veto ------------------------------------------------
+# %% the preparation: draw, cut, refuse, warn, veto
 
 
 @dataclass(frozen=True)
@@ -489,7 +489,7 @@ def _geometry_verdict(
     return tuple(verdict)
 
 
-# -- the score: one release against the prepared map -------------------------------------------------
+# %% the score: one release against the prepared map
 
 
 @dataclass(frozen=True)
@@ -803,7 +803,7 @@ def _score_verdict(scored: SeepageDistanceResult, validity: ValidityLength) -> t
     return ()
 
 
-# -- the readers on a sealed run --------------------------------------------------------------------
+# %% the readers on a sealed run
 
 
 def _release_and_bounds(run: Run) -> tuple[np.ndarray, np.ndarray | None]:

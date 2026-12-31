@@ -206,7 +206,7 @@ class EtpOptions(CellForcing):
         return self
 
 
-# -- refusals that read other sections ---------------------------------------------------
+# %% refusals that read other sections
 
 
 def refuse_a_rate_written_twice(model, data) -> str | None:

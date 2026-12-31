@@ -59,6 +59,7 @@ REPORTED: dict[str, dict[str, dict[str, Any]]] = {
 campaign depend on its columns, see `_told_by`."""
 
 
+# %% the reports
 def report(
     subject: Run | Session | pd.DataFrame,
     path: str | Path | None = None,
@@ -217,6 +218,7 @@ def site_report(
     return [*files, _write(page, title, sections, missing, len(figures) + len(own))]
 
 
+# %% drawing and writing a page
 def _draw_all(
     subject: Any, asked: Iterable[tuple[str, Mapping[str, Any]]], style: Style | None
 ) -> tuple[list[Drawn], list[dict[str, Any]]]:
@@ -312,6 +314,7 @@ def _told_by(sites: pd.DataFrame, mapped_cases: int) -> list[tuple[str, dict[str
     return asked
 
 
+# %% the sections of each report
 def _of_run(run: Run, drawn: list[Drawn]) -> tuple[str, list]:
     """Build the title and the sections of the report of a run.
 

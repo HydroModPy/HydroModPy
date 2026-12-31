@@ -95,7 +95,7 @@ def test_the_rule_module_is_the_one_the_config_checks():
     assert "refuse_the_traits_the_solver_ignores" in rules.RULES
 
 
-# -- the own refusals of the build, one row each -------------------------------------------
+# %% the own refusals of the build, one row each
 
 
 def grid_3x3() -> Grid:
@@ -206,7 +206,7 @@ def test_a_time_limit_without_a_unit_is_refused():
         nwt.Options(time_limit=7200.0)
 
 
-# -- the refusals of the run and of observe, one row each -----------------------------------
+# %% the refusals of the run and of observe, one row each
 
 
 def sim_with_exe(scratch, exe):

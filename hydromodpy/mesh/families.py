@@ -16,6 +16,7 @@ import numpy as np
 from hydromodpy.errors import MeshError
 from hydromodpy.grid import BOX_SIDES, FaceTable, Grid, box_side_of_edges, geometry
 
+# %% constants
 ROW_COLUMNS = ("cell_a", "cell_b", "node_a", "node_b", "zone_left", "zone_right")
 """The columns a family gives to the face table, one entry per row."""
 
@@ -33,6 +34,7 @@ _DTYPES = {
 }
 
 
+# %% directed edges of the triangles
 @dataclass(frozen=True)
 class FamilyEdges:
     """The oriented mesh edges of one family, in line order.
@@ -189,6 +191,7 @@ def fan(lookup: EdgeLookup, start: int, pivot: int, stop: int) -> list[int]:
     return []
 
 
+# %% rows of a family
 def without_repeats(values: np.ndarray) -> np.ndarray:
     """The values as int64, each run of equal neighbours kept once.
 
@@ -307,6 +310,7 @@ def zone_names(lines) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
+# %% the face table
 def box_side_edges(grid: Grid, lookup: EdgeLookup) -> tuple[FamilyEdges, ...]:
     """Families `boundary:<side>` of the boundary edges on each side of the vertex box.
 

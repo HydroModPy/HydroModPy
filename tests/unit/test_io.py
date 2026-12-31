@@ -17,7 +17,7 @@ from hydromodpy import io
 from hydromodpy.errors import StoreError
 from hydromodpy.platform import host_name
 
-# -- Atomic writes ---------------------------------------------------------------
+# %% Atomic writes
 
 
 def test_atomic_write_creates_the_folder_and_replaces_the_file(scratch):
@@ -58,7 +58,7 @@ def test_a_reader_sees_the_old_file_or_the_new_one_never_half_of_one(scratch):
     assert seen <= {first, second}
 
 
-# -- Canonical JSON and digests --------------------------------------------------
+# %% Canonical JSON and digests
 
 
 @pytest.mark.parametrize(
@@ -129,7 +129,7 @@ def test_sha256_file(scratch, data, digest):
     assert io.sha256_file(path) == digest
 
 
-# -- Stored documents ------------------------------------------------------------
+# %% Stored documents
 
 
 def test_a_document_round_trips_with_its_schema_and_version(scratch):
@@ -181,7 +181,7 @@ def test_a_document_that_is_not_json_or_absent(scratch):
         io.read_document(scratch / "absent.json", "s")
 
 
-# -- Parquet ---------------------------------------------------------------------
+# %% Parquet
 
 
 def test_write_parquet_with_metadata(scratch):
@@ -209,7 +209,7 @@ def test_write_parquet_replaces_the_table_whole(scratch):
     assert pq.read_schema(path).metadata[b"k"] == b"new"
 
 
-# -- File lock -------------------------------------------------------------------
+# %% File lock
 
 
 def write_lock(path: Path, *, pid: int, host: str, created: float) -> None:

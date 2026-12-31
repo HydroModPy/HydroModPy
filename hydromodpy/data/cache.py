@@ -31,6 +31,7 @@ from .lock import (
     reject_frozen,
 )
 
+# %% constants
 SIDECAR_SUFFIX = ".json"
 SIDECAR_DATA_SUFFIXES = frozenset(
     {".asc", ".csv", ".geojson", ".gpkg", ".json", ".nc", ".parquet", ".shp", ".tif", ".tiff"}
@@ -45,6 +46,7 @@ FILE_PREFIX = {"water_quality": "waterquality"}
 """Variables whose chronicle files use another prefix than their name."""
 
 
+# %% file names
 def bbox_hash(bbox: tuple[float, float, float, float]) -> str:
     """Short deterministic hash of a box (degrees or m), the part of a file name that says where.
 
@@ -192,6 +194,7 @@ def empty_path_for(folder: Path, stem: str) -> Path:
     return Path(folder) / f"{stem}_empty.csv"
 
 
+# %% sidecars
 def sidecar_path_for(file_path: Path | str) -> Path:
     """Give the path of the sidecar of a file.
 
@@ -408,6 +411,7 @@ def _iso(value: datetime | date | str | None) -> str | None:
     return value.isoformat() if isinstance(value, datetime | date) else str(value)
 
 
+# %% the index of a data folder
 class Row(Sidecar):
     """One fetched file: its sidecar, plus the path of the file it describes."""
 
@@ -618,6 +622,7 @@ def scan(data_root: Path | str) -> Index:
     return Index(root, tuple(rows), tuple(users), tuple(orphans))
 
 
+# %% finding a row
 def contains(outer: tuple | None, inner: tuple) -> bool:
     """Whether the box `outer` holds the box `inner`.
 
@@ -692,6 +697,7 @@ def _newest(row: Row) -> tuple[float, float]:
     return fetched, mtime
 
 
+# %% rows a lockfile pins
 def _check_pinned(locked: LockedInputs | None, index: Index, row: Row) -> None:
     """A row the lockfile pins with the same bytes and the same emptiness, or a refusal.
 
@@ -788,6 +794,7 @@ def _check_record(
         )
 
 
+# %% finding a row, frozen or not
 def find(
     index: Index,
     variable: str,
@@ -911,6 +918,7 @@ def is_stale(row: Row) -> bool:
     return False
 
 
+# %% writing and removing rows
 def _inside(root: Path, path: Path) -> Path:
     """Resolve a path and refuse it outside the data folder.
 
@@ -1332,6 +1340,7 @@ def subsume(
     return count
 
 
+# %% pruning
 @dataclass(frozen=True)
 class PruneReport:
     """What one prune removed, and what it kept because a run or a lockfile cites it.

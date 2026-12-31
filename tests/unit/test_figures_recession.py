@@ -200,7 +200,7 @@ def _make_recession_run(
     return open_run(path)
 
 
-# -- analytical science checks ----------------------------------------------------------------
+# %% analytical science checks
 
 
 def test_brutsaert_nieber_coefficient_matches_formula_and_bank_scaling():
@@ -250,7 +250,7 @@ def test_recession_cloud_filters_wet_steps_and_lower_envelope_sits_below_fit():
     assert fit_recession(q_pts[:2], q_pts[:2]) is None
 
 
-# -- table and figure on a small sealed run ---------------------------------------------------
+# %% table and figure on a small sealed run
 
 
 def test_recession_table_in_si_filters_dry_periods_and_reads_observed(scratch: Path):
@@ -324,7 +324,7 @@ def test_recession_figure_notes_missing_stream_length(scratch: Path):
     assert any("No theoretical line: missing stream length." in text for text in notes)
 
 
-# -- refusals and options contract ------------------------------------------------------------
+# %% refusals and options contract
 
 
 def test_recession_refusals(scratch: Path):

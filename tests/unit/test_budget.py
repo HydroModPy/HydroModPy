@@ -145,7 +145,7 @@ def test_the_seepage_band_threshold_is_inclusive(watertable, band, expected):
     assert mask.tolist() == expected
 
 
-# -- the solute the release terms carry out of the aquifer ----------------------------------
+# %% the solute the release terms carry out of the aquifer
 
 # Two layers, the top one dry in the first cell of the first step: the release takes its
 # water from the lower layer there, so the seepage carries the concentration of that

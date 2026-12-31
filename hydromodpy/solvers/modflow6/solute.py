@@ -158,7 +158,7 @@ class Options(SoluteOptions):
     )
 
 
-# --- the numbers the packages take ------------------------------------------------------------
+# %% the numbers the packages take
 
 
 def concentration_closure(options: Options, recharge_sconc: np.ndarray) -> float:
@@ -230,7 +230,7 @@ def warn_of_clean_lakes(model: Model) -> None:
         )
 
 
-# --- the solver contract ----------------------------------------------------------------------
+# %% the solver contract
 
 
 def foresee(model: Model, options: Options, label: str = TRANSPORT) -> None:

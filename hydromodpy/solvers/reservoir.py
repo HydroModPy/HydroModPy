@@ -54,7 +54,7 @@ BINARIES = ()
 STATION = "catchment"
 """Station of the simulated series."""
 
-# --- the options ------------------------------------------------------------------------------
+# %% the options
 
 
 class Options(OptionsBase):

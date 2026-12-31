@@ -161,7 +161,7 @@ def write_lakes(gwf, model: Model, name: str, options) -> dict | None:
     return {"obs_file": obs_file, "entries": entries, "connections": beds, "cutoff_walls": walls}
 
 
-# --- the lakes, their connections, tables and outlets -------------------------------------------
+# %% the lakes, their connections, tables and outlets
 
 
 def safe_lake_tag(lake_id: str) -> str:
@@ -353,7 +353,7 @@ def _cutoff_wall_faces(model: Model, lake) -> list[list[int]]:
     return faces
 
 
-# --- the forcings of each period ----------------------------------------------------------------
+# %% the forcings of each period
 
 
 def _lak_period_rows(
@@ -493,7 +493,7 @@ def lake_bands(model: Model) -> list[dict]:
     return bands
 
 
-# --- the stage a run starts from ----------------------------------------------------------------
+# %% the stage a run starts from
 
 
 def _start_stages(model: Model) -> dict[str, float]:
@@ -537,7 +537,7 @@ def apply_lake_stages(lak, stages: dict[str, float]) -> None:
     lak.packagedata.set_data(packagedata)
 
 
-# --- the observations ---------------------------------------------------------------------------
+# %% the observations
 
 
 def _lak_obs(lakes: Sequence, outlets: Sequence, *, has_mover: bool):

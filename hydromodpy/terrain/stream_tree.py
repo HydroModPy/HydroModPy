@@ -36,6 +36,7 @@ from hydromodpy.terrain.dem import Raster
 from hydromodpy.terrain.engine import D8_WBT, NODATA
 
 
+# %% the tree
 @dataclass(frozen=True)
 class StreamTree:
     """The stream cells of a grid, by flat index.
@@ -168,6 +169,7 @@ def _grid(cells: dict[int, int], background: np.ndarray, dtype) -> np.ndarray:
     return out
 
 
+# %% pruning, orders and links
 def remove_short_streams(pointer: Raster, streams: Raster, min_length: float) -> Raster:
     """The streams without the ones that are `min_length` m long or less.
 
@@ -287,6 +289,7 @@ def _background(pointer: Raster) -> np.ndarray:
     return np.where(pointer.values == pointer.nodata, NODATA, 0)
 
 
+# %% lines
 def streams_to_lines(streams: Raster, pointer: Raster, all_vertices: bool, clip: Any = None) -> Any:
     """Draw the stream links as lines from cell centre to cell centre.
 

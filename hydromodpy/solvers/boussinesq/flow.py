@@ -63,6 +63,7 @@ from hydromodpy.solvers.transport import Duration
 from hydromodpy.time import ends_epoch_s, lengths
 from hydromodpy.units import Length
 
+# %% constants
 KIND = "flow"
 REQUIRES = ()
 BOUNDARY_TYPES = (FixedHead, Drain)
@@ -97,7 +98,7 @@ WRITES = (
 )
 BINARIES = ()
 
-# --- the options ------------------------------------------------------------------------------
+# %% the options
 
 
 class Options(OptionsBase):
@@ -202,6 +203,7 @@ class Options(OptionsBase):
     )
 
 
+# %% the arrays of a run
 @dataclass(frozen=True)
 class Forcing:
     """Forcing of every stress period, SI, (nper, n) except `open_top` (nper,).
@@ -548,7 +550,7 @@ def initial_head(model: Model, mesh: Mesh) -> np.ndarray:
     )
 
 
-# -- solver contract -----------------------------------------------------------------------
+# %% solver contract
 
 
 def build(model: Model, options: Options, call: Call, upstream=()) -> Sim:
@@ -1025,7 +1027,7 @@ def top_active_layer(sim: Sim, row: int, col: int) -> int:
     return 0
 
 
-# -- nonlinear engines ---------------------------------------------------------------------
+# %% nonlinear engines
 
 
 def _dense_matrix(triplets: tuple, n: int) -> np.ndarray:
@@ -1276,7 +1278,7 @@ def _engine_scipy_sparse(mesh: Mesh, step: Step, head0: np.ndarray, rt: Runtime)
     return solve_with_continuation(sparse_newton, mesh, step, guess, direct, numbers.release_ladder)
 
 
-# -- what the options choose, and the refusals ----------------------------------------------
+# %% what the options choose, and the refusals
 
 
 def engine_name(options: Options, n: int) -> str:

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from hydromodpy.model.lake_bed import LakeBed
 
+# %% tolerances
 FORCING_KINDS = {
     "rainfall": "velocity",
     "evaporation": "velocity",
@@ -78,7 +79,7 @@ class LakeTolerances(Numbers):
     )
 
 
-# --- the Lake record -----------------------------------------------------------
+# %% the Lake record
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,7 @@ class Lake:
     band_runoff_rate: np.ndarray | None = None  # (nper,) m/s, `exposed_band_runoff`
 
 
+# %% connections to the aquifer
 def _cell_faces(grid: Grid, cell: int) -> list[tuple[int, int, int, float]]:
     """Interior faces of one cell in vertex order: (neighbour, node_a, node_b, length).
 
@@ -568,6 +570,7 @@ def lake_connections(
     )
 
 
+# %% the abacus
 def _abacus_rows(lake_id: str, abacus: object) -> list[tuple[float, float, float]]:
     """One abacus as `(stage, volume, sarea)` rows.
 
@@ -678,6 +681,7 @@ def lake_table(lake_id: str, abacus: object) -> tuple[np.ndarray, np.ndarray, np
     return stage, volume, sarea
 
 
+# %% outlets
 def _outlet_geometry(outlet: OutletOptions) -> tuple[float, float, float, float]:
     """`(invert, width, rough, slope)` of one outlet in SI.
 
@@ -851,6 +855,7 @@ def lake_releases(
     }
 
 
+# %% warnings and refusals
 def _refuse_reciprocal_weirs(
     outlets: Sequence[Outlet], lake_ids: Sequence[str], same_crest: Sequence[float]
 ) -> None:
@@ -988,6 +993,7 @@ def _warn_of_an_abacus_off_the_mesh(
         )
 
 
+# %% forcings
 def lake_forcings(
     options: LakeOptions,
     lake_id: str,
@@ -1152,6 +1158,7 @@ def catchment_lake_series(
     return out
 
 
+# %% the foot of the dam
 def _downstream_spillway_ref(
     options: LakeOptions, outlet_xy: tuple[float, float] | None
 ) -> tuple[float, float] | None:
@@ -1274,6 +1281,7 @@ def spillway_seeds(
     return seeds
 
 
+# %% every lake of the Model
 def _refuse_chd_connections(
     lake_id: str,
     conn_layer: np.ndarray,
@@ -1451,7 +1459,7 @@ def lake_records(
     return tuple(records)
 
 
-# --- the options of [model.lakes.<name>] ---------------------------------
+# %% the options of [model.lakes.<name>]
 
 
 class OutletMoverOptions(Options):

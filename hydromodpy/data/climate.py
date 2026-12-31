@@ -51,7 +51,7 @@ HOURS_PER_DAY = 24.0
 MONTHLY_STEP_DAYS = 2.0  # a median step of at least two days is a monthly file, not a daily one
 
 
-# -- the SIM2 products ----------------------------------------------------------------------------
+# %% the SIM2 products
 
 
 @dataclass(frozen=True)
@@ -97,7 +97,7 @@ DEFAULT_COMPONENTS = {"precipitation": ("total",), "radiation": ("atmospheric", 
 EXPLORE2_VARIABLES = ("precipitation", "pet", "recharge", "runoff")
 
 
-# -- options --------------------------------------------------------------------------------------
+# %% options
 
 
 class Series(FileOptions):
@@ -316,7 +316,7 @@ class ClosureOptions(Options):
     )
 
 
-# -- SIM2 -----------------------------------------------------------------------------------------
+# %% SIM2
 
 
 def _in_lambert(variable: str, name: str, request: Request) -> tuple[float, float, float, float]:
@@ -512,7 +512,7 @@ def sim2_source(variable: str) -> Callable:
     return sim2
 
 
-# -- Explore2 -------------------------------------------------------------------------------------
+# %% Explore2
 
 EXPLORE2_NAMES = {"precipitation": "prtotAdjust", "pet": "evspsblpotAdjust"}
 DAILY_RATES = {"mm/day", "mm/d", "mm day-1", "mm d-1", "mm.j-1", "mm/j"}
@@ -844,7 +844,7 @@ def explore2_source(variable: str) -> Callable:
     return explore2
 
 
-# -- files: NetCDF and GeoTIFF --------------------------------------------------------------------
+# %% files: NetCDF and GeoTIFF
 
 
 def _masked(da, nodata):
@@ -1082,7 +1082,7 @@ def _read_geotiff(path: Path, variable: str, spec) -> Loaded:
     return Loaded(variable=variable, rasters=(raster,), files=(path,))
 
 
-# -- the file source ---------------------------------------------------------------------------------
+# %% the file source
 
 
 def file_source(variable: str) -> Callable:

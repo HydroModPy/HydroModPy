@@ -30,6 +30,7 @@ from hydromodpy.io import sha256_file
 from hydromodpy.options import Numbers, dev, expert, rises
 from hydromodpy.units import Days
 
+# %% constants
 METRIC_RULE_VERSION = "2"  # bump it when a score stops being comparable
 SPREAD_FLOOR = 1e-12  # relative spread below which a series is constant up to rounding
 CYCLE_DAYS = 365.25
@@ -37,6 +38,7 @@ BFI_BLOCK_DAYS = 5  # days of one block of the Wallingford filter
 BFI_TURNING_FACTOR = 0.9  # a block minimum is a turning point under its neighbours by this
 
 
+# %% options
 class MetricNumbers(Numbers):
     """[calibration.targets.<name>.scoring] the numbers a metric reads beside the two series.
 
@@ -93,6 +95,7 @@ class MetricNumbers(Numbers):
     )
 
 
+# %% pairs of values
 def align(sim, obs) -> tuple[np.ndarray, np.ndarray]:
     """Drop the entries where ``sim`` or ``obs`` is NaN, and return flat float arrays.
 
@@ -146,6 +149,7 @@ def _no_spread(sum_of_squares: float, n: int, observed) -> bool:
     return sum_of_squares <= n * (SPREAD_FLOOR * magnitude) ** 2
 
 
+# %% efficiencies
 def nse(sim, obs) -> float:
     """Nash-Sutcliffe efficiency (Nash and Sutcliffe, 1970).
 
@@ -265,6 +269,7 @@ def nse_log(
     return nse(np.log(s + eps), np.log(o + eps))
 
 
+# %% KGE and its terms
 def kge(sim, obs) -> dict[str, float]:
     """Kling-Gupta efficiency, 2009 form (Gupta et al. 2009), and its parts.
 
@@ -383,6 +388,7 @@ def kge_beta(sim, obs) -> float:
     return float(kge(sim, obs)["beta"])
 
 
+# %% errors
 def rmse(sim, obs) -> float:
     """Root-mean-square error, ``RMSE = sqrt(mean((sim - obs)^2))``.
 
@@ -495,6 +501,7 @@ def correlation(sim, obs) -> float:
     return float(np.corrcoef(s, o)[0, 1])
 
 
+# %% increments and seasons
 def _align_on_time(sim, obs, times) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Drop the NaN pairs and their positions in time (in samples of the series).
 
@@ -797,6 +804,7 @@ def nse_delta(
     return nse_delta_samples(sim, obs, times=positions, gap_samples=gap_samples)
 
 
+# %% water levels
 def reservoir(
     sim,
     obs,
@@ -849,6 +857,7 @@ def reservoir(
     return seasonal_share * float(seasonal) + (1.0 - seasonal_share) * float(increments)
 
 
+# %% baseflow
 def wallingford(discharge) -> np.ndarray:
     """Baseflow by the smoothed minima of blocks of 5 days, the Wallingford filter.
 
@@ -1067,6 +1076,7 @@ def bfi_error(sim, obs, **keywords: Any) -> float:
     return float(abs(bfi_gap(sim, obs, **keywords)))
 
 
+# %% distances between networks
 def distance_pairs(values) -> list[tuple[float, float]]:
     """The ``(D_so, D_os)`` pairs of a network output, one per bound, in order.
 
@@ -1141,6 +1151,7 @@ def distance_mean(values, obs=None) -> float:
     return float(sum(0.5 * (d_so + d_os) for d_so, d_os in pairs))
 
 
+# %% margins
 _NUMBER = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
 _SHARE = re.compile(rf"^({_NUMBER})\s*%$")
 _LENGTH = re.compile(rf"^({_NUMBER})\s*([A-Za-z]+)$")
@@ -1232,6 +1243,7 @@ def _positive(number: float, text: str, label: str) -> float:
     return number
 
 
+# %% reading a metric by name
 Best = Literal["max", "min", "zero", "one"]  # zero: signed biases, one: KGE ratios
 ANY_SERIES = ("discharge", "head", "stage")  # the series kinds a metric on a plain pair reads
 
@@ -1476,6 +1488,7 @@ def compute(
     return float(metric.fn(sim, obs, **keywords))
 
 
+# %% registry
 _DELTA = ("gap_samples",)
 _BFI = ("shortest_piece", "shortest_daily_step", "longest_daily_step")
 # Row order is the table order of the registry, headline metrics first.

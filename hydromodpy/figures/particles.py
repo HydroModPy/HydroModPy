@@ -85,7 +85,7 @@ TRAVEL_OVERLAYS = (*USUAL, "seepage")
 STILL_IN_AQUIFER = 10  # `istatus` of a particle stopped at the stop time, still in the aquifer
 
 
-# -- the numbers ------------------------------------------------------------------------------
+# %% the numbers
 
 
 def _label_of(run: Run, transport: str | None) -> str:
@@ -514,7 +514,7 @@ def travel_time_table(
     return out
 
 
-# -- the figures ------------------------------------------------------------------------------
+# %% the figures
 
 
 def _thin(count: int, rng: np.random.Generator, most: int) -> np.ndarray:

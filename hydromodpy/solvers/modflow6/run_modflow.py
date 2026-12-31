@@ -126,7 +126,7 @@ def _step(shape, kstp, kper, dt, time, head, flows: dict[str, np.ndarray]) -> St
     return Step(kstp, kper, dt, time, head, terms, others)
 
 
-# --- libmf6 in a process of its own ---------------------------------------------------------
+# %% libmf6 in a process of its own
 
 
 class _TimeLimit:
@@ -386,7 +386,7 @@ def _tail(path: Path) -> str:
     return " ".join(path.read_text(errors="replace").split("\n")[-ERROR_LINES:]).strip()
 
 
-# --- the mf6 program and its budget file ----------------------------------------------------
+# %% the mf6 program and its budget file
 
 
 def binary_steps(
@@ -489,7 +489,7 @@ def _flat(record: np.ndarray, label: str, n_cells: int) -> np.ndarray:
     return grids[0] if len(grids) == 1 else np.stack(grids)
 
 
-# --- where MODFLOW 6 spent its time ---------------------------------------------------------
+# %% where MODFLOW 6 spent its time
 
 _PROFILE_ROW = re.compile(
     r"^[\s.]*\[\s*[\d.]+%\]\s+(?P<name>.*?)\s*:\s+(?P<seconds>[\d.]+)s\s+\((?P<calls>\d+)x\)"
@@ -540,7 +540,7 @@ def add_profile(clock, tree: list[tuple[str, float, int]], prefix: str = "mf6") 
         clock.add(f"{prefix}/{path}", seconds, calls)
 
 
-# --- a function that sets the forcings during the run -----------------------------------------
+# %% a function that sets the forcings during the run
 
 
 def open_forcing(sim: Sim, function, folder: Path) -> forcing.Forcing:

@@ -51,6 +51,7 @@ from hydromodpy.runs.folder import stem_of
 from hydromodpy.scoring import MetricNumbers
 
 
+# %% a group of sites
 @dataclass(frozen=True)
 class Group:
     """The sites of one search, and what it needs to play a trial on each.
@@ -294,6 +295,7 @@ def refuse_no_sign(method: str, phase: PhaseOptions, signed: bool) -> None:
         )
 
 
+# %% searching
 def search_group(
     stage: Stage, group: Group, at_once: int, keep: str | int, last: bool
 ) -> tuple[Result, dict]:
@@ -562,7 +564,7 @@ def series_of(
     return stage.journal.add_series(name, brief.observed, score)
 
 
-# -- the trials of a search -------------------------------------------------------------------------
+# %% the trials of a search
 
 
 class Trials:
@@ -921,7 +923,7 @@ class Trials:
         return after_its_twin(recorded, session.call)
 
 
-# -- how sure ---------------------------------------------------------------------------------------
+# %% how sure
 
 
 def widths_of(stage: Stage, group: Group, result: Result) -> dict:

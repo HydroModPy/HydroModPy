@@ -15,6 +15,7 @@ from hydromodpy.events import warn
 from hydromodpy.terrain.dem import Site
 
 
+# %% sampling a raster
 @dataclass(frozen=True)
 class Frame:
     """Where a raster sits: west edge, north edge, pixel size, shape, CRS and nodata.
@@ -205,6 +206,7 @@ def resample_to_shape(
     return out
 
 
+# %% bottoms and layers
 def shifted_down(top: np.ndarray, offset: float, nodata: float) -> np.ndarray:
     """The top lowered by a constant. A nodata cell stays at the sentinel, never shifted.
 

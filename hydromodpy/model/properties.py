@@ -31,6 +31,7 @@ from hydromodpy.options import Options, dev, expert, needs_one, user
 from hydromodpy.terrain.dem import Raster
 from hydromodpy.units import parse, to_si
 
+# %% constants
 PROPERTY_IDS = ("K", "Kv", "Sy", "Ss", "K22", "angle1", "angle2", "angle3")
 K_TENSOR_IDS = ("K22", "angle1", "angle2", "angle3")
 CATCHMENT = "catchment"
@@ -59,7 +60,7 @@ BOUNDS = {
 }
 
 
-# -- SI conversion and mapping -----------------------------------------------------------
+# %% SI conversion and mapping
 
 
 def _bounded(pid: str, value: float, where: str | None = None) -> float:
@@ -383,6 +384,7 @@ def require_positive_storage(
         )
 
 
+# %% mapping on the layers and the cells
 def _zonal(
     pid: str,
     field: PropertyValue,
@@ -610,7 +612,7 @@ def properties_of(options: PropertyOptions, *, transient: bool) -> dict[str, Pro
     return found
 
 
-# -- options, traits and rules -----------------------------------------------------------
+# %% options, traits and rules
 
 
 class PropertyValue(Options):
@@ -826,6 +828,7 @@ class PropertyOptions(Options):
         return self
 
 
+# %% rules
 def maps_exist(model, data) -> str | None:
     """Every map a property or the column reads is declared in [data.maps].
 

@@ -25,6 +25,7 @@ from hydromodpy.solvers.transport import Duration
 from hydromodpy.units import Length
 
 
+# %% steps and starts
 class AdaptiveSteps(Numbers):
     """How the adaptive time step changes. The table needs `ats` = true."""
 
@@ -98,6 +99,7 @@ class StartSolve(Numbers):
     )
 
 
+# %% gradient and surface water
 class FullGradient(Numbers):
     """When the full gradient (XT3D) is switched on while `xt3d` is unset, and how it is solved.
 
@@ -193,6 +195,7 @@ class SurfaceWater(Numbers):
     )
 
 
+# %% the linear solver and the flow terms
 NEWTON_DAMPING = {
     "backtracking_number": 0,
     "under_relaxation_theta": 0.7,
@@ -364,6 +367,7 @@ class FlowTerms(Numbers):
     )
 
 
+# %% the [solver] section
 class Options(OptionsBase):
     """[solver] with name = "modflow6": the MODFLOW 6 flow solver.
 

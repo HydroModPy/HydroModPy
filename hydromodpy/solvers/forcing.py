@@ -54,6 +54,7 @@ from hydromodpy.errors import SolverError
 from hydromodpy.model import Model
 from hydromodpy.store import mask_sentinels
 
+# %% constants
 FORCING_NAMES = ("recharge", "evaporation", "wells", "lake_runoff", "lake_withdrawal")
 """The keys a forcing function may return, in SI: rates in m/s, flows in m3/s."""
 
@@ -64,6 +65,7 @@ LAKE_KEYWORDS = {"lake_runoff": "runoff", "lake_withdrawal": "withdrawal"}
 """The forcing name of the function -> the LAK period keyword of the Model."""
 
 
+# %% a run with a forcing function
 @dataclass(frozen=True)
 class StepStart:
     """What the forcing function sees at the start of one time step.
@@ -254,6 +256,7 @@ class Forcing:
         self.recorder.close()
 
 
+# %% checking what the function returns
 def _rate(value, model: Model, name: str) -> np.ndarray:
     """One number or one value per cell, in m/s, as (n,): finite and not negative.
 
@@ -483,6 +486,7 @@ def _model_lake_flow(lake, keyword: str, period: int) -> float:
     return float(np.asarray(series, dtype=float).ravel()[period])
 
 
+# %% the values written into the solver
 def applied(model: Model, changed: dict, period: int) -> dict:
     """The values to write into the solver at this step: what the function set, else the Model.
 
@@ -532,6 +536,7 @@ def applied(model: Model, changed: dict, period: int) -> dict:
     return answer
 
 
+# %% the record of a run and its replay
 def _steps_of(archive) -> list[list[str]]:
     """The member names of each recorded step, in the order of the run.
 

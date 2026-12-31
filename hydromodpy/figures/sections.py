@@ -52,7 +52,7 @@ COLUMNS = (
 )  # fmt: skip
 
 
-# -- the section ------------------------------------------------------------------------------
+# %% the section
 
 
 def section(
@@ -266,7 +266,7 @@ def _lake_bed(run: Run, cells: np.ndarray, ground: np.ndarray, bottom: np.ndarra
     return np.where(run.dataset()["open_water"].values.astype(bool)[cells], bed, np.nan)
 
 
-# -- the line and the cells it crosses ---------------------------------------------------------
+# %% the line and the cells it crosses
 
 
 def _trace(run: Run, line: Line) -> np.ndarray:
@@ -362,7 +362,7 @@ def _pieces(run: Run, trace: np.ndarray, touch: float) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["cell", "start", "end"]).astype({"cell": "int64"})
 
 
-# -- the drawing of a section -------------------------------------------------------------------
+# %% the drawing of a section
 
 
 def _broken(rows: pd.DataFrame, touch: float, *values: Any) -> list[np.ndarray]:
@@ -616,7 +616,7 @@ def _right_title(run: Run, trace: np.ndarray, period: int, fig: Figure, ax: Axes
     )
 
 
-# -- the streams along their main branch ---------------------------------------------------------
+# %% the streams along their main branch
 
 
 def stream_profile(

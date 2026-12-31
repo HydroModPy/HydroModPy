@@ -158,7 +158,7 @@ def test_wfs_refusals(monkeypatch, pages, message):
     assert error.value.code == "E204"
 
 
-# -- the file source ---------------------------------------------------------------------------
+# %% the file source
 
 
 def _write(tmp_path, kinds, crs="EPSG:2154", file="c.gpkg", **columns):

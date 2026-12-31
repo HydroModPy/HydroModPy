@@ -72,7 +72,7 @@ DEEP_LATE_DAY = 30.0  # the second mode is below 1e-8 of the first from day 30
 N_MODES = 2000  # modes kept in the linear series, see the docstring
 
 
-# -- the exact solutions, written from the equations of the docstring -------------------------
+# %% the exact solutions, written from the equations of the docstring
 
 
 def separable_constant() -> float:
@@ -145,7 +145,7 @@ def fit_exponent(times_s: np.ndarray, discharge_m3_s: np.ndarray) -> float:
     return float(np.polyfit(np.log(mean_q[valid]), np.log(decline[valid]), 1)[0])
 
 
-# -- the model and the comparison shared by the two cases ------------------------------------
+# %% the model and the comparison shared by the two cases
 
 
 def warmup_then_recession_time(period_s: float, nper: int, nstp: int) -> TimeAxis:

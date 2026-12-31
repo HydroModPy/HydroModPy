@@ -50,6 +50,7 @@ from hydromodpy.solvers.modflow_nwt import flow as nwt
 from hydromodpy.solvers.transport import Duration, SoluteOptions, decay_per_s
 from hydromodpy.time import lengths
 
+# %% constants
 KIND = "transport"
 REQUIRES = (("flow", "modflow_nwt"),)
 SUPPORTS = frozenset()
@@ -90,6 +91,7 @@ SOLUTE_UNIT = "kg s-1"
 """The unit of the solute rows of the mass_balance table, rates like the water rows."""
 
 
+# %% options
 class TransportSteps(Numbers):
     """The steps of the transport, which cut each time step of the flow."""
 
@@ -219,6 +221,7 @@ class Options(SoluteOptions):
         return self
 
 
+# %% building
 def flow_options(options: nwt.Options) -> nwt.Options:
     """The options of the NWT flow this transport needs: the LMT link file on, nothing else.
 
@@ -443,6 +446,7 @@ def build(model: Model, options: Options, call: Call, upstream=(), label: str | 
     )
 
 
+# %% writing and running
 def ten_columns(value: float) -> str:
     """The number in ten characters, with as many digits as they hold.
 
@@ -562,6 +566,7 @@ def run(sim: Sim, on_step=None) -> Sim:
     return sim
 
 
+# %% mass budgets
 def _concentration_reader(sim: Sim, ucn) -> tuple[list[float], object]:
     """(saved times in s, a function giving the masked concentration (nlay, n) of time k).
 
@@ -727,6 +732,7 @@ def mass_balance(listing: str, perlen: np.ndarray, largest: float, solute: str =
     )
 
 
+# %% reading the results
 def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
     """Hand the concentration and the solute mass balance of a run to the store.
 
@@ -769,6 +775,7 @@ def read(sim: Sim, store, keep: frozenset[str] | None = None) -> None:
         ucn.close()
 
 
+# %% registry
 SCHEMES = {
     "TVD": (-1, 0),  # the ULTIMATE scheme, sharp fronts
     "upstream": (0, 1),  # finite differences, first order upwind

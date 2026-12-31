@@ -19,6 +19,7 @@ from typing import Annotated
 import numpy as np
 from pydantic import BeforeValidator
 
+# %% constants
 _MIN, _H, _DAY, _WEEK = 60.0, 3600.0, 86400.0, 604800.0
 _YEAR = 365.25 * _DAY
 _MONTH = _YEAR / 12.0
@@ -28,6 +29,7 @@ _SUPERSCRIPT = str.maketrans({"¹": "1", "²": "2", "³": "3", "⁻": "-", "−"
 _NEGATIVE_POWER = re.compile(r"(?:^|[\s.*]+)([a-z]+)\s*(?:\^|\*\*)?\s*-(\d)")
 
 
+# %% reading a unit
 def _spelling(unit: str) -> str:
     """Return the table key a unit text reads as.
 
@@ -108,6 +110,7 @@ def kind_of(unit: str) -> str:
     return row[0]
 
 
+# %% converting
 def to_si(
     value: float | np.ndarray, unit: str | None, kind: str | None = None
 ) -> float | np.ndarray:
@@ -201,6 +204,7 @@ def read_si(value: float | str, kind: str) -> float:
     return float(to_si(value, None, kind))
 
 
+# %% quantities of an option
 def as_length(value: float | str) -> float:
     """A length in metres from a number or a text such as "50 m" or "0.05 km".
 
@@ -289,6 +293,7 @@ SI_SPELLING = {
 """The udunits spelling of the SI unit of each kind, as the tables write it."""
 
 
+# %% registry
 UNITS: dict[str, tuple[str, float]] = {
     "m": ("length", 1.0),
     "meter": ("length", 1.0),

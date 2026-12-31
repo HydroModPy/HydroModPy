@@ -41,7 +41,7 @@ from hydromodpy.model.soil_laws import (
 from hydromodpy.model.soil_options import SeasonalKc, SoilOptions
 from hydromodpy.terrain.dem import Raster
 
-# -- storage laws: conservation, bounds and monotonicity ------------------------------------
+# %% storage laws: conservation, bounds and monotonicity
 
 
 def balance_residual(precipitation: np.ndarray, fluxes) -> np.ndarray:
@@ -92,7 +92,7 @@ def test_larger_ru_reduces_or_keeps_excess(name):
     assert high[0] <= low[0] + 1e-12
 
 
-# -- property tests (hypothesis) ------------------------------------------------------------
+# %% property tests (hypothesis)
 
 
 @settings(max_examples=40, deadline=None)
@@ -155,7 +155,7 @@ def test_zero_ru_passes_p_minus_etp_straight_through(method, precip, etp):
     np.testing.assert_allclose(fluxes.etr, np.minimum(p, e), atol=1e-12)
 
 
-# -- snow, curve number, routing, lag, seasonal kc and spinup -------------------------------
+# %% snow, curve number, routing, lag, seasonal kc and spinup
 
 
 def test_snow_step_conserves_mass_and_respects_melt_bounds():
@@ -305,7 +305,7 @@ def test_spinup_settles_and_flags_never_full_column():
     assert spun.settled.all() and not spun.never_full[0]
 
 
-# -- soil columns and maps ------------------------------------------------------------------
+# %% soil columns and maps
 
 GRID_A = (
     np.array([1000.0, 2000.0, 3000.0]),
@@ -417,7 +417,7 @@ def test_aggregate_to_cells_and_uniform_columns():
     assert uni.x.tolist() == [1000.0, 2000.0, 3000.0] * 2
 
 
-# -- product I/O and options ----------------------------------------------------------------
+# %% product I/O and options
 
 
 @pytest.mark.parametrize(
@@ -451,7 +451,7 @@ def test_options_defaults_and_short_forms():
     assert SoilOptions(capacity="150 mm", snow=True).snow.melt_full == 6.0
 
 
-# -- the weather grids of the balance ---------------------------------------------------------
+# %% the weather grids of the balance
 
 RUN_DAYS = np.arange(np.datetime64("2001-01-01"), np.datetime64("2001-01-11"))
 

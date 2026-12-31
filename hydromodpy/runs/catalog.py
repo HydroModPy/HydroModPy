@@ -47,7 +47,7 @@ STAMP = "%Y%m%dT%H%M%S"
 """Date of a trashed run, after the `@` of its folder. A run name holds no `@`."""
 
 
-# -- find -------------------------------------------------------------------------------------
+# %% find
 
 
 def projects_of(root: Path | str | Iterable[Path | str]) -> list[Path]:
@@ -222,7 +222,7 @@ def _scores(run: Run) -> dict[str, float]:
     return dict(zip(names, rows["value"].astype(float), strict=True))
 
 
-# -- ask --------------------------------------------------------------------------------------
+# %% ask
 
 
 def query(root: Path | str | Iterable[Path | str], sql: str) -> pd.DataFrame:
@@ -293,7 +293,7 @@ def _holds(run: Run, name: str) -> bool:
     return (run.path / "tables" / f"{on_disk}.parquet").is_file()
 
 
-# -- compare ----------------------------------------------------------------------------------
+# %% compare
 
 
 def compare(runs: list[Run], values_of: Callable[[Run], Mapping] | None = None) -> pd.DataFrame:
@@ -451,7 +451,7 @@ def difference(a: Run, b: Run, field: str):
     return out.rename(field).assign_attrs(units=left.attrs.get("units"))
 
 
-# -- write on a run ---------------------------------------------------------------------------
+# %% write on a run
 
 
 def note(run: Run, text: str, key: str = "note") -> dict[str, str]:
@@ -503,7 +503,7 @@ def note_of(run: Run) -> str | None:
     return "; ".join(said) or None
 
 
-# -- make room --------------------------------------------------------------------------------
+# %% make room
 
 
 def purge(run: Run, names: Iterable[str]) -> int:

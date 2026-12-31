@@ -48,6 +48,7 @@ from .source import (
     url_source,
 )
 
+# %% constants
 SOIL_GROUPS = ("A", "B", "C", "D")
 LEFT_OUT = 0
 NODATA = -1.0
@@ -94,6 +95,7 @@ CROSSWALKS = {
 """Each legend to the pivot. CCI 190, urban, is left to the sealed share like every sealed class."""
 
 
+# %% land cover classes and curve numbers
 def pivot_of(code: str, crosswalk: dict[str, int]) -> int | None:
     """The CCI class of `code`. OCS GE codes nest, so the longest key that starts it wins.
 
@@ -341,6 +343,7 @@ def ratio_of(code: str, ratios: dict[str, float]) -> float | None:
     return ratios[max(keys, key=len)] if keys else None
 
 
+# %% the OCS GE archives
 SEALED_COVERS = ("CS1.1.1.1", "CS1.1.1.2")
 EDITIONS_TAG = "ocsge_editions"
 WORLDCOVER_VERSIONS = {2020: "v100", 2021: "v200"}
@@ -514,6 +517,7 @@ def department_archives(call: Call, bbox, year: int | None, variable: str, sourc
     return archives, editions
 
 
+# %% drawing a map
 def ocsge_grid(bbox, pixel: float | None = None):
     """The grid of `bbox` (EPSG:2154) at `pixel` metres: its transform, height and width.
 
@@ -613,6 +617,7 @@ def burn_map(
     return write_grid(target, grid, transform, "EPSG:2154", {EDITIONS_TAG: " ".join(editions)})
 
 
+# %% the WorldCover tiles
 def worldcover_tiles(bbox) -> list[str]:
     """The names of the 3x3 degree WorldCover tiles that meet `bbox` (lon/lat).
 
@@ -713,6 +718,7 @@ def worldcover_classes(call: Call, bbox, year: int):
     return classes[0], transform
 
 
+# %% options
 _CC_YEAR = Field(2021, description="WorldCover map read, of 2020 (v100) or of 2021 (v200).")
 _OCSGE_YEAR = Field(
     ge=2000,
@@ -927,6 +933,7 @@ class InfiltrationRatioData(DataSection):
     )
 
 
+# %% the cached map of a source
 def _box(request: Request, crs: str) -> tuple[float, float, float, float]:
     """The box of the request in `crs`.
 
@@ -1137,6 +1144,7 @@ def _version_editions(variable: str, name: str, target: Path, call: Call) -> Non
     )
 
 
+# %% source: file
 def _user_file(variable: str):
     """The `file` source of one raster variable, and the read behind its `url` source.
 
@@ -1248,6 +1256,7 @@ impervious_file, _read_impervious = _user_file("impervious")
 infiltration_ratio_file, _read_infiltration_ratio = _user_file("infiltration_ratio")
 
 
+# %% curve_number: the sources
 def _curve_map(
     name: str, legend: str, spec, request: Request, call: Call, target: Path, covers, tags=None
 ):
@@ -1453,6 +1462,7 @@ def curve_number_ocsge(spec: CurveNumberOcsge, request: Request, call: Call) -> 
     return _curve_map("ocsge", "ocsge", spec, request, call, target, covers)
 
 
+# %% impervious: the sources
 @_land_source("impervious", "ocsge")
 def impervious_ocsge(spec: ImperviousOcsge, request: Request, call: Call) -> Loaded:
     """The sealed share of OCS GE: 1 on a sealed pixel, 0 elsewhere, at 10 m.
@@ -1529,6 +1539,7 @@ def impervious_worldcover(spec: ImperviousWorldcover, request: Request, call: Ca
     return _answer("impervious", "worldcover", target, call, build, spec.refresh)
 
 
+# %% infiltration_ratio: the source
 @_land_source("infiltration_ratio", "ocsge")
 def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, call: Call) -> Loaded:
     """The ratio of each OCS GE cover by its longest key. Sealed covers stay no data.
@@ -1594,6 +1605,7 @@ def infiltration_ratio_ocsge(spec: InfiltrationRatioOcsge, request: Request, cal
     return _answer("infiltration_ratio", "ocsge", target, call, build, spec.refresh)
 
 
+# %% registry
 SOURCES = {
     "curve_number_file": curve_number_file,
     "curve_number_url": url_source("curve_number", _read_curve_number),

@@ -28,6 +28,7 @@ from hydromodpy.terrain.dem import Raster, Site
 from hydromodpy.terrain.engine import D8_WBT
 from hydromodpy.units import Length, kind_of, parse, to_si
 
+# %% constants
 SQUARE_METRES_PER_KM2 = 1_000_000.0
 METRES_PER_KM = 1_000.0
 
@@ -54,6 +55,7 @@ NETWORK_TABLES = {
 # 1. Extraction from the DEM and D8 receivers.
 
 
+# %% the drawn network
 def threshold_cells(options: Streams, cell: float) -> float:
     """Convert the stream initiation threshold to an upstream cell count.
 
@@ -307,6 +309,7 @@ def _summary(
     }
 
 
+# %% the network of a run
 def d8_receivers(pointer: np.ndarray) -> np.ndarray:
     """Flat receiver index of each cell in a 2-D D8 pointer grid, -1 at pits or domain edges.
 
@@ -494,6 +497,7 @@ def river_trace(network_frame) -> tuple:
 # 3. Options section.
 
 
+# %% options
 class Streams(Options):
     """[site.streams] the river network drawn from the DEM by flow accumulation."""
 
