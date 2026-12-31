@@ -431,15 +431,34 @@ def _nothing(bench: Any) -> None:
     """
 
 
-def _watch(parent: Any) -> None:
+def _pipe_of_the_parent() -> int:
+    """Take the pipe of the parent off the standard input, which becomes empty.
+
+    On Windows a read that waits on a pipe locks it, and a library that looks at the standard input
+    while it loads, or a solver that inherits it, would wait for ever.
+
+    Returns
+    -------
+    int
+        File descriptor of the pipe.
+    """
+    pipe = os.dup(0)
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    return pipe
+
+
+def _watch(pipe: int) -> None:
     """End this process, with the solver it runs, when the one that started it is gone.
 
     Parameters
     ----------
-    parent : Any
-        Stream from the parent process, whose end means that it is gone.
+    pipe : int
+        File descriptor of the pipe of the parent, whose end means that it is gone.
     """
-    parent.read()
+    while os.read(pipe, 1):
+        pass
     kill_process_tree(os.getpid())
 
 
@@ -448,7 +467,7 @@ def main() -> None:
     # what it reads comes from the parent, on this machine: it is no foreign pickle
     address, key, folder = pickle.load(sys.stdin.buffer)
     link = Client(address, authkey=key)
-    threading.Thread(target=_watch, args=(sys.stdin.buffer,), daemon=True).start()
+    threading.Thread(target=_watch, args=(_pipe_of_the_parent(),), daemon=True).start()
     bench = pickle.loads(link.recv_bytes())(folder)
     while True:
         try:

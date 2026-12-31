@@ -132,6 +132,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- The processes of a calibration leave their standard input free. On Windows, a library loaded during the preparation could wait on it for ever, so `hmp run` with `parallel` above 1 could stay on `prepare` without an error.
 - The BD ALTI and OCS GE archives of the IGN are unpacked without their folders. The BD ALTI ones are 131 characters deep, so on Windows the preparation of the DEM stopped on "path not found" unless the data folder was shorter than about 20 characters. The `7z` command is no longer used.
 - The start and the end of a run and of a calibration are kept to the microsecond. They were cut to the second, so the last of two runs started in the same second could be the wrong one in `hmp status`, `hydromodpy.api.job.progress` or a list of runs.
 - The discharge of a catchment with a stream network is the flow of its last reach, the one a gauge at the outlet sees. It was the flow at the edge of the model, with the water of the margin `site.buffer` takes. The runoff of the catchment goes to the reaches of the catchment only. It was shared with those of the margin. A calibration, a figure and a record read the same series.

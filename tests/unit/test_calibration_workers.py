@@ -4,7 +4,8 @@ Each test starts its own pool of two processes (about two seconds each). An erro
 function comes back with its class and its message, a call past its limit is refused and the
 next one runs on a new process, a process that dies is replaced, `near` picks the process that
 served last, `each` answers once per started process, a stop flag ends the waiting call, and a
-single worker runs in this process.
+single worker runs in this process. A process leaves its standard input free, and ends when the
+one that started it is gone.
 """
 
 from __future__ import annotations
@@ -57,6 +58,11 @@ def who(bench: list) -> int:
     return id(bench)
 
 
+def read_stdin(bench: list) -> bytes:
+    """Read the standard input, as a library that looks at it while it loads."""
+    return os.read(0, 1)
+
+
 def pool(scratch: Path) -> Workers:
     """Two processes on `scratch`."""
     return Workers(2, Call.local(scratch), opening)
@@ -83,6 +89,19 @@ def test_a_process_that_dies_is_replaced(scratch):
         with pytest.raises(CalibrationError, match="E600.*died with code -9"):
             workers.call(die)
         assert workers.call(add, 8, 9) == 17
+
+
+def test_the_standard_input_of_a_process_is_free(scratch):
+    with pool(scratch) as workers:
+        assert workers.call(read_stdin, limit_s=10.0) == b""
+
+
+def test_a_process_ends_when_the_one_that_started_it_is_gone(scratch):
+    with pool(scratch) as workers:
+        workers.call(who)
+        process = workers._alive[0].process
+        process.stdin.close()  # what the system does when this process dies
+        process.wait(timeout=10.0)
 
 
 def test_near_takes_the_process_that_served_last_and_each_answers_once_per_process(scratch):
