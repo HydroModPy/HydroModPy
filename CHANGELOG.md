@@ -132,6 +132,7 @@ on. At a release, rename that section to `## [vX.Y.Z] - YYYY-MM-DD` and open a n
 
 ### Fixed
 
+- The start and the end of a run and of a calibration are kept to the microsecond. They were cut to the second, so the last of two runs started in the same second could be the wrong one in `hmp status`, `hydromodpy.api.job.progress` or a list of runs.
 - The discharge of a catchment with a stream network is the flow of its last reach, the one a gauge at the outlet sees. It was the flow at the edge of the model, with the water of the margin `site.buffer` takes. The runoff of the catchment goes to the reaches of the catchment only. It was shared with those of the margin. A calibration, a figure and a record read the same series.
 - A model with two lakes reads the bathymetry of each one. Only the raster of the first source was read, so the second lake stopped the run on E101. `cutoff_wall_flow` is stored only for a lake that has a cutoff wall: the dry shore of the others gave a small flow under that name.
 - `hmp explain` of one entry of a table by name, such as `calibration.targets.streams` or `model.lakes.pond`, no longer stops on a `KeyError`.

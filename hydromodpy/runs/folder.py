@@ -61,14 +61,14 @@ SILENT_S = 6 * 3600.0
 
 
 def now() -> str:
-    """The UTC time, ISO 8601 to the second.
+    """The UTC time, ISO 8601 to the microsecond, so two runs of one second keep their order.
 
     Returns
     -------
     str
         UTC time as ISO 8601 text.
     """
-    return datetime.now(UTC).replace(microsecond=0).isoformat()
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 @dataclass

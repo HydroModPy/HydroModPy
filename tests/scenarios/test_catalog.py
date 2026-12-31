@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from hydromodpy.api import verbs
+from hydromodpy.api.job import progress
 from hydromodpy.call import Call
 from hydromodpy.data import cache
 from hydromodpy.errors import MeshError, NotFoundError, StoreError, UsageError
@@ -20,7 +21,7 @@ from hydromodpy.io import sha256_file
 from hydromodpy.pipeline.replay import replay
 from hydromodpy.pipeline.run import run
 from hydromodpy.runs import catalog
-from hydromodpy.runs.folder import seal_problems
+from hydromodpy.runs.folder import open_run, seal_problems
 from hydromodpy.runs.run import open
 from tests.small_project import small
 from tests.unit.run_folders import make_run
@@ -48,6 +49,13 @@ def test_find_gives_the_newest_first_and_filters(project):
     assert table.loc["wet", "solver"] == "modflow6"
     assert table.loc["wet", "cells"] == 100
     assert table.loc["dry", "bytes"] > table.loc["wet", "bytes"]  # it kept its solver files
+
+
+def test_the_newest_of_two_runs_started_in_one_second_comes_first(scratch):
+    for name in ("b", "c", "a"):
+        open_run(scratch, name)
+    assert [r.name for r in catalog.find(scratch)] == ["a", "c", "b"]
+    assert Path(progress(scratch)["run"]).name == "a"
 
 
 def test_query_reads_the_tables_of_every_run(project):
